@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Production build outputs
+dist/
+dist-extension/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Local workspace rules
+AGENTS.md
+GEMINI.md
+
+# OS / Editor / Logs
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/

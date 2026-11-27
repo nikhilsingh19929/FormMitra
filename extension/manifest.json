@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "FormMitra — Desk & Exam Form Assistant",
+  "version": "1.0.0",
+  "description": "Offline Aadhaar QR & Xerox OCR reader, SSC/UPSC photo & signature resizer, PVC print sheet, and 1-click local form fill.",
+  "permissions": ["sidePanel", "activeTab"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
+  },
+  "action": {
+    "default_title": "Open FormMitra Side Panel"
+  },
+  "side_panel": {
+    "default_path": "index.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "all_frames": true
+    }
+  ]
+}
