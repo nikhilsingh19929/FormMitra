@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "FormMitra — Instant Exam & Document Assistant",
+  "name": "FormMitra \u2014 Instant Exam & Document Assistant",
   "version": "1.1.0",
   "description": "Offline Aadhaar QR & Xerox OCR reader, SSC/UPSC photo & signature resizer, PVC print sheet, and 1-click portal autofill.",
   "icons": {
@@ -8,7 +8,11 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["sidePanel", "activeTab", "scripting"],
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
   },
@@ -27,9 +31,17 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
       "all_frames": true
     }
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8787/*"
   ]
 }

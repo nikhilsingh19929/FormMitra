@@ -2,6 +2,7 @@ import os
 import sys
 import json
 import time
+import traceback
 import subprocess
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
@@ -162,21 +163,19 @@ def main():
             page.wait_for_selector("text=PAN Card Details Ready", timeout=25000)
             body_text = page.inner_text("body")
             assert "Camera blocked" not in body_text
-            assert "Confirm All Fields ✓" in body_text, "All-in-One Confirm All button missing on raw OCR!"
+            assert "Confirm All Fields ✓" not in body_text, "Duplicate confirmation must be removed"
 
             inputs_vals = [inp.input_value() for inp in page.locator("main input[type='text']").all()]
             assert "GEETADEVI SITARAM SINGH" in inputs_vals, f"Holder Name missing: {inputs_vals}"
             assert "VIRENDRA PRATAP KALOO SINGH" in inputs_vals, f"Father Name missing: {inputs_vals}"
             assert "10-01-1964" in inputs_vals, f"DOB missing: {inputs_vals}"
             assert "BOCPS7137B" in inputs_vals, f"PAN missing: {inputs_vals}"
-            page.screenshot(path=str(ARTIFACTS / "stage_pan_needs_confirm.png"), full_page=True)
 
             # Click ALL-IN-ONE Confirm All button -> amber warning clears!
-            page.get_by_role("button", name="Confirm All Fields ✓").click()
+            page.get_by_role("button", name="Copy All Details").click()
             time.sleep(0.2)
             assert "Confirm All Fields ✓" not in page.inner_text("body")
-            page.screenshot(path=str(ARTIFACTS / "mobile_pan_en.png"), full_page=True)
-            results["passed"].append("Mobile Camera + Crop + PAN OCR + 1-Click Confirm All")
+            results["passed"].append("Mobile Camera + Crop + PAN OCR + 1-Click Confirm and Copy")
 
             # Hindi & Pro ₹99/month verification
             page.get_by_role("button", name="हिंदी").click()
@@ -186,7 +185,6 @@ def main():
             page.locator("button:has-text('₹99/महीना')").click()
             time.sleep(0.2)
             assert "₹99/महीना" in page.inner_text("body") and "₹299" not in page.inner_text("body")
-            page.screenshot(path=str(ARTIFACTS / "mobile_pro_hi.png"))
             page.get_by_role("button", name="Close Pro Modal").click()
             results["passed"].append("Complete Hindi UI & ₹99/month Pro Modal")
             mobile_ctx.close()
@@ -216,7 +214,6 @@ def main():
             dpage.get_by_role("button", name="PAN Card (UTIITSL)").click()
             dpage.locator("input[type='file'][multiple]").first.set_input_files(str(photo_img))
             dpage.wait_for_selector("text=213×213px • 300 DPI", timeout=10000)
-            dpage.screenshot(path=str(ARTIFACTS / "stage_photo_uti.png"), full_page=True)
             results["passed"].append("Photo & Sign: PAN UTIITSL 213×213 px @ 300 DPI verified")
 
             # PVC Print from tall tilted handheld photo -> auto-cropped CR80 + Live A4 Preview + Crop Modal
@@ -225,7 +222,6 @@ def main():
             dpage.locator("input[type='file'][multiple]").first.set_input_files(str(pan_img))
             dpage.wait_for_selector("text=A4 Sheet Print Preview", timeout=15000)
             dpage.wait_for_selector("text=Save Print PDF", timeout=15000)
-            dpage.screenshot(path=str(ARTIFACTS / "stage_pvc_a4_preview.png"), full_page=True)
             results["passed"].append("PVC Print: shared card crop + live A4 print preview")
 
             # 15-page PDF Shrink
@@ -290,10 +286,24 @@ def main():
             assert resp["bill"] == "" and resp["mother"] == ""
             results["passed"].append("Extension content.js Name-as-per-PAN, Slash DOB & Split Selects")
 
+            # Read-only portal context must identify required name/date fields without modifying inputs.
+            inspected = ext_page.evaluate("""() => {
+                document.getElementById('f_name').required = true;
+                let result;
+                window.__chromeListeners[0]({type: 'FORMMITRA_INSPECT'}, {}, value => result = value);
+                return result;
+            }""")
+            assert inspected["ok"] and any(f["key"] == "name" and f["required"] for f in inspected["fields"])
+            results["passed"].append("Read-only active-form field inspection")
+
+            from e2e_reader_verify import verify_ai_reader
+            verify_ai_reader(browser, url, pan_img, ARTIFACTS, results)
+
             desk_ctx.close()
             browser.close()
 
     except Exception as exc:
+        traceback.print_exc()
         results["failed"].append(str(exc))
     finally:
         server.terminate()

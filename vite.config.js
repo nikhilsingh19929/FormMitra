@@ -38,6 +38,7 @@ function copyRuntimeAssets(isExt) {
 export default defineConfig(({ mode }) => {
   const isExt = mode === 'extension'
   return {
+    server: { proxy: { '/api/read-document': 'http://127.0.0.1:8787' } },
     plugins: [react(), tailwindcss(), copyRuntimeAssets(isExt)],
     base: isExt ? './' : '/',
     build: {

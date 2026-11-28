@@ -119,6 +119,33 @@
       return;
     }
 
+    if (msg?.type === 'FORMMITRA_INSPECT') {
+      const rules = [
+        ['fatherName', /\b(father|pita|guardian)\b|पिता|वडील/i],
+        ['husbandName', /\b(husband|spouse|pati)\b|पति/i],
+        ['motherName', /\b(mother|mata)\b|माता|आईचे/i],
+        ['dob', /\b(dob|birth|janm)\b|जन्म/i],
+        ['gender', /\b(gender|sex|ling)\b|लिंग/i],
+        ['pincode', /\b(pincode|pin\s*code|postal|zip)\b|पिन\s*कोड/i],
+        ['fullAddress', /\b(address|pata|residence)\b|पता|पत्ता/i],
+        ['district', /\bdistrict\b|जिला|जिल्हा/i],
+        ['state', /\bstate\b|राज्य/i],
+        ['name', /\b(name|naam|surname)\b|नाम|नाव/i],
+        ['panNumber', /\bpan\b|permanent\s*account/i],
+        ['passportNumber', /\bpassport\b/i],
+      ];
+      const fields = [];
+      document.querySelectorAll('input, textarea, select').forEach(el => {
+        if (el.disabled || el.readOnly || ['hidden', 'password', 'file', 'submit', 'button', 'reset'].includes((el.type || '').toLowerCase())) return;
+        const label = getDirectElementLabel(el);
+        if (/\b(captcha|otp|cvv|password|billing|company|firm|school|college|bank|nominee|emergency)\b/i.test(label)) return;
+        const match = rules.find(([, pattern]) => pattern.test(label));
+        if (match) fields.push({ key: match[0], required: Boolean(el.required || el.getAttribute('aria-required') === 'true' || label.includes('*')) });
+      });
+      sendResponse({ ok: true, fields });
+      return;
+    }
+
     if (msg?.type !== 'FORMMITRA_FILL' || !msg.payload) return;
 
     const d = msg.payload;

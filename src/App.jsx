@@ -13,7 +13,9 @@ import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
 import { extractAadhaarViaOcr, parseAadhaarOcrText } from './utils/aadhaarOcr';
-import { fillActiveChromeTab, undoActiveChromeTab } from './utils/tabAutofill';
+import { inspectActiveChromeTab, fillActiveChromeTab, undoActiveChromeTab } from './utils/tabAutofill';
+
+import { readDocument, readVisionDocument } from './utils/documentReader';
 
 function readPref(key, fallback) {
   try {
@@ -42,11 +44,17 @@ export default function App() {
   );
   const [pdfTargetKB, setPdfTargetKB] = useState(() => readPref('fm_pdf_kb', 200));
 
+  const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_reading', false));
+  const [formFields, setFormFields] = useState(null);
+  const visionAbortRef = useRef(null);
+  const readerCacheRef = useRef(new Map());
+  useEffect(() => writePref('fm_ai_reading', aiEnabled), [aiEnabled]);
+
   // Per-customer state (wiped cleanly on Next Customer)
   const [customerFiles, setCustomerFiles] = useState([]); // { id, file, name, isPdf, previewUrl, password }
   const [aadhaarState, setAadhaarState] = useState({
     data: null,
-    coRole: 'father',
+    coRole: '',
     fillStatus: '',
     canUndo: false,
   });
@@ -178,11 +186,14 @@ export default function App() {
     const remaining = customerFiles.filter((f) => f.id !== id);
     setCustomerFiles(remaining);
     if (remaining.length === 0) {
-      setAadhaarState({ data: null, coRole: 'father', fillStatus: '', canUndo: false });
+      setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
     }
   };
 
   const handleClearAll = () => {
+    visionAbortRef.current?.abort();
+    readerCacheRef.current.clear();
+    setFormFields(null);
     jobIdRef.current += 1; // Immediately cancel running work
     customerFiles.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -191,10 +202,11 @@ export default function App() {
     setJob({ active: false, stage: '', progress: 0, error: '' });
     setPwdPrompt(null);
     setPwdInput('');
-    setAadhaarState({ data: null, coRole: 'father', fillStatus: '', canUndo: false });
+    setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
   };
 
   const cancelJob = () => {
+    visionAbortRef.current?.abort();
     jobIdRef.current += 1;
     setJob({ active: false, stage: '', progress: 0, error: '' });
   };
@@ -227,8 +239,11 @@ export default function App() {
     }
   };
 
-  const runAadhaarPipeline = async (tray, preCroppedCanvases = null) => {
+  const runAadhaarPipeline = async (tray, preCroppedCanvases = null, readingMode = aiEnabled) => {
     if (!tray.length && !preCroppedCanvases?.length) return;
+    visionAbortRef.current?.abort();
+    const controller = new AbortController();
+    visionAbortRef.current = controller;
     const myJobId = ++jobIdRef.current;
     setPwdPrompt(null);
     setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
@@ -259,18 +274,27 @@ export default function App() {
 
       if (jobIdRef.current !== myJobId) return;
 
-      let extracted = await extractAadhaarFromCanvases(canvases);
-      if (!extracted) {
-        if (jobIdRef.current !== myJobId) return;
-        setJob((j) => ({ ...j, stage: t.aadhaarOcrRunning, progress: 5 }));
-        extracted = await extractAadhaarViaOcr(
-          canvases,
-          (pct) => {
-            if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct }));
-          },
-          () => jobIdRef.current !== myJobId
-        );
-      }
+      const context = isExtension ? await inspectActiveChromeTab() : null;
+      if (jobIdRef.current !== myJobId) return;
+      setFormFields(context?.ok ? context.fields : null);
+      const extracted = await readDocument(canvases, {
+        aiEnabled: readingMode, signal: controller.signal,
+        readQr: async (pages) => {
+          const qr = await extractAadhaarFromCanvases(pages);
+          return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
+        },
+        readLocal: (pages) => extractAadhaarViaOcr(pages, (pct) => {
+          if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
+        }, () => jobIdRef.current !== myJobId),
+        readVision: (pages) => readVisionDocument(pages, {
+          endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
+          signal: controller.signal, cache: readerCacheRef.current,
+          cacheKey: preCroppedCanvases ? null : tray.map(entry => entry.id).join('|'),
+        }),
+        onStage: stage => {
+          if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
+        },
+      });
 
       canvases.forEach((c) => {
         c.width = 0;
@@ -291,7 +315,8 @@ export default function App() {
           extracted.passportNumber ||
           extracted.fatherName);
 
-      const detectedRole = extracted?.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father';
+      const relation = extracted?.careOfRaw?.toUpperCase() || '';
+      const detectedRole = relation.startsWith('W/O') ? 'husband' : /^(S|D)\/O/.test(relation) ? 'father' : '';
 
       setAadhaarState({
         data: hasData
@@ -329,7 +354,7 @@ export default function App() {
         error: hasData || extracted?.docType === 'unknown' ? '' : t.aadhaarNotFound,
       });
     } catch (err) {
-      if (err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
+      if (err?.name === 'AbortError' || err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
       setJob({ active: false, stage: '', progress: 0, error: err.message || 'Failed to read document.' });
     }
   };
@@ -371,6 +396,10 @@ export default function App() {
   const handleSwitchDocType = (nextType) => {
     const cur = aadhaarState.data;
     if (!cur) return;
+    if (cur.sourceType === 'vision') {
+      setAadhaarState(prev => ({ ...prev, data: { ...cur, docType: nextType }, fillStatus: '' }));
+      return;
+    }
     const reparsed = parseAadhaarOcrText(cur.rawOcrText || '', {
       ocrLines: cur.ocrLines || [],
       forceDocType: nextType,
@@ -379,18 +408,19 @@ export default function App() {
     setAadhaarState((prev) => ({
       ...prev,
       data: reparsed,
-      coRole: reparsed?.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father',
+      coRole: reparsed?.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : /^(S|D)\/O/i.test(reparsed?.careOfRaw || '') ? 'father' : '',
       fillStatus: '',
     }));
   };
 
-  const handleTriggerFill = async (replaceExisting) => {
+  const handleTriggerFill = async (replaceExisting, reviewedData) => {
     if (!aadhaarState.data) return;
     if (!isExtension) {
       setExtNotice(true);
       return;
     }
-    const d = aadhaarState.data;
+    const d = reviewedData || aadhaarState.data;
+    const fillJobId = jobIdRef.current;
     const fs = d.fieldStatus || {};
     let skippedCheckCount = 0;
     const pickSafe = (key, val) => {
@@ -401,12 +431,7 @@ export default function App() {
       }
       return val;
     };
-    const safeFather =
-      d.docType === 'pan' || d.docType === 'passport'
-        ? pickSafe('fatherName', d.fatherName) || (aadhaarState.coRole === 'father' ? pickSafe('careOf', d.careOf) : '')
-        : aadhaarState.coRole === 'father'
-          ? pickSafe('careOf', d.careOf)
-          : '';
+    const safeFather = pickSafe('fatherName', d.fatherName) || (aadhaarState.coRole === 'father' ? pickSafe('careOf', d.careOf) : '');
     const payload = {
       ...d,
       name: pickSafe('name', d.name),
@@ -424,6 +449,7 @@ export default function App() {
       motherName: pickSafe('motherName', d.motherName),
     };
     const resp = await fillActiveChromeTab(payload, replaceExisting);
+    if (jobIdRef.current !== fillJobId) return;
     let msg = '';
     if (resp.ok) {
       const parts = [`${resp.filledCount} ${t.fillStatusDone}`];
@@ -459,10 +485,19 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
-      <HeaderBar lang={lang} setLang={setLang} t={t} onClearAll={handleClearAll} />
+      <HeaderBar aiEnabled={aiEnabled} lang={lang} setLang={setLang} t={t} onClearAll={handleClearAll} />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
         {/* Persistent Upload Bar, File Tray, & 4 Action Switchers */}
+        {activeTool === 'aadhaar' && (
+          <div className="rounded-2xl border border-slate-200 bg-white px-3 py-2">
+            <label className="flex items-center gap-2 text-sm font-bold cursor-pointer">
+              <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (customerFiles.length) runAadhaarPipeline(customerFiles, null, e.target.checked); }} />
+              {t.aiReadingLabel}
+            </label>
+            <p className="text-xs text-slate-600 mt-1">{aiEnabled ? t.aiReadingDisclosure : t.localReadingDisclosure}</p>
+          </div>
+        )}
         <WorkspaceTop
           t={t}
           activeTool={activeTool}
@@ -547,6 +582,7 @@ export default function App() {
         {activeTool === 'aadhaar' && (
           <AadhaarTool
             t={t}
+            formFields={formFields}
             isExtension={isExtension}
             aadhaarState={aadhaarState}
             setAadhaarState={setAadhaarState}

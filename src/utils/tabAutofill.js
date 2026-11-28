@@ -34,6 +34,19 @@ function sendMessageWithInject(tabId, message) {
   });
 }
 
+export function inspectActiveChromeTab() {
+  return new Promise(resolve => {
+    if (typeof chrome === 'undefined' || !chrome.tabs) { resolve(null); return; }
+    const timer = setTimeout(() => resolve(null), 1000);
+    chrome.tabs.query({ active: true, currentWindow: true }, async tabs => {
+      const tab = tabs?.[0];
+      if (!tab?.id || /^(chrome|edge|about):/i.test(tab.url || '')) { clearTimeout(timer); resolve(null); return; }
+      const result = await sendMessageWithInject(tab.id, { type: 'FORMMITRA_INSPECT' });
+      clearTimeout(timer); resolve(result?.ok ? result : null);
+    });
+  });
+}
+
 export function fillActiveChromeTab(payload, replaceExisting = false) {
   return new Promise((resolve) => {
     if (typeof chrome === 'undefined' || !chrome.tabs) {

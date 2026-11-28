@@ -1,0 +1,97 @@
+const FIELDS = ['name', 'givenName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality'];
+const clean = value => typeof value === 'string' ? value.trim().slice(0, 1500) : '';
+
+export function normalizeDate(value) {
+  const text = clean(value);
+  let match = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  let yyyy, mm, dd;
+  if (match) [, yyyy, mm, dd] = match;
+  else { match = text.match(/^(\d{2})[\/.-](\d{2})[\/.-](\d{4})$/); if (!match) return ''; [, dd, mm, yyyy] = match; }
+  const date = new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd)));
+  if (date.getUTCFullYear() !== Number(yyyy) || date.getUTCMonth() + 1 !== Number(mm) || date.getUTCDate() !== Number(dd)) return '';
+  if (Number(yyyy) < 1850 || Number(yyyy) > 2200) return '';
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+export function normalizeVisionReading(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Reader returned an invalid document.');
+  const data = Object.fromEntries(FIELDS.map(key => [key, clean(raw[key])]));
+  data.docType = ['aadhaar', 'pan', 'passport'].includes(raw.docType) ? raw.docType : 'unknown';
+  data.dob = normalizeDate(data.dob);
+  data.passportExpiry = normalizeDate(data.passportExpiry);
+  data.panNumber = /^[A-Z]{5}\d{4}[A-Z]$/.test(data.panNumber.toUpperCase()) ? data.panNumber.toUpperCase() : '';
+  data.passportNumber = /^[A-Z]\d{7}$/i.test(data.passportNumber) ? data.passportNumber.toUpperCase() : '';
+  data.pincode = /^[1-8]\d{5}$/.test(data.pincode) ? data.pincode : '';
+  data.aadhaarNumber = /^\d{12}$/.test(data.aadhaarNumber.replace(/\s/g, '')) ? data.aadhaarNumber.replace(/\s/g, '') : '';
+  data.aadhaarLast4 = data.aadhaarNumber.slice(-4);
+  data.gender = ({ m: 'Male', male: 'Male', f: 'Female', female: 'Female', transgender: 'Transgender' })[data.gender.toLowerCase()] || '';
+  // C/O alone never establishes father/husband. Keep these as separate facts.
+  data.careOfRaw = data.careOf ? ({ father: 'S/O', husband: 'W/O' }[raw.relationship] || 'C/O') : '';
+  data.sourceType = 'vision';
+  data.format = 'AI document reading';
+  data.rawOcrText = '';
+  data.uncertainFields = Array.isArray(raw.uncertainFields) ? raw.uncertainFields.filter(key => FIELDS.includes(key)) : [];
+  data.readerIssues = Array.isArray(raw.issues) ? raw.issues.filter(x => typeof x === 'string').slice(0, 3) : [];
+  data.fieldStatus = Object.fromEntries(FIELDS.map(key => [key, data[key] ? 'check' : 'missing']));
+  return data;
+}
+
+export function confirmDisplayedFields(data) {
+  if (!data) return data;
+  const fieldStatus = { ...data.fieldStatus };
+  for (const key of FIELDS) fieldStatus[key] = clean(data[key]) ? 'verified' : 'missing';
+  return { ...data, fieldStatus };
+}
+
+function checkAbort(signal) {
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+}
+
+export async function readDocument(canvases, { readQr, readLocal, readVision, aiEnabled = false, signal, onStage }) {
+  checkAbort(signal);
+  onStage?.('qr');
+  const qr = await readQr(canvases);
+  checkAbort(signal);
+  if (qr) return qr;
+  let readerNotice = '';
+  if (aiEnabled) {
+    try {
+      onStage?.('vision');
+      const result = await readVision(canvases);
+      checkAbort(signal);
+      return result;
+    } catch (error) {
+      checkAbort(signal);
+      if (error.name === 'AbortError') throw error;
+      readerNotice = error.message || 'AI reader unavailable';
+    }
+  }
+  onStage?.('local');
+  const result = await readLocal(canvases);
+  checkAbort(signal);
+  return readerNotice ? { ...result, readerNotice } : result;
+}
+
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey }) {
+  if (cache?.has(cacheKey)) return cache.get(cacheKey);
+  if (canvases.length > 4) throw new Error('AI supports up to four document pages together.');
+  const images = canvases.map(canvas => {
+    const scale = Math.min(1, 2200 / Math.max(canvas.width, canvas.height));
+    if (scale === 1) return canvas.toDataURL('image/jpeg', 0.9);
+    const resized = document.createElement('canvas');
+    resized.width = Math.round(canvas.width * scale); resized.height = Math.round(canvas.height * scale);
+    resized.getContext('2d').drawImage(canvas, 0, 0, resized.width, resized.height);
+    const image = resized.toDataURL('image/jpeg', 0.9);
+    resized.width = resized.height = 0;
+    return image;
+  });
+  const response = await fetch(endpoint, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(30000)].filter(Boolean)),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
+  const result = normalizeVisionReading(body);
+  if (cache && cacheKey) cache.set(cacheKey, result);
+  return result;
+}

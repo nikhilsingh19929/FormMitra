@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors, CheckCircle2 } from 'lucide-react';
+import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors } from 'lucide-react';
+import { confirmDisplayedFields } from '../utils/documentReader';
 import { AadhaarCandyIcon } from './AppIcons';
 
 export default function AadhaarTool({
   t,
+  formFields,
   isExtension,
   aadhaarState,
   setAadhaarState,
@@ -52,39 +54,18 @@ export default function AadhaarTool({
     });
   };
 
-  const confirmAllFields = () => {
-    setAadhaarState((prev) => {
-      const curData = prev.data || {};
-      const nextStatus = { ...(curData.fieldStatus || {}) };
-      for (const k of Object.keys(nextStatus)) {
-        if (nextStatus[k] === 'check') nextStatus[k] = 'verified';
-      }
-      // Also promote core keys that have values cleanly
-      for (const k of ['name', 'fatherName', 'motherName', 'careOf', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry']) {
-        if ((curData[k] || '').trim()) nextStatus[k] = 'verified';
-      }
-      return { ...prev, data: { ...curData, fieldStatus: nextStatus } };
-    });
-  };
-
   const getFieldStatus = (key, val) => {
     const hasVal = Boolean((val || '').trim());
     if (!hasVal) return 'missing';
     return data?.fieldStatus?.[key] || 'verified';
   };
 
-  const renderField = (key, label, value, upper = false) => (
-    <StatusEditableField
-      key={key}
-      label={label}
-      value={value}
-      status={getFieldStatus(key, value)}
-      onChange={(v) => updateField(key, upper ? v.toUpperCase() : v)}
-      onCopy={() => handleCopy(key, value)}
-      copied={copiedKey === key}
-      t={t}
-    />
-  );
+  const renderField = (key, label, value, upper = false) => {
+    const required = formFields?.some(field => field.key === key && field.required);
+    if (!(value || '').trim() && !required && (formFields !== null && formFields !== undefined || ['careOf', 'fatherName', 'motherName', 'pincode', 'fullAddress', 'district', 'state'].includes(key))) return null;
+    return <StatusEditableField key={key} label={label} value={value} status={getFieldStatus(key, value)}
+      onChange={v => updateField(key, upper ? v.toUpperCase() : v)} onCopy={() => handleCopy(key, value)} copied={copiedKey === key} t={t} />;
+  };
 
   const hasUncertain = Boolean(
     data && Object.values(data.fieldStatus || {}).some((s) => s === 'check')
@@ -148,7 +129,7 @@ export default function AadhaarTool({
         </div>
 
         {customerFiles.length > 0 && (
-          <div className="flex items-center gap-1.5 shrink-0">
+          <details className="shrink-0 text-xs"><summary className="cursor-pointer font-bold text-sky-700">{t.adjustDocument}</summary><div className="flex items-center gap-1.5 mt-2">
             <button
               type="button"
               disabled={isBusy}
@@ -167,7 +148,7 @@ export default function AadhaarTool({
               <RefreshCw className="w-3.5 h-3.5" />
               <span>{t.rescan}</span>
             </button>
-          </div>
+          </div></details>
         )}
       </div>
 
@@ -180,81 +161,8 @@ export default function AadhaarTool({
 
         {data && (
           <>
-            {/* Top All-in-One Confirm + Fill + Copy All + Undo Bar */}
-            {docType !== 'unknown' && (
-              <div className="space-y-2">
-                {hasUncertain && (
-                  <div className="p-2.5 rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] space-y-2">
-                    <p className="text-[11px] font-bold text-[#92400E] leading-snug">
-                      {t.confirmAllSub}
-                    </p>
-                    <button
-                      type="button"
-                      onClick={confirmAllFields}
-                      className="w-full py-2.5 px-4 rounded-xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-xs"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      <span>{t.confirmAllBtn}</span>
-                    </button>
-                  </div>
-                )}
-
-                <div className="flex flex-wrap gap-2">
-                  {isExtension ? (
-                    <button
-                      type="button"
-                      onClick={() => onFill(replaceExisting)}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
-                    >
-                      <Zap className="w-4 h-4 fill-white" />
-                      <span>{t.fillActiveTab}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={handleCopyAll}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
-                    >
-                      {copiedAll ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      <span>{copiedAll ? t.copiedAllBtn : t.copyAllBtn}</span>
-                    </button>
-                  )}
-
-                  {canUndo && (
-                    <button
-                      type="button"
-                      onClick={onUndo}
-                      className="px-3.5 py-3 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{t.undoFill}</span>
-                    </button>
-                  )}
-                </div>
-
-                {isExtension && (
-                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#475569] cursor-pointer select-none px-1">
-                    <input
-                      type="checkbox"
-                      checked={replaceExisting}
-                      onChange={(e) => setReplaceExisting(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#0284C7] rounded"
-                    />
-                    <span>{t.replaceToggle}</span>
-                  </label>
-                )}
-
-                {fillStatus && (
-                  <div className="text-xs text-center font-extrabold text-[#059669] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl py-1.5 px-3">
-                    {fillStatus}
-                  </div>
-                )}
-                {!isExtension && (
-                  <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
-                )}
-              </div>
-            )}
-
+            {data.readerNotice && <p role="status" className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">{t.aiFallbackLabel} {data.readerNotice}</p>}
+            {data.readerIssues?.length > 0 && <p role="status" className="text-xs text-amber-900">{data.readerIssues.join(' ')}</p>}
             {/* Document Type Selector Banner (Prominent when Unknown, compact pill bar otherwise) */}
             {docType === 'unknown' ? (
               <div className="p-3.5 bg-[#FFFBEB] border-2 border-[#F59E0B] rounded-2xl space-y-2.5">
@@ -279,6 +187,7 @@ export default function AadhaarTool({
                 </div>
               </div>
             ) : (
+              <details><summary className="text-xs font-semibold text-slate-600 cursor-pointer">{t.documentOptions} · {data.format}</summary>
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="flex items-center gap-1.5">
                   <span className="text-[11px] font-bold text-[#64748B]">{t.switchTypeLabel}</span>
@@ -305,7 +214,7 @@ export default function AadhaarTool({
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#047857]">
                     {data.format}
                   </span>
-                  {data.cropPreviewUrl && !hasUncertain && (
+                  {data.cropPreviewUrl && (
                     <button
                       type="button"
                       onClick={() => setForceShowCrop((v) => !v)}
@@ -316,10 +225,11 @@ export default function AadhaarTool({
                   )}
                 </div>
               </div>
+              </details>
             )}
 
             {/* Low Resolution / Compressed Image Warning */}
-            {data.lowQualityWarning && (
+            {data.lowQualityWarning && (!data.name || !data.dob) && (
               <div className="p-2.5 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl space-y-0.5 text-xs">
                 <div className="font-extrabold text-[#BE123C]">
                   {t.lowQualityTitle}
@@ -332,7 +242,7 @@ export default function AadhaarTool({
             )}
 
             {/* Cropped Card Preview when uncertain/unknown/lowQuality OR manually toggled */}
-            {data.cropPreviewUrl && (docType === 'unknown' || hasUncertain || data.lowQualityWarning || forceShowCrop) && (
+            {data.cropPreviewUrl && (docType === 'unknown' || forceShowCrop) && (
               <div className="p-2.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-2xl space-y-1.5">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
                   {t.cropPreviewLabel}
@@ -350,6 +260,7 @@ export default function AadhaarTool({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 {renderField('name', t.fieldHolderName, data.name)}
                 {renderField('fatherName', t.fieldFatherName, data.fatherName)}
+                {renderField('motherName', t.fieldMotherName, data.motherName)}
                 {renderField('dob', t.fieldDob, data.dob)}
                 {renderField('panNumber', t.fieldPanNumber, data.panNumber, true)}
               </div>
@@ -387,7 +298,9 @@ export default function AadhaarTool({
                   {renderField('pincode', t.fieldPincode, data.pincode)}
                 </div>
 
-                {/* Explicit C/O Guardrail */}
+                {renderField('fatherName', t.fieldFatherName, data.fatherName)}
+                {renderField('motherName', t.fieldMotherName, data.motherName)}
+                {data.careOf && (
                 <div
                   className={`p-3 rounded-2xl border space-y-2 ${
                     getFieldStatus('careOf', data.careOf) === 'verified'
@@ -451,6 +364,8 @@ export default function AadhaarTool({
                   </div>
                 </div>
 
+                )}
+
                 {renderField('fullAddress', t.fieldFullAddress, data.fullAddress)}
 
                 <div className="grid grid-cols-2 gap-2">
@@ -459,6 +374,68 @@ export default function AadhaarTool({
                 </div>
               </>
             )}
+                {/* Top All-in-One Confirm + Fill + Copy All + Undo Bar */}
+            {docType !== 'unknown' && (
+              <div className="space-y-2">
+                <p className="text-xs text-slate-600">{t.singleReviewHint}</p>
+                <div className="flex flex-wrap gap-2">
+                  {isExtension ? (
+                    <button
+                      type="button"
+                      onClick={() => { const reviewed = confirmDisplayedFields(data); setAadhaarState(prev => ({ ...prev, data: reviewed })); onFill(replaceExisting, reviewed); }}
+                      disabled={isBusy}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                    >
+                      <Zap className="w-4 h-4 fill-white" />
+                      <span>{t.confirmAndFill}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => { setAadhaarState(prev => ({ ...prev, data: confirmDisplayedFields(data) })); handleCopyAll(); }}
+                      disabled={isBusy}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                    >
+                      {copiedAll ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      <span>{copiedAll ? t.copiedAllBtn : t.copyAllBtn}</span>
+                    </button>
+                  )}
+
+                  {canUndo && (
+                    <button
+                      type="button"
+                      onClick={onUndo}
+                      className="px-3.5 py-3 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-95"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{t.undoFill}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isExtension && (
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#475569] cursor-pointer select-none px-1">
+                    <input
+                      type="checkbox"
+                      checked={replaceExisting}
+                      onChange={(e) => setReplaceExisting(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#0284C7] rounded"
+                    />
+                    <span>{t.replaceToggle}</span>
+                  </label>
+                )}
+
+                {fillStatus && (
+                  <div className="text-xs text-center font-extrabold text-[#059669] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl py-1.5 px-3">
+                    {fillStatus}
+                  </div>
+                )}
+                {!isExtension && (
+                  <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
+                )}
+              </div>
+            )}
+
           </>
         )}
       </div>
@@ -509,7 +486,8 @@ function StatusEditableField({ label, value, status, onChange, onCopy, copied, t
               <>
                 <Copy className="w-3 h-3 text-[#64748B]" />
                 <span>{t.copy}</span>
-              </>
+
+          </>
             )}
           </button>
         )}

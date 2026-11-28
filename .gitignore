@@ -1,10 +1,11 @@
 # Dependencies
 node_modules/
 
-# Production build outputs
+# Production build outputs & OCR cache
 dist/
 dist-extension/
 tests/artifacts/
+eng.traineddata
 
 # Environment & secrets
 .env
