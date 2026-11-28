@@ -7,7 +7,7 @@ import path from 'node:path';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
 
-const { parseAadhaarOcrText, verifyIcaoCheckDigit } = await import('../../src/utils/aadhaarOcr.js');
+const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions } = await import('../../src/utils/aadhaarOcr.js');
 const { computeInverseHomography } = await import('../../src/utils/docPrep.js');
 const { EXAM_PRESETS, patchJpegDpi } = await import('../../src/utils/imageProcessor.js');
 const { STRINGS } = await import('../../src/i18n/strings.js');
@@ -225,4 +225,70 @@ test('i18n completeness: all EN keys exist in HI without undefined or banned pri
   const proCode = readFileSync(path.join(rootDir, 'src/components/ProModal.jsx'), 'utf8');
   assert.ok(!proCode.includes('299'));
   assert.ok(proCode.includes('99'));
+});
+
+test('addressStripText guard: preserves full-card state address over degraded strip fragment, prefers richer clean strip', () => {
+  const fullText = [
+    'Unique Identification Authority of India',
+    'Address:',
+    'Room No.13, Shree Ganesh Sahyog Society, Rani',
+    'Sati Marg, Near Muncipal Water Tank, Pimpri Pada,',
+    'Malad East, PO: Malad East, DIST: Mumbai,',
+    'Maharashtra - 400097',
+    '6198 6343 3152',
+  ].join('\n');
+
+  const degradedStrip = 'Address:\ngarni - 400097\n6198 6343 3152';
+  const keptFull = parseAadhaarOcrText(fullText, { addressStripText: degradedStrip });
+  assert.equal(keptFull.state, 'Maharashtra');
+  assert.equal(keptFull.pincode, '400097');
+  assert.ok(keptFull.fullAddress.includes('Shree Ganesh Sahyog Society'));
+
+  const noisyFull = [
+    'Unique Identification Authority of India',
+    'Address:',
+    'Room No.13, sat Marg Ne Ganesh',
+    'Maharashtra - 400097',
+  ].join('\n');
+  const cleanStrip = [
+    'Address:',
+    'Room No.13, Shree Ganesh Sahyog Society, Rani Sati Marg,',
+    'Near Municipal Water Tank, Malad East, Mumbai,',
+    'Maharashtra - 400097',
+  ].join('\n');
+  const preferredClean = parseAadhaarOcrText(noisyFull, { addressStripText: cleanStrip });
+  assert.ok(preferredClean.fullAddress.includes('Shree Ganesh Sahyog Society'));
+  assert.equal(preferredClean.state, 'Maharashtra');
+  assert.equal(preferredClean.pincode, '400097');
+});
+
+test('mergeDocumentExtractions cleanly merges Front+Back and Back+Front without dropping fields', () => {
+  const frontDoc = parseAadhaarOcrText([
+    'Government of India',
+    'Sitaram Shriram Singh',
+    'Date of Birth/DOB: 01/01/1959',
+    'Male/ MALE',
+    '6198 6343 3152',
+  ].join('\n'));
+
+  const backDoc = parseAadhaarOcrText([
+    'Unique Identification Authority of India',
+    'Address:',
+    'Room No.13, Shree Ganesh Sahyog Society, Rani Sati Marg,',
+    'Malad East, DIST: Mumbai, Maharashtra - 400097',
+    '6198 6343 3152',
+  ].join('\n'));
+
+  for (const order of [[frontDoc, backDoc], [backDoc, frontDoc]]) {
+    const merged = mergeDocumentExtractions(order);
+    assert.equal(merged.docType, 'aadhaar');
+    assert.equal(merged.name, 'Sitaram Shriram Singh');
+    assert.equal(merged.dob, '01-01-1959');
+    assert.equal(merged.gender, 'Male');
+    assert.equal(merged.aadhaarNumber, '6198 6343 3152');
+    assert.equal(merged.pincode, '400097');
+    assert.equal(merged.state, 'Maharashtra');
+    assert.equal(merged.district, 'Mumbai');
+    assert.ok(merged.fullAddress.includes('Shree Ganesh Sahyog Society'));
+  }
 });

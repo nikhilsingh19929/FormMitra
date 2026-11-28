@@ -1009,54 +1009,77 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
-  // Prefer dedicated QR-free Address column OCR strip when available & clearer than mixed full-card text
-  let addrSourceLines = lines;
-  let addrOcrMeta = ocrLines;
+  // Extract address from full-card lines vs QR-free left strip and keep whichever is richer & state-valid
+  const fullState = matchIndianStateFuzzy(joined);
+  const fullPinMatch = joined.match(/\b([1-8]\d{5})\b/);
+
+  const buildAddressCandidate = (srcLines, metaLines, candPin, candState) => {
+    const startIdx = srcLines.findIndex((l) =>
+      /address\s*:|^(?:C|S|D|W)\s*[\/\\]\s*[O0]\b/i.test(cleanLeadingBorderArtifact(l))
+    );
+    const effStart =
+      startIdx !== -1
+        ? startIdx
+        : srcLines === lines
+          ? -1
+          : Math.max(0, srcLines.findIndex((l) => !/unique|authority|india/i.test(l)));
+    if (effStart === -1) return '';
+    const collected = [];
+    for (let i = effStart; i < Math.min(srcLines.length, effStart + 5); i++) {
+      if (/^(1947|help@|www\.|uidai|VID\b|(?<!\d)\d{4}\s\d{4}\s\d{4})/i.test(srcLines[i])) break;
+      const lineObj = (metaLines || []).find((ln) => (ln.text || '').trim() === srcLines[i]);
+      const cleanL = sanitizeAddressLineWithWords(srcLines[i], metaLines, candPin);
+      if (cleanL.length > 2 && isReadableAddressLine(cleanL, lineObj?.confidence ?? null)) {
+        collected.push(cleanL);
+      }
+      if ((candPin && cleanL.includes(candPin)) || (candState && cleanL.toLowerCase().includes(candState.toLowerCase()))) {
+        break;
+      }
+    }
+    return collected.join(', ').replace(/,\s*,/g, ', ').trim();
+  };
+
+  const scoreAddressCandidate = (txt, candState, candPin) => {
+    if (!txt) return 0;
+    const words = txt.split(/[\s,]+/).filter((w) => w.replace(/[^A-Za-z0-9]/g, '').length >= 2);
+    let score = txt.replace(/[^A-Za-z0-9]/g, '').length + words.length * 2;
+    if (candState && txt.toLowerCase().includes(candState.toLowerCase())) score += 25;
+    if (candPin && txt.includes(candPin)) score += 20;
+    if (/^(?:Room|Flat|Plot|House|H\.?No|Shree|Building|Wing|S\/O|W\/O|D\/O|C\/O)\b/i.test(txt)) score += 10;
+    return score;
+  };
+
+  const fullCandAddr = buildAddressCandidate(lines, ocrLines, fullPinMatch?.[1] || '', fullState);
+
   let addrJoined = joined;
+  let pincode = fullPinMatch?.[1] || '';
+  let state = fullState;
+  let fullAddress = fullCandAddr;
+
   if (addressStripText && addressStripText.trim().length >= 12) {
     const sLines = addressStripText
       .split(/\r?\n/)
       .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
       .filter((l) => l.length >= 2);
     if (sLines.length >= 2) {
-      addrSourceLines = sLines;
-      addrOcrMeta = addressStripLines.length ? addressStripLines : ocrLines;
-      addrJoined = sLines.join('\n');
-    }
-  }
+      const stripJoined = sLines.join('\n');
+      const stripMeta = addressStripLines.length ? addressStripLines : ocrLines;
+      const stripPin = stripJoined.match(/\b([1-8]\d{5})\b/)?.[1] || pincode;
+      const stripState = matchIndianStateFuzzy(stripJoined) || fullState;
+      const stripCandAddr = buildAddressCandidate(sLines, stripMeta, stripPin, stripState);
 
-  let pincode = '';
-  const pinMatch = addrJoined.match(/\b([1-8]\d{5})\b/) || joined.match(/\b([1-8]\d{5})\b/);
-  if (pinMatch) pincode = pinMatch[1];
+      const fullScore = scoreAddressCandidate(fullCandAddr, fullState, pincode);
+      const stripScore = scoreAddressCandidate(stripCandAddr, stripState, stripPin);
 
-  const state = matchIndianStateFuzzy(addrJoined) || matchIndianStateFuzzy(joined);
-
-  let fullAddress = '';
-  const addrStartIdx = addrSourceLines.findIndex((l) =>
-    /address\s*:|^(?:C|S|D|W)\s*[\/\\]\s*[O0]\b/i.test(cleanLeadingBorderArtifact(l))
-  );
-  // If we cropped directly to the Address strip, start from line 0 (or after Unique Identification header)
-  const effectiveStart =
-    addrStartIdx !== -1
-      ? addrStartIdx
-      : addrSourceLines === lines
-        ? -1
-        : Math.max(0, addrSourceLines.findIndex((l) => !/unique|authority|india/i.test(l)));
-
-  if (effectiveStart !== -1) {
-    const addrLines = [];
-    for (let i = effectiveStart; i < Math.min(addrSourceLines.length, effectiveStart + 5); i++) {
-      if (/^(1947|help@|www\.|uidai|VID\b|(?<!\d)\d{4}\s\d{4}\s\d{4})/i.test(addrSourceLines[i])) break;
-      const lineObj = (addrOcrMeta || []).find((ln) => (ln.text || '').trim() === addrSourceLines[i]);
-      const cleanL = sanitizeAddressLineWithWords(addrSourceLines[i], addrOcrMeta, pincode);
-      if (cleanL.length > 2 && isReadableAddressLine(cleanL, lineObj?.confidence ?? null)) {
-        addrLines.push(cleanL);
-      }
-      if ((pincode && cleanL.includes(pincode)) || (state && cleanL.toLowerCase().includes(state.toLowerCase()))) {
-        break;
+      // Only prefer strip when it retains state or clearly improves readable address words without losing state
+      const stripLosesState = Boolean(fullState && !matchIndianStateFuzzy(stripJoined) && !stripCandAddr.toLowerCase().includes(fullState.toLowerCase()));
+      if (stripCandAddr && (!stripLosesState || stripScore > fullScore + 15) && stripScore >= fullScore) {
+        addrJoined = stripJoined;
+        pincode = stripPin;
+        state = stripState;
+        fullAddress = stripCandAddr;
       }
     }
-    fullAddress = addrLines.join(', ').replace(/,\s*,/g, ', ').trim();
   }
 
   let district = '';
@@ -1183,10 +1206,10 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
     // strictly on the Left Address Column (x=3%..60%, y=20%..75%) so the right-side QR checkerboard never pollutes OCR!
     const isAadhaarBack = /unique\s*identification|address\s*:|help@uidai|vid\s*:/i.test(pageText);
     if (isAadhaarBack && !shouldAbort?.()) {
-      const sx = Math.round(cardCanvas.width * 0.03);
-      const sy = Math.round(cardCanvas.height * 0.20);
-      const sw = Math.max(80, Math.round(cardCanvas.width * 0.57));
-      const sh = Math.max(80, Math.round(cardCanvas.height * 0.56));
+      const sx = Math.round(cardCanvas.width * 0.02);
+      const sy = Math.round(cardCanvas.height * 0.18);
+      const sw = Math.max(80, Math.round(cardCanvas.width * 0.58));
+      const sh = Math.max(80, Math.round(cardCanvas.height * 0.60));
       const strip = document.createElement('canvas');
       strip.width = sw;
       strip.height = sh;
@@ -1217,4 +1240,150 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
     cropPreviewUrl,
     srcCardWidth: minCardWidth === Infinity ? 0 : minCardWidth,
   });
+}
+
+function scoreMergedCandidate(field, val, doc) {
+  if (!val || typeof val !== 'string' || !val.trim()) return -1;
+  const trimmed = val.trim();
+  const status = doc.fieldStatus?.[field] || 'check';
+  const statusPts = status === 'verified' ? 100 : status === 'check' ? 50 : 15;
+  const srcPts = doc.sourceType === 'qr' ? 40 : doc.sourceType === 'vision' ? 25 : 10;
+
+  let qPts = 0;
+  if (field === 'name' || field === 'fatherName' || field === 'motherName') {
+    qPts = trimmed.split(/\s+/).length * 4 + (looksLikeGibberishName(trimmed) ? -40 : 12);
+  } else if (field === 'fullAddress') {
+    qPts = Math.min(80, trimmed.length) + (doc.state ? 15 : 0) + (doc.pincode ? 10 : 0);
+  } else if (field === 'aadhaarNumber') {
+    qPts = /^\d{4}\s\d{4}\s\d{4}$/.test(trimmed) ? 20 : 0;
+  } else if (field === 'dob') {
+    qPts = /^\d{2}-\d{2}-\d{4}$/.test(trimmed) ? 20 : 0;
+  } else if (field === 'gender') {
+    qPts = /^(Male|Female|Other)$/.test(trimmed) ? 20 : 0;
+  }
+  return statusPts + srcPts + qPts;
+}
+
+/**
+ * Cleanly combines separate per-page/per-file document extractions (e.g. Front photo + Back photo)
+ * into a single unified record regardless of upload order, preferring QR/verified fields.
+ */
+export function mergeDocumentExtractions(rawDocs = []) {
+  const docs = (rawDocs || []).filter(Boolean);
+  if (docs.length === 0) return null;
+  if (docs.length === 1) return docs[0];
+
+  const docTypePriority = ['passport', 'pan', 'aadhaar'];
+  let docType = 'unknown';
+  for (const dt of docTypePriority) {
+    if (docs.some((d) => d.docType === dt)) {
+      docType = dt;
+      break;
+    }
+  }
+  if (docs.some((d) => d.docType === 'aadhaar' && (d.aadhaarNumber || d.fullAddress || d.sourceType === 'qr'))) {
+    docType = 'aadhaar';
+  }
+
+  const scalarFields = [
+    'name',
+    'fatherName',
+    'motherName',
+    'dob',
+    'gender',
+    'aadhaarNumber',
+    'panNumber',
+    'passportNumber',
+    'passportExpiry',
+    'district',
+    'state',
+    'pincode',
+    'fullAddress',
+  ];
+
+  const merged = {
+    docType,
+    format: docs[0].format || 'Offline OCR (Photo / Xerox)',
+    sourceType: docs.some((d) => d.sourceType === 'qr') ? 'qr' : docs.some((d) => d.sourceType === 'vision') ? 'vision' : 'ocr',
+    aadhaarNumber: '',
+    aadhaarLast4: '',
+    panNumber: '',
+    passportNumber: '',
+    passportExpiry: '',
+    name: '',
+    fatherName: '',
+    motherName: '',
+    dob: '',
+    gender: '',
+    careOf: '',
+    careOfRaw: '',
+    district: '',
+    state: '',
+    pincode: '',
+    fullAddress: '',
+    rawOcrText: docs.map((d) => d.rawOcrText).filter(Boolean).join('\n---\n'),
+    ocrLines: docs.flatMap((d) => d.ocrLines || []),
+    cropPreviewUrl: docs.find((d) => d.name && d.cropPreviewUrl)?.cropPreviewUrl || docs.find((d) => d.cropPreviewUrl)?.cropPreviewUrl || '',
+    mrzVerified: docs.some((d) => Boolean(d.mrzVerified)),
+    srcCardWidth: docs.reduce((m, d) => (d.srcCardWidth > 0 ? Math.min(m, d.srcCardWidth) : m), Infinity),
+    avgConfidence: null,
+    lowQualityWarning: false,
+    fieldStatus: {},
+  };
+
+  if (merged.srcCardWidth === Infinity) merged.srcCardWidth = 0;
+  const confs = docs.map((d) => d.avgConfidence).filter((c) => typeof c === 'number');
+  if (confs.length) merged.avgConfidence = Math.round(confs.reduce((a, b) => a + b, 0) / confs.length);
+
+  let usedOcrSource = false;
+  for (const field of scalarFields) {
+    let bestScore = -1;
+    let bestDoc = null;
+    for (const d of docs) {
+      const sc = scoreMergedCandidate(field, d[field], d);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestDoc = d;
+      }
+    }
+    if (bestDoc && bestScore >= 0) {
+      merged[field] = bestDoc[field];
+      merged.fieldStatus[field] = bestDoc.fieldStatus?.[field] || 'check';
+      if (bestDoc.sourceType === 'ocr') usedOcrSource = true;
+    } else {
+      merged.fieldStatus[field] = 'missing';
+    }
+  }
+
+  // Pair careOf + careOfRaw from highest-scoring doc
+  let bestCoDoc = null;
+  let bestCoScore = -1;
+  for (const d of docs) {
+    const sc = scoreMergedCandidate('careOf', d.careOf, d);
+    if (sc > bestCoScore) {
+      bestCoScore = sc;
+      bestCoDoc = d;
+    }
+  }
+  if (bestCoDoc && bestCoScore >= 0) {
+    merged.careOf = bestCoDoc.careOf;
+    merged.careOfRaw = bestCoDoc.careOfRaw || '';
+    merged.fieldStatus.careOf = bestCoDoc.fieldStatus?.careOf || 'check';
+  } else {
+    merged.fieldStatus.careOf = 'missing';
+  }
+
+  merged.aadhaarLast4 = merged.aadhaarNumber ? merged.aadhaarNumber.replace(/\s/g, '').slice(-4) : docs.find((d) => d.aadhaarLast4)?.aadhaarLast4 || '';
+  if (merged.sourceType === 'qr' && usedOcrSource) {
+    const qrWinner = docs.find((d) => d.sourceType === 'qr');
+    merged.format = qrWinner?.format || 'QR + Offline OCR';
+  } else if (merged.sourceType === 'qr') {
+    merged.format = docs.find((d) => d.sourceType === 'qr')?.format || merged.format;
+  }
+
+  if (merged.sourceType !== 'qr' || usedOcrSource) {
+    merged.lowQualityWarning = docs.some((d) => Boolean(d.lowQualityWarning));
+  }
+
+  return merged;
 }

@@ -250,7 +250,7 @@ export function proposeCardCorners(sourceCanvas) {
     }
   }
 
-  // Refine left/right column bounds inside the selected band
+  // Refine left/right column bounds inside the selected band with wide safety margin
   const bandEnd = Math.min(rows - 1, bestRowStart + targetBandRows - 1);
   const colActivity = new Float32Array(cols);
   for (let c = 0; c < cols; c++) {
@@ -261,15 +261,28 @@ export function proposeCardCorners(sourceCanvas) {
   const maxCol = Math.max(...colActivity, 1);
   let leftC = 0;
   let rightC = cols - 1;
-  while (leftC < cols - 6 && colActivity[leftC] < maxCol * 0.22) leftC++;
-  while (rightC > leftC + 6 && colActivity[rightC] < maxCol * 0.22) rightC--;
-  leftC = Math.max(0, leftC - 1);
-  rightC = Math.min(cols - 1, rightC + 1);
+  while (leftC < cols - 6 && colActivity[leftC] < maxCol * 0.10) leftC++;
+  while (rightC > leftC + 6 && colActivity[rightC] < maxCol * 0.10) rightC--;
+  leftC = Math.max(0, leftC - 2);
+  rightC = Math.min(cols - 1, rightC + 2);
 
-  // Estimate fine top/bottom skew between left half and right half of card band
+  let xLeft = Math.max(0.02, leftC / cols);
+  let xRight = Math.min(0.98, (rightC + 1) / cols);
+  // Guard against smooth card margins collapsing horizontal width and clipping edge text
+  if (xRight - xLeft < 0.88) {
+    xLeft = 0.02;
+    xRight = 0.98;
+    leftC = Math.floor(xLeft * cols);
+    rightC = Math.min(cols - 1, Math.ceil(xRight * cols) - 1);
+  }
+
+  const baseTop = Math.max(0.02, bestRowStart / rows - 0.025);
+  const baseBot = Math.min(0.98, (bandEnd + 1) / rows + 0.025);
+
+  // Estimate fine top/bottom skew without ever shrinking inward past the main card band
   const findHalfTopBottom = (cStart, cEnd) => {
     const rowEnergies = new Float32Array(rows);
-    for (let r = Math.max(0, bestRowStart - 2); r <= Math.min(rows - 1, bandEnd + 2); r++) {
+    for (let r = Math.max(0, bestRowStart - 3); r <= Math.min(rows - 1, bandEnd + 3); r++) {
       let sum = 0;
       for (let c = cStart; c <= cEnd; c++) sum += scores[r * cols + c];
       rowEnergies[r] = sum / Math.max(1, cEnd - cStart + 1);
@@ -277,15 +290,15 @@ export function proposeCardCorners(sourceCanvas) {
     const peakE = Math.max(...rowEnergies, 1);
     let rT = bestRowStart;
     let rB = bandEnd;
-    for (let r = Math.max(0, bestRowStart - 1); r <= bandEnd; r++) {
-      if (rowEnergies[r] >= peakE * 0.25) { rT = r; break; }
+    for (let r = Math.max(0, bestRowStart - 3); r <= bandEnd; r++) {
+      if (rowEnergies[r] >= peakE * 0.15) { rT = r; break; }
     }
-    for (let r = Math.min(rows - 1, bandEnd + 1); r >= rT + 3; r--) {
-      if (rowEnergies[r] >= peakE * 0.25) { rB = r; break; }
+    for (let r = Math.min(rows - 1, bandEnd + 3); r >= rT + 3; r--) {
+      if (rowEnergies[r] >= peakE * 0.15) { rB = r; break; }
     }
     return {
-      top: Math.max(0.02, rT / rows - 0.015),
-      bot: Math.min(0.98, (rB + 1) / rows + 0.015),
+      top: Math.min(baseTop, Math.max(0.02, rT / rows - 0.025)),
+      bot: Math.max(baseBot, Math.min(0.98, (rB + 1) / rows + 0.025)),
     };
   };
 
@@ -295,9 +308,6 @@ export function proposeCardCorners(sourceCanvas) {
 
   tmp.width = 0;
   tmp.height = 0;
-
-  const xLeft = Math.max(0.02, leftC / cols);
-  const xRight = Math.min(0.98, (rightC + 1) / cols);
 
   return {
     confident: false,
