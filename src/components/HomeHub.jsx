@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Upload, Camera, Plus, FileText, X } from 'lucide-react';
+import { Upload, Camera, Plus, FileText, X, Scissors } from 'lucide-react';
 import {
   AadhaarCandyIcon,
   PhotoCandyIcon,
@@ -14,6 +14,7 @@ export default function WorkspaceTop({
   customerFiles,
   onUploadFiles,
   onRemoveFile,
+  onCropFile = null,
   onOpenCamera,
   isBusy,
 }) {
@@ -162,6 +163,17 @@ export default function WorkspaceTop({
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
+                  {onCropFile && activeTool === 'aadhaar' && (
+                    <button
+                      type="button"
+                      onClick={() => onCropFile(item.id)}
+                      aria-label={`Crop ${item.name}`}
+                      title={t.adjustCropBtn || 'Crop'}
+                      className="absolute -top-1.5 -left-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white flex items-center justify-center cursor-pointer shadow-xs"
+                    >
+                      <Scissors className="w-2.5 h-2.5" />
+                    </button>
+                  )}
                   {item.previewUrl ? (
                     <img src={item.previewUrl} alt={item.name} className="w-14 h-10 object-cover rounded-lg" />
                   ) : (

@@ -1,5 +1,6 @@
 import { createWorker } from 'tesseract.js';
-import { proposeCardCorners, warpPerspectiveCanvas, computeTargetQuadDimensions } from './docPrep.js';
+import { prepareDocument, prepareDocumentAsync } from './docPrep.js';
+import { lookupIndianPincode, resolveDistrictWithPincode } from './indianPincode.js';
 
 const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -23,6 +24,7 @@ async function getWarmWorker() {
     warmWorkerPromise = createWorker('eng', 1, {
       workerPath: `${base}worker.min.js`,
       corePath: `${base}tesseract-core-lstm.wasm.js`,
+      langPath: base.replace(/\/$/, ''),
       workerBlobURL: false,
       logger: (m) => {
         if (m.status === 'recognizing text' && currentProgressCb) {
@@ -128,11 +130,13 @@ export function isolateAndDeskewCard(sourceCanvas) {
     }
 
     const areaFrac = ((c1 - c0) * (r1 - r0)) / (cols * rows);
-    if (areaFrac >= 0.14 && areaFrac <= 0.88) {
+    const candW = Math.round(((c1 - c0) / cols) * sw);
+    const candH = Math.round(((r1 - r0) / rows) * sh);
+    if (areaFrac >= 0.14 && areaFrac <= 0.88 && candW >= 120 && candH >= 80) {
       cropX = Math.round((c0 / cols) * sw);
       cropY = Math.round((r0 / rows) * sh);
-      cropW = Math.round(((c1 - c0) / cols) * sw);
-      cropH = Math.round(((r1 - r0) / rows) * sh);
+      cropW = candW;
+      cropH = candH;
       wasCropped = true;
     }
   }
@@ -216,87 +220,145 @@ export function isolateAndDeskewCard(sourceCanvas) {
 }
 
 /**
- * Local grid illumination + contrast normalization so laminate reflections & gradients
- * don't crush ink on adjacent parts of the card.
+ * CamScanner / Genius Scan-style document enhancement:
+ * Computes a fast morphological paper-white envelope at 1/4 scale, divides out shadows/lamination
+ * glare pixel-by-pixel ("white-paper division"), and applies a smooth S-curve ink pull.
  */
 export function preprocessForXeroxOcr(sourceCanvas) {
-  const minWidth = 1500;
+  const minWidth = 1600;
   const maxWidth = 2400;
   const rawScale = sourceCanvas.width < minWidth ? minWidth / sourceCanvas.width : 1;
-  const cappedW = Math.min(maxWidth, Math.round(sourceCanvas.width * rawScale));
-  const scale = cappedW / sourceCanvas.width;
+  const scaledW = Math.min(maxWidth, Math.round(sourceCanvas.width * rawScale));
+  const scale = scaledW / sourceCanvas.width;
+  const scaledH = Math.round(sourceCanvas.height * scale);
+  const pad = 16;
 
   const out = document.createElement('canvas');
-  out.width = cappedW;
-  out.height = Math.round(sourceCanvas.height * scale);
+  out.width = scaledW + pad * 2;
+  out.height = scaledH + pad * 2;
   const ctx = out.getContext('2d', { willReadFrequently: true });
 
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, out.width, out.height);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(sourceCanvas, 0, 0, out.width, out.height);
+  ctx.drawImage(sourceCanvas, pad, pad, scaledW, scaledH);
 
   const imgData = ctx.getImageData(0, 0, out.width, out.height);
   const d = imgData.data;
   const w = out.width;
   const h = out.height;
 
-  // Compute local 8x6 background/ink percentiles so glare patches stay isolated
-  const gx = 8;
-  const gy = 6;
-  const cellW = w / gx;
-  const cellH = h / gy;
-  const localBlack = new Float32Array(gx * gy);
-  const localWhite = new Float32Array(gx * gy);
+  const lum = new Float32Array(w * h);
+  for (let idx = 0, p = 0; idx < lum.length; idx++, p += 4) {
+    lum[idx] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  }
 
-  for (let cy = 0; cy < gy; cy++) {
-    const y0 = Math.floor(cy * cellH);
-    const y1 = Math.min(h, Math.floor((cy + 1) * cellH));
-    for (let cx = 0; cx < gx; cx++) {
-      const x0 = Math.floor(cx * cellW);
-      const x1 = Math.min(w, Math.floor((cx + 1) * cellW));
-      const samples = [];
-      for (let y = y0; y < y1; y += 4) {
-        for (let x = x0; x < x1; x += 4) {
-          const i = (y * w + x) * 4;
-          samples.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+  // 1/4-scale local paper-white envelope (separable 2D max radius 3 -> ~28px full-res window + box smooth)
+  const ds = 4;
+  const bw = Math.max(4, Math.ceil(w / ds));
+  const bh = Math.max(4, Math.ceil(h / ds));
+  const down = new Float32Array(bw * bh);
+  for (let by = 0; by < bh; by++) {
+    const sy = Math.min(h - 1, by * ds);
+    for (let bx = 0; bx < bw; bx++) {
+      const sx = Math.min(w - 1, bx * ds);
+      let mx = 0;
+      const yEnd = Math.min(h, sy + ds);
+      const xEnd = Math.min(w, sx + ds);
+      for (let yy = sy; yy < yEnd; yy += 2) {
+        for (let xx = sx; xx < xEnd; xx += 2) {
+          const v = lum[yy * w + xx];
+          if (v > mx) mx = v;
         }
       }
-      samples.sort((a, b) => a - b);
-      const idx = cy * gx + cx;
-      localBlack[idx] = samples[Math.floor(samples.length * 0.05)] ?? 35;
-      localWhite[idx] = samples[Math.floor(samples.length * 0.78)] ?? 205;
+      down[by * bw + bx] = mx;
     }
   }
 
+  const rad = Math.max(2, Math.min(4, Math.floor(Math.min(bw, bh) / 4)));
+  const horizMax = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    const rowOff = y * bw;
+    for (let x = 0; x < bw; x++) {
+      let mx = 0;
+      const x0 = Math.max(0, x - rad);
+      const x1 = Math.min(bw - 1, x + rad);
+      for (let xx = x0; xx <= x1; xx++) {
+        const v = down[rowOff + xx];
+        if (v > mx) mx = v;
+      }
+      horizMax[rowOff + x] = mx;
+    }
+  }
+
+  const rawEnv = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    const y0 = Math.max(0, y - rad);
+    const y1 = Math.min(bh - 1, y + rad);
+    for (let x = 0; x < bw; x++) {
+      let mx = 0;
+      for (let yy = y0; yy <= y1; yy++) {
+        const v = horizMax[yy * bw + x];
+        if (v > mx) mx = v;
+      }
+      rawEnv[y * bw + x] = mx;
+    }
+  }
+
+  // 3x3 smooth pass on the local paper envelope to prevent sharp transitions near dark hair/borders
+  const paperEnv = new Float32Array(bw * bh);
+  for (let y = 0; y < bh; y++) {
+    for (let x = 0; x < bw; x++) {
+      let sum = 0;
+      let cnt = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const yy = Math.max(0, Math.min(bh - 1, y + dy));
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = Math.max(0, Math.min(bw - 1, x + dx));
+          sum += rawEnv[yy * bw + xx];
+          cnt++;
+        }
+      }
+      paperEnv[y * bw + x] = Math.max(48, sum / cnt);
+    }
+  }
+
+  // Pixel-wise illumination division + smooth CamScanner S-curve ink enhancement
+  const lowCut = 145;
+  const highCut = 212;
+  const darkFloor = Math.round(lowCut * 0.32);
+
   for (let y = 0; y < h; y++) {
-    const fy = Math.min(gy - 1.001, Math.max(0, (y / cellH) - 0.5));
+    const fy = Math.min(bh - 1.001, Math.max(0, y / ds));
     const iy0 = Math.floor(fy);
-    const iy1 = Math.min(gy - 1, iy0 + 1);
+    const iy1 = Math.min(bh - 1, iy0 + 1);
     const ty = fy - iy0;
 
     for (let x = 0; x < w; x++) {
-      const fx = Math.min(gx - 1.001, Math.max(0, (x / cellW) - 0.5));
+      const fx = Math.min(bw - 1.001, Math.max(0, x / ds));
       const ix0 = Math.floor(fx);
-      const ix1 = Math.min(gx - 1, ix0 + 1);
+      const ix1 = Math.min(bw - 1, ix0 + 1);
       const tx = fx - ix0;
 
-      const b00 = localBlack[iy0 * gx + ix0], b10 = localBlack[iy0 * gx + ix1];
-      const b01 = localBlack[iy1 * gx + ix0], b11 = localBlack[iy1 * gx + ix1];
-      const blackPt = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty;
+      const bg =
+        (paperEnv[iy0 * bw + ix0] * (1 - tx) + paperEnv[iy0 * bw + ix1] * tx) * (1 - ty) +
+        (paperEnv[iy1 * bw + ix0] * (1 - tx) + paperEnv[iy1 * bw + ix1] * tx) * ty;
 
-      const w00 = localWhite[iy0 * gx + ix0], w10 = localWhite[iy0 * gx + ix1];
-      const w01 = localWhite[iy1 * gx + ix0], w11 = localWhite[iy1 * gx + ix1];
-      const whitePt = (w00 * (1 - tx) + w10 * tx) * (1 - ty) + (w01 * (1 - tx) + w11 * tx) * ty;
-
-      const range = Math.max(45, whitePt - blackPt);
-      const i = (y * w + x) * 4;
-      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      let norm = ((lum - blackPt) / range) * 255;
-      if (norm > 215) norm = 255;
-      if (norm < 0) norm = 0;
-      d[i] = d[i + 1] = d[i + 2] = norm;
+      const idx = y * w + x;
+      const rel = Math.min(255, (lum[idx] * 255) / bg);
+      let outVal;
+      if (rel >= highCut) {
+        outVal = 255;
+      } else if (rel <= lowCut) {
+        outVal = Math.max(0, rel * 0.32);
+      } else {
+        const tNorm = (rel - lowCut) / (highCut - lowCut);
+        const sCurve = tNorm * tNorm * (3 - 2 * tNorm);
+        outVal = darkFloor + sCurve * (255 - darkFloor);
+      }
+      const p = idx * 4;
+      d[p] = d[p + 1] = d[p + 2] = outVal;
     }
   }
 
@@ -513,6 +575,8 @@ export function looksLikeGibberishName(name) {
 
   const words = s.split(/\s+/).filter(Boolean);
   if (!words.length) return true;
+  if (onlyLetters.length < 4 && words.length >= 2) return true;
+  if (words.every((w) => w.replace(/[^A-Za-z]/g, '').length <= 2)) return true;
   let shortNoiseTokens = 0;
   let allLowerTokens = 0;
   for (const w of words) {
@@ -899,6 +963,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     Boolean(forceDocType === 'aadhaar') ||
     /(aadhaar|uidai|unique\s*identification|government\s*of\s*india|mera\s*aadhaar|vid\b)/i.test(joined) ||
     /(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/.test(joined) ||
+    (/\bAddress\s*:/i.test(joined) && (/\b[1-8]\d{5}\b/.test(joined) || /\b1947\b/.test(joined))) ||
     (/(?:\bDOB\b|D\.?O\.?B\.?|Birth|\d{2}\/\d{2}\/\d{4})/i.test(joined) &&
       (/\b(MALE|FEMALE|TRANSGENDER)\b/i.test(joined) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
 
@@ -928,9 +993,10 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     };
   }
 
-  // Parse Aadhaar fields
+  // Parse Aadhaar fields (skip 16-digit Virtual ID lines so VID never masquerades as 12-digit Aadhaar)
   let aadhaarNumber = '';
-  const uidMatch = joined.match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
+  const nonVidJoined = lines.filter((l) => !/\bVID\b/i.test(l)).join('\n');
+  const uidMatch = nonVidJoined.match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
   if (uidMatch) {
     aadhaarNumber = uidMatch[1].replace(/\D/g, '').replace(/(\d{4})(?=\d)/g, '$1 ');
   }
@@ -966,13 +1032,15 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   if (dobLineIdx > 0) {
     for (let i = dobLineIdx - 1; i >= Math.max(0, dobLineIdx - 4); i--) {
       const candidate = lines[i].replace(/[^A-Za-z\s\.]/g, '').trim();
+      const cleanedCand = cleanTrailingNoiseToken(candidate);
       if (
-        candidate.length >= 3 &&
-        candidate.split(/\s+/).length <= 5 &&
-        !ignorePattern.test(candidate) &&
-        /[A-Za-z]{2,}/.test(candidate)
+        cleanedCand.length >= 3 &&
+        cleanedCand.split(/\s+/).length <= 5 &&
+        !ignorePattern.test(cleanedCand) &&
+        !looksLikeGibberishName(cleanedCand) &&
+        /[A-Za-z]{3,}/.test(cleanedCand)
       ) {
-        name = cleanTrailingNoiseToken(candidate);
+        name = cleanedCand;
         break;
       }
     }
@@ -1094,6 +1162,23 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
+  // Offline PIN code -> guaranteed State fallback + District lookup/typo repair (e.g. Mupae + 400097 -> Mumbai, Maharashtra)
+  if (pincode) {
+    const pinInfo = lookupIndianPincode(pincode);
+    if (!state && pinInfo.state) {
+      state = pinInfo.state;
+    }
+    district = resolveDistrictWithPincode(district, pincode);
+  }
+  if (fullAddress && state) {
+    // Clean fuzzy state spellings inside fullAddress (e.g. "& Maharashua - 400097" -> "Maharashtra - 400097")
+    fullAddress = fullAddress
+      .replace(/\bmaharas[ht][a-z]{1,5}\b/gi, 'Maharashtra')
+      .replace(/[&§\|]+\s*(?=Maharashtra\b)/gi, '')
+      .replace(/,\s*,/g, ', ')
+      .trim();
+  }
+
   const out = {
     docType: 'aadhaar',
     format: 'Offline OCR (Photo / Xerox)',
@@ -1123,7 +1208,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
  * Isolates card bounds, deskews tilted smartphone photos, applies local contrast,
  * and runs OCR with line-level confidence scoring.
  */
-export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
+export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, options = {}) {
   currentProgressCb = onProgress || null;
   const worker = await getWarmWorker();
 
@@ -1133,6 +1218,8 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
   const addressStripLines = [];
   let cropPreviewUrl = '';
   let minCardWidth = Infinity;
+  const prePreparedWidths = Array.isArray(options?.sourceWidths) ? options.sourceWidths : null;
+  const skipBoundaryDetector = Boolean(options?.alreadyPrepared);
 
   const collectLines = (data, imgW, targetArr) => {
     if (!Array.isArray(data?.blocks)) return;
@@ -1154,30 +1241,31 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
     }
   };
 
-  for (const rawCanvas of canvases) {
+  for (let cIdx = 0; cIdx < canvases.length; cIdx++) {
+    const rawCanvas = canvases[cIdx];
     if (shouldAbort?.()) throw new Error('ABORTED');
 
     let cardCanvas = rawCanvas;
     let shouldFreeCard = false;
-    let trueSourceCardW = rawCanvas.width;
+    let trueSourceCardW = prePreparedWidths?.[cIdx] || rawCanvas.width;
 
-    if (rawCanvas.height > rawCanvas.width * 1.15) {
-      const { corners } = proposeCardCorners(rawCanvas);
-      trueSourceCardW = Math.round(rawCanvas.width * Math.abs(corners[1].x - corners[0].x));
-      const { px, outW, outH } = computeTargetQuadDimensions(
-        rawCanvas.width,
-        rawCanvas.height,
-        corners,
-        null,
-        Math.min(2000, Math.max(1400, rawCanvas.width))
-      );
-      cardCanvas = warpPerspectiveCanvas(rawCanvas, px, outW, outH);
-      shouldFreeCard = true;
-    } else if (rawCanvas.width / rawCanvas.height < 0.9 || rawCanvas.width / rawCanvas.height > 2.2) {
-      const isolated = isolateAndDeskewCard(rawCanvas);
-      cardCanvas = isolated.canvas;
-      shouldFreeCard = cardCanvas !== rawCanvas;
-      trueSourceCardW = Math.min(rawCanvas.width, cardCanvas.width);
+    if (!skipBoundaryDetector) {
+      if (rawCanvas.height > rawCanvas.width * 1.15) {
+        const prep = await prepareDocumentAsync(rawCanvas, 'id-card');
+        cardCanvas = prep.canvas;
+        shouldFreeCard = prep.wasCropped && cardCanvas !== rawCanvas;
+        trueSourceCardW = prep.sourceWidth || rawCanvas.width;
+      } else {
+        const isolated = isolateAndDeskewCard(rawCanvas);
+        if (isolated.wasCropped || Math.abs(isolated.skewDeg) >= 1.5) {
+          cardCanvas = isolated.canvas;
+          shouldFreeCard = cardCanvas !== rawCanvas;
+          trueSourceCardW = Math.min(rawCanvas.width, cardCanvas.width);
+        } else if (isolated.canvas && isolated.canvas !== rawCanvas) {
+          isolated.canvas.width = 0;
+          isolated.canvas.height = 0;
+        }
+      }
     }
     minCardWidth = Math.min(minCardWidth, trueSourceCardW);
 
@@ -1264,14 +1352,101 @@ function scoreMergedCandidate(field, val, doc) {
   return statusPts + srcPts + qPts;
 }
 
+function digitHammingDistance(a, b) {
+  if (!a || !b || a.length !== b.length) return Infinity;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) diff++;
+  }
+  return diff;
+}
+
+/**
+ * Detects whether separate extracted documents appear to belong to different applicants
+ * (e.g. mismatched Aadhaar/PAN/Passport numbers, DOB, Gender, or completely disjoint names).
+ * Allows tiny 1-2 digit OCR misreads across blurry same-card Front/Back photos unless QR/Vision verified.
+ */
+export function detectIdentityConflict(rawDocs = []) {
+  const docs = (rawDocs || []).filter(Boolean);
+  if (docs.length < 2) return { identityConflict: false, conflictReasons: [] };
+
+  const reasons = [];
+
+  const aadhaarEntries = docs
+    .map((d) => ({
+      val: (d.aadhaarNumber || '').replace(/\D/g, ''),
+      strict: d.sourceType === 'qr' || d.sourceType === 'vision',
+    }))
+    .filter((e) => e.val.length === 12);
+
+  if (aadhaarEntries.length >= 2) {
+    const base = aadhaarEntries[0];
+    for (let i = 1; i < aadhaarEntries.length; i++) {
+      const cur = aadhaarEntries[i];
+      if (cur.val !== base.val) {
+        const bothStrict = base.strict && cur.strict;
+        const dist = digitHammingDistance(base.val, cur.val);
+        if (bothStrict || dist >= 4) {
+          reasons.push('Different Aadhaar numbers');
+          break;
+        }
+      }
+    }
+  } else {
+    const last4s = Array.from(new Set(docs.map((d) => (d.aadhaarLast4 || '').replace(/\D/g, '')).filter((v) => v.length === 4)));
+    if (last4s.length > 1 && docs.filter((d) => d.aadhaarLast4).every((d) => d.sourceType === 'qr' || d.sourceType === 'vision')) {
+      reasons.push('Different Aadhaar last-4 digits');
+    }
+  }
+
+  const pans = Array.from(new Set(docs.map((d) => (d.panNumber || '').trim().toUpperCase()).filter(Boolean)));
+  if (pans.length > 1) reasons.push('Different PAN numbers');
+
+  const passports = Array.from(new Set(docs.map((d) => (d.passportNumber || '').trim().toUpperCase()).filter(Boolean)));
+  if (passports.length > 1) reasons.push('Different Passport numbers');
+
+  const dobs = Array.from(new Set(docs.map((d) => (d.dob || '').trim()).filter((v) => /^\d{2}-\d{2}-\d{4}$/.test(v))));
+  if (dobs.length > 1) reasons.push('Different dates of birth');
+
+  const genders = Array.from(new Set(docs.map((d) => (d.gender || '').trim().toUpperCase()).filter(Boolean)));
+  if (genders.length > 1) reasons.push('Different genders');
+
+  const cleanNameDocs = docs
+    .map((d) => (d.name || '').replace(/[^A-Za-z\s]/g, '').trim())
+    .filter((n) => n.length >= 4 && !looksLikeGibberishName(n));
+  if (cleanNameDocs.length >= 2) {
+    const tokenSets = cleanNameDocs.map(
+      (n) => new Set(n.toLowerCase().split(/\s+/).filter((w) => w.length >= 3))
+    );
+    const baseSet = tokenSets[0];
+    for (let i = 1; i < tokenSets.length; i++) {
+      if (baseSet.size > 0 && tokenSets[i].size > 0) {
+        const hasOverlap = [...tokenSets[i]].some((t) => baseSet.has(t));
+        if (!hasOverlap) {
+          reasons.push('Different applicant names');
+          break;
+        }
+      }
+    }
+  }
+
+  return {
+    identityConflict: reasons.length > 0,
+    conflictReasons: reasons,
+  };
+}
+
 /**
  * Cleanly combines separate per-page/per-file document extractions (e.g. Front photo + Back photo)
- * into a single unified record regardless of upload order, preferring QR/verified fields.
+ * into a single unified record regardless of upload order, preferring QR/verified fields
+ * and flagging identity conflicts rather than mixing different applicants silently.
  */
 export function mergeDocumentExtractions(rawDocs = []) {
   const docs = (rawDocs || []).filter(Boolean);
   if (docs.length === 0) return null;
-  if (docs.length === 1) return docs[0];
+  if (docs.length === 1) return { ...docs[0], identityConflict: false, conflictReasons: [] };
+
+  const conflict = detectIdentityConflict(docs);
 
   const docTypePriority = ['passport', 'pan', 'aadhaar'];
   let docType = 'unknown';
@@ -1325,6 +1500,8 @@ export function mergeDocumentExtractions(rawDocs = []) {
     ocrLines: docs.flatMap((d) => d.ocrLines || []),
     cropPreviewUrl: docs.find((d) => d.name && d.cropPreviewUrl)?.cropPreviewUrl || docs.find((d) => d.cropPreviewUrl)?.cropPreviewUrl || '',
     mrzVerified: docs.some((d) => Boolean(d.mrzVerified)),
+    identityConflict: conflict.identityConflict,
+    conflictReasons: conflict.conflictReasons,
     srcCardWidth: docs.reduce((m, d) => (d.srcCardWidth > 0 ? Math.min(m, d.srcCardWidth) : m), Infinity),
     avgConfidence: null,
     lowQualityWarning: false,
@@ -1383,6 +1560,12 @@ export function mergeDocumentExtractions(rawDocs = []) {
 
   if (merged.sourceType !== 'qr' || usedOcrSource) {
     merged.lowQualityWarning = docs.some((d) => Boolean(d.lowQualityWarning));
+  }
+  if (merged.identityConflict) {
+    merged.lowQualityWarning = true;
+    for (const k of Object.keys(merged.fieldStatus)) {
+      if (merged.fieldStatus[k] === 'verified') merged.fieldStatus[k] = 'check';
+    }
   }
 
   return merged;

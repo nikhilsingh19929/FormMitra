@@ -9,6 +9,7 @@ import PvcPrintTool from './components/PvcPrintTool';
 import PdfShrinkTool from './components/PdfShrinkTool';
 import ProModal from './components/ProModal';
 import CardCropModal from './components/CardCropModal';
+import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
@@ -49,6 +50,7 @@ export default function App() {
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
   const localFileCacheRef = useRef(new Map());
+  const croppedFilesRef = useRef(new Map());
   useEffect(() => writePref('fm_ai_reading', aiEnabled), [aiEnabled]);
 
   // Per-customer state (wiped cleanly on Next Customer)
@@ -72,7 +74,8 @@ export default function App() {
   const [proOpen, setProOpen] = useState(false);
   const [extNotice, setExtNotice] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
-  const [aadhaarCropCanvas, setAadhaarCropCanvas] = useState(null);
+  const [aadhaarCropState, setAadhaarCropState] = useState(null); // { fileId, isPdf, canvas }
+  const [croppedFileIds, setCroppedFileIds] = useState([]);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -185,11 +188,15 @@ export default function App() {
     const target = customerFiles.find((f) => f.id === id);
     if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
     localFileCacheRef.current.delete(id);
+    croppedFilesRef.current.delete(id);
+    setCroppedFileIds((prev) => prev.filter((cid) => cid !== id));
     readerCacheRef.current.clear();
     const remaining = customerFiles.filter((f) => f.id !== id);
     setCustomerFiles(remaining);
     if (remaining.length === 0) {
       setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+    } else if (activeTool === 'aadhaar') {
+      runAadhaarPipeline(remaining);
     }
   };
 
@@ -197,6 +204,8 @@ export default function App() {
     visionAbortRef.current?.abort();
     readerCacheRef.current.clear();
     localFileCacheRef.current.clear();
+    croppedFilesRef.current.clear();
+    setCroppedFileIds([]);
     setFormFields(null);
     jobIdRef.current += 1; // Immediately cancel running work
     customerFiles.forEach((f) => {
@@ -243,8 +252,10 @@ export default function App() {
     }
   };
 
-  const runAadhaarPipeline = async (tray, preCroppedCanvases = null, readingMode = aiEnabled, forceFresh = false) => {
-    if (!tray.length && !preCroppedCanvases?.length) return;
+  const runAadhaarPipeline = async (tray, cropOverride = null, readingMode = aiEnabled, forceFresh = false) => {
+    const preCroppedCanvases = Array.isArray(cropOverride) ? cropOverride : null;
+    const singleCropOverride = cropOverride && !Array.isArray(cropOverride) && cropOverride.canvas ? cropOverride : null;
+    if (!tray.length && !preCroppedCanvases?.length && !singleCropOverride) return;
     visionAbortRef.current?.abort();
     const controller = new AbortController();
     visionAbortRef.current = controller;
@@ -258,9 +269,11 @@ export default function App() {
       setFormFields(context?.ok ? context.fields : null);
 
       const decodeEntryCanvases = async (entry) => {
+        const effectiveFile = croppedFilesRef.current.get(entry.id) || entry.file;
+        const usePdf = entry.isPdf && !croppedFilesRef.current.has(entry.id);
         const list = [];
-        if (entry.isPdf) {
-          const opened = await openPdfDocument(entry.file, entry.password || '');
+        if (usePdf) {
+          const opened = await openPdfDocument(effectiveFile, entry.password || '');
           if (opened.needsPassword) {
             return { needsPassword: true, incorrect: opened.incorrect, entry, canvases: [] };
           }
@@ -270,50 +283,99 @@ export default function App() {
           }
           await opened.pdf.destroy?.();
         } else {
-          list.push(await loadImageFileToCanvas(entry.file, 2400));
+          list.push(await loadImageFileToCanvas(effectiveFile, 2400));
         }
         return { needsPassword: false, canvases: list };
       };
+
+      const runLocalRead = (pages) =>
+        readDocument(pages, {
+          aiEnabled: false,
+          signal: controller.signal,
+          readQr: async (pg) => {
+            const qr = await extractAadhaarFromCanvases(pg);
+            return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
+          },
+          readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
+            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
+          }, () => jobIdRef.current !== myJobId),
+          onStage: stage => {
+            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
+          },
+        });
 
       let extracted = null;
 
       if (!readingMode && !preCroppedCanvases) {
         if (forceFresh) {
-          tray.forEach((entry) => localFileCacheRef.current.delete(entry.id));
+          tray.forEach((entry) => {
+            localFileCacheRef.current.delete(entry.id);
+            croppedFilesRef.current.delete(entry.id);
+          });
+          setCroppedFileIds([]);
         }
         const perEntryDocs = [];
         for (const entry of tray) {
           if (jobIdRef.current !== myJobId) return;
+          if (singleCropOverride && entry.id === singleCropOverride.fileId) {
+            const docRes = await runLocalRead([singleCropOverride.canvas]);
+            singleCropOverride.canvas.width = 0;
+            singleCropOverride.canvas.height = 0;
+            if (jobIdRef.current !== myJobId) return;
+            if (docRes) localFileCacheRef.current.set(entry.id, docRes);
+            perEntryDocs.push(docRes);
+            continue;
+          }
           const cachedDoc = localFileCacheRef.current.get(entry.id);
           if (cachedDoc) {
             perEntryDocs.push(cachedDoc);
             continue;
           }
-          const decoded = await decodeEntryCanvases(entry);
+          const rawCanvases = await decodeEntryCanvases(entry);
           if (jobIdRef.current !== myJobId) {
-            decoded.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+            rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
             return;
           }
-          if (decoded.needsPassword) {
-            setJob({ active: false, stage: '', progress: 0, error: decoded.incorrect ? t.aadhaarWrongPass : '' });
-            setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: decoded.incorrect, retryAction: 'aadhaar' });
+          if (rawCanvases.needsPassword) {
+            setJob({ active: false, stage: '', progress: 0, error: rawCanvases.incorrect ? t.aadhaarWrongPass : '' });
+            setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: rawCanvases.incorrect, retryAction: 'aadhaar' });
             return;
           }
-          const docRes = await readDocument(decoded.canvases, {
+          // Run single shared prepareDocumentAsync(image, 'id-card') per page and cache cropped card for PVC/Export reuse
+          const preparedPages = [];
+          const sourceWidths = [];
+          let allPreparedCleanly = true;
+          for (const rc of rawCanvases.canvases) {
+            const prep = await prepareDocumentAsync(rc, 'id-card');
+            preparedPages.push(prep.canvas);
+            sourceWidths.push(prep.sourceWidth || rc.width);
+            if (!prep.wasCropped) allPreparedCleanly = false;
+            if (prep.wasCropped && prep.canvas !== rc) {
+              rc.width = 0;
+              rc.height = 0;
+              if (!croppedFilesRef.current.has(entry.id)) {
+                const blob = await new Promise((resolve) => prep.canvas.toBlob(resolve, 'image/jpeg', 0.94));
+                if (blob) {
+                  croppedFilesRef.current.set(entry.id, new File([blob], `prepared-${entry.id}.jpg`, { type: 'image/jpeg' }));
+                }
+              }
+            }
+          }
+          const docRes = await readDocument(preparedPages, {
             aiEnabled: false,
             signal: controller.signal,
-            readQr: async (pages) => {
-              const qr = await extractAadhaarFromCanvases(pages);
+            readQr: async (pg) => {
+              const qr = await extractAadhaarFromCanvases(pg);
               return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
             },
-            readLocal: (pages) => extractAadhaarViaOcr(pages, (pct) => {
+            readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
               if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-            }, () => jobIdRef.current !== myJobId),
+            }, () => jobIdRef.current !== myJobId, { sourceWidths, alreadyPrepared: allPreparedCleanly }),
             onStage: stage => {
               if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
             },
           });
-          decoded.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+          preparedPages.forEach((c) => { c.width = 0; c.height = 0; });
           if (jobIdRef.current !== myJobId) return;
           if (docRes) localFileCacheRef.current.set(entry.id, docRes);
           perEntryDocs.push(docRes);
@@ -324,6 +386,10 @@ export default function App() {
         if (!preCroppedCanvases) {
           for (const entry of tray) {
             if (jobIdRef.current !== myJobId) return;
+            if (singleCropOverride && entry.id === singleCropOverride.fileId) {
+              canvases.push(singleCropOverride.canvas);
+              continue;
+            }
             const decoded = await decodeEntryCanvases(entry);
             if (decoded.needsPassword) {
               if (jobIdRef.current !== myJobId) return;
@@ -350,7 +416,7 @@ export default function App() {
           readVision: (pages) => readVisionDocument(pages, {
             endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
             signal: controller.signal, cache: readerCacheRef.current,
-            cacheKey: preCroppedCanvases ? null : tray.map(entry => entry.id).join('|'),
+            cacheKey: (preCroppedCanvases || singleCropOverride) ? null : tray.map(entry => entry.id).join('|'),
           }),
           onStage: stage => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
@@ -436,21 +502,26 @@ export default function App() {
     else if (retry === 'pvc') setPvcTriggerKey((k) => k + 1);
   };
 
-  const handleOpenAadhaarCrop = async () => {
-    const first = customerFiles[0];
-    if (!first) return;
-    if (first.isPdf) {
-      const opened = await openPdfDocument(first.file, first.password || '');
+  const handleOpenAadhaarCrop = async (targetFileId = null) => {
+    const target =
+      (targetFileId && customerFiles.find((f) => f.id === targetFileId)) ||
+      customerFiles.find((f) => !croppedFileIds.includes(f.id)) ||
+      customerFiles[0];
+    if (!target) return;
+    if (target.isPdf) {
+      const opened = await openPdfDocument(target.file, target.password || '');
       if (opened.needsPassword) {
-        setPwdPrompt({ fileId: first.id, fileName: first.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
+        setPwdPrompt({ fileId: target.id, fileName: target.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
         return;
       }
       const c = await renderSinglePdfPage(opened.pdf, 1, 2.5);
       await opened.pdf.destroy?.();
-      setAadhaarCropCanvas(c);
+      const det = await detectDocumentCornersAsync(c, 'id-card');
+      setAadhaarCropState({ fileId: target.id, isPdf: true, canvas: c, initialCorners: det?.corners || null });
     } else {
-      const c = await loadImageFileToCanvas(first.file, 2200);
-      setAadhaarCropCanvas(c);
+      const c = await loadImageFileToCanvas(target.file, 2200);
+      const det = await detectDocumentCornersAsync(c, 'id-card');
+      setAadhaarCropState({ fileId: target.id, isPdf: false, canvas: c, initialCorners: det?.corners || null });
     }
   };
 
@@ -566,6 +637,7 @@ export default function App() {
           customerFiles={customerFiles}
           onUploadFiles={handleIncomingFiles}
           onRemoveFile={handleRemoveFile}
+          onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
           onOpenCamera={openCamera}
           isBusy={job.active}
         />
@@ -672,6 +744,12 @@ export default function App() {
             t={t}
             customerFiles={customerFiles}
             triggerKey={pvcTriggerKey}
+            getPreparedFile={(fileId) => croppedFilesRef.current.get(fileId) || null}
+            onPreparedFile={(fileId, preparedFile) => {
+              croppedFilesRef.current.set(fileId, preparedFile);
+              localFileCacheRef.current.delete(fileId);
+              setCroppedFileIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
+            }}
             onNeedPassword={(fileId, fileName, incorrect) =>
               setPwdPrompt({ fileId, fileName, incorrect, retryAction: 'pvc' })
             }
@@ -779,17 +857,31 @@ export default function App() {
 
       <ProModal open={proOpen} onClose={() => setProOpen(false)} lang={lang} />
       <CardCropModal
-        open={Boolean(aadhaarCropCanvas)}
+        open={Boolean(aadhaarCropState)}
         title={t.adjustCropBtn}
-        sourceCanvas={aadhaarCropCanvas}
+        sourceCanvas={aadhaarCropState?.canvas || null}
+        initialCorners={aadhaarCropState?.initialCorners || null}
         fixedAspect={1.585}
         targetWidth={1600}
-        showEAadhaarShortcuts={Boolean(customerFiles[0]?.isPdf)}
+        showEAadhaarShortcuts={Boolean(aadhaarCropState?.isPdf)}
+        files={customerFiles}
+        activeFileId={aadhaarCropState?.fileId || null}
+        croppedFileIds={croppedFileIds}
+        onSelectFile={(fid) => handleOpenAadhaarCrop(fid)}
         t={t}
-        onCancel={() => setAadhaarCropCanvas(null)}
-        onApply={(flatCanvas) => {
-          setAadhaarCropCanvas(null);
-          runAadhaarPipeline(customerFiles, [flatCanvas]);
+        onCancel={() => setAadhaarCropState(null)}
+        onApply={async (flatCanvas) => {
+          const targetId = aadhaarCropState?.fileId;
+          setAadhaarCropState(null);
+          if (targetId) {
+            setCroppedFileIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
+            readerCacheRef.current.clear();
+            const blob = await new Promise((resolve) => flatCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+            if (blob) {
+              croppedFilesRef.current.set(targetId, new File([blob], `cropped-${targetId}.jpg`, { type: 'image/jpeg' }));
+            }
+          }
+          runAadhaarPipeline(customerFiles, targetId ? { fileId: targetId, canvas: flatCanvas } : [flatCanvas]);
         }}
       />
     </div>

@@ -19,6 +19,7 @@ function copyRuntimeAssets(isExt) {
         [resolve(__dirname, 'node_modules/tesseract.js/dist/worker.min.js'), 'worker.min.js'],
         [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js'), 'tesseract-core-lstm.wasm.js'],
         [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm'), 'tesseract-core-lstm.wasm'],
+        [resolve(__dirname, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'), 'eng.traineddata.gz'],
       ]
       for (const [src, name] of tessFiles) {
         if (existsSync(src)) copyFileSync(src, resolve(tessDir, name))

@@ -1,10 +1,28 @@
 /**
- * Shared Document Preparation Stage (used by BOTH Read & Fill and PVC Print):
- * 1. Exact 2D projective homography solver (4 corners -> flat straightened rectangle)
- * 2. Fast bilinear perspective warp on canvas
- * 3. Rotation helper (90° steps)
- * 4. Heuristic card boundary proposal on a small preview (with safe fallback box)
+ * Shared Document Preparation Stage (used by Read & Fill, PVC Print, and shared exports):
+ * 1. Pluggable detector interface (heuristic-v1 fallback now; Stage 2 neural detector drop-in later)
+ * 2. Exact 2D projective homography solver (4 corners -> flat straightened rectangle)
+ * 3. Fast bilinear perspective warp on canvas preserving original color/stamps
+ * 4. Rotation helper (90° steps)
  */
+
+import { detectDocumentCornersNeural, validateDetectedQuad } from './neuralDocDetector.js';
+
+export { validateDetectedQuad };
+
+let customDocumentDetector = null;
+
+/**
+ * Allows Stage 2 neural detector to plug into `prepareDocument` without changing callers.
+ * Detector signature: `(sourceCanvas, kind) => { corners, confidence, detector }` or null to fallback.
+ */
+export function registerDocumentDetector(detectorFn) {
+  customDocumentDetector = typeof detectorFn === 'function' ? detectorFn : null;
+}
+
+export function getRegisteredDocumentDetector() {
+  return customDocumentDetector;
+}
 
 /**
  * Solves A*x = b via Gaussian elimination with partial pivoting.
@@ -276,13 +294,13 @@ export function proposeCardCorners(sourceCanvas) {
     rightC = Math.min(cols - 1, Math.ceil(xRight * cols) - 1);
   }
 
-  const baseTop = Math.max(0.02, bestRowStart / rows - 0.025);
-  const baseBot = Math.min(0.98, (bandEnd + 1) / rows + 0.025);
+  const baseTop = Math.max(0.02, bestRowStart / rows - 0.015);
+  const baseBot = Math.min(0.98, (bandEnd + 1) / rows + 0.015);
 
-  // Estimate fine top/bottom skew without ever shrinking inward past the main card band
+  // Estimate fine top/bottom skew (<= 1 grid row around the detected card band so fingers below never pull corners down)
   const findHalfTopBottom = (cStart, cEnd) => {
     const rowEnergies = new Float32Array(rows);
-    for (let r = Math.max(0, bestRowStart - 3); r <= Math.min(rows - 1, bandEnd + 3); r++) {
+    for (let r = Math.max(0, bestRowStart - 1); r <= Math.min(rows - 1, bandEnd + 1); r++) {
       let sum = 0;
       for (let c = cStart; c <= cEnd; c++) sum += scores[r * cols + c];
       rowEnergies[r] = sum / Math.max(1, cEnd - cStart + 1);
@@ -290,15 +308,15 @@ export function proposeCardCorners(sourceCanvas) {
     const peakE = Math.max(...rowEnergies, 1);
     let rT = bestRowStart;
     let rB = bandEnd;
-    for (let r = Math.max(0, bestRowStart - 3); r <= bandEnd; r++) {
-      if (rowEnergies[r] >= peakE * 0.15) { rT = r; break; }
+    for (let r = Math.max(0, bestRowStart - 1); r <= bandEnd; r++) {
+      if (rowEnergies[r] >= peakE * 0.25) { rT = r; break; }
     }
-    for (let r = Math.min(rows - 1, bandEnd + 3); r >= rT + 3; r--) {
-      if (rowEnergies[r] >= peakE * 0.15) { rB = r; break; }
+    for (let r = Math.min(rows - 1, bandEnd + 1); r >= rT + 3; r--) {
+      if (rowEnergies[r] >= peakE * 0.25) { rB = r; break; }
     }
     return {
-      top: Math.min(baseTop, Math.max(0.02, rT / rows - 0.025)),
-      bot: Math.max(baseBot, Math.min(0.98, (rB + 1) / rows + 0.025)),
+      top: Math.min(baseTop, Math.max(0.02, rT / rows - 0.015)),
+      bot: Math.max(baseBot, Math.min(0.98, (rB + 1) / rows + 0.015)),
     };
   };
 
@@ -357,4 +375,203 @@ export function computeTargetQuadDimensions(srcW, srcH, cornersNorm, fixedAspect
   const outW = Math.max(400, Math.round(targetWidth));
   const outH = Math.max(200, Math.round(outW / aspect));
   return { px, outW, outH };
+}
+
+function cornersLookFullFrame(corners) {
+  if (!Array.isArray(corners) || corners.length !== 4) return true;
+  const xs = corners.map((c) => c.x);
+  const ys = corners.map((c) => c.y);
+  const spanW = Math.max(...xs) - Math.min(...xs);
+  const spanH = Math.max(...ys) - Math.min(...ys);
+  return spanW >= 0.94 && spanH >= 0.94;
+}
+
+function cornersAreFinite(corners) {
+  return (
+    Array.isArray(corners) &&
+    corners.length === 4 &&
+    corners.every((c) => c && Number.isFinite(c.x) && Number.isFinite(c.y) && c.x >= 0 && c.x <= 1 && c.y >= 0 && c.y <= 1)
+  );
+}
+
+/**
+ * Single shared document preparation interface across the entire app:
+ * `prepareDocument(sourceCanvas, kind, options)`
+ * - kind = 'id-card': ID cards (CR80/PAN/Aadhaar); straightens angled cards cleanly, preserves color.
+ * - kind = 'document-page': Certificates/marksheets/full pages; never forced to CR80 ratio or bleached.
+ * - kind = 'photo' | 'signature' | 'pdf-shrink': Pass-through without triggering card/page detectors.
+ */
+export function prepareDocument(sourceCanvas, kind = 'id-card', options = {}) {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const sw = sourceCanvas?.width || 0;
+  const sh = sourceCanvas?.height || 0;
+
+  if (!sourceCanvas || !sw || !sh) {
+    return {
+      canvas: sourceCanvas,
+      corners: null,
+      confidence: 0,
+      kind,
+      detector: 'none',
+      sourceWidth: sw,
+      preparedWidth: sw,
+      preparedHeight: sh,
+      wasCropped: false,
+      prepareMs: 0,
+    };
+  }
+
+  // OCR-only pass, PDF shrinking, portraits, and signatures must NOT trigger unrelated card/page detectors
+  if (kind === 'photo' || kind === 'signature' || kind === 'pdf-shrink') {
+    return {
+      canvas: sourceCanvas,
+      corners: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+      confidence: 1,
+      kind,
+      detector: 'bypass',
+      sourceWidth: sw,
+      preparedWidth: sw,
+      preparedHeight: sh,
+      wasCropped: false,
+      prepareMs: Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startMs),
+    };
+  }
+
+  const manualCornersProvided =
+    cornersAreFinite(options.corners) &&
+    (options.detector === 'manual' || (!options.detector && typeof options.confidence !== 'number'));
+  let corners = cornersAreFinite(options.corners) ? options.corners : null;
+  let confidence = typeof options.confidence === 'number' && Number.isFinite(options.confidence)
+    ? options.confidence
+    : corners
+      ? 1.0
+      : 0.0;
+  let detector = options.detector || (corners ? 'manual' : 'heuristic-v1');
+
+  if (!corners && customDocumentDetector) {
+    try {
+      const neural = customDocumentDetector(sourceCanvas, kind);
+      if (neural && cornersAreFinite(neural.corners)) {
+        corners = neural.corners;
+        confidence = typeof neural.confidence === 'number' && Number.isFinite(neural.confidence) ? neural.confidence : 0.85;
+        detector = neural.detector || 'neural-v1';
+      }
+    } catch {
+      // Fall back cleanly to heuristic-v1 if optional custom detector throws
+    }
+  }
+
+  if (!corners) {
+    if (kind === 'document-page') {
+      // Full-page documents preserve natural document bounds & color stamps without ID aspect forcing
+      corners = [
+        { x: 0.01, y: 0.01 },
+        { x: 0.99, y: 0.01 },
+        { x: 0.99, y: 0.99 },
+        { x: 0.01, y: 0.99 },
+      ];
+      confidence = 0.85;
+      detector = 'page-bounds-v1';
+    } else if (sh > sw * 1.15) {
+      const proposal = proposeCardCorners(sourceCanvas);
+      corners = proposal.corners;
+      confidence = proposal.confident ? 0.8 : 0.45;
+    } else {
+      corners = [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ];
+      confidence = 0.9;
+    }
+  }
+
+  const minAutoConfidence = typeof options.minConfidence === 'number' ? options.minConfidence : 0.70;
+  const allowWarp = manualCornersProvided || Boolean(options.forceWarp) || confidence >= minAutoConfidence;
+
+  const fixedAspect = kind === 'id-card' ? (options.fixedAspect ?? null) : null;
+  const targetWidth = options.targetWidth || (kind === 'id-card' ? Math.min(2000, Math.max(1400, sw)) : Math.min(2400, sw));
+
+  let preparedCanvas = sourceCanvas;
+  let wasCropped = false;
+  let effectiveSourceW = sw;
+
+  if (allowWarp && cornersAreFinite(corners) && !cornersLookFullFrame(corners)) {
+    const xs = corners.map((c) => c.x);
+    effectiveSourceW = Math.max(1, Math.round(sw * (Math.max(...xs) - Math.min(...xs))));
+    const { px, outW, outH } = computeTargetQuadDimensions(sw, sh, corners, fixedAspect, targetWidth);
+    preparedCanvas = warpPerspectiveCanvas(sourceCanvas, px, outW, outH);
+    wasCropped = true;
+  }
+
+  const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  return {
+    canvas: preparedCanvas,
+    corners,
+    confidence,
+    kind,
+    detector,
+    sourceWidth: effectiveSourceW,
+    preparedWidth: preparedCanvas.width,
+    preparedHeight: preparedCanvas.height,
+    wasCropped,
+    prepareMs: Math.max(0, Math.round(endMs - startMs)),
+  };
+}
+
+/**
+ * Resolves document corners asynchronously using the trained DocAligner lcnet100 detector first
+ * (guarded by strict convexity, confidence, and aspect checks) and falls back cleanly to heuristic-v1.
+ */
+export async function detectDocumentCornersAsync(sourceCanvas, kind = 'id-card') {
+  if (!sourceCanvas?.width || !sourceCanvas?.height) {
+    return proposeCardCorners(sourceCanvas);
+  }
+  if (customDocumentDetector) {
+    try {
+      const custom = customDocumentDetector(sourceCanvas, kind);
+      if (custom && Array.isArray(custom.corners) && custom.corners.length === 4) return custom;
+    } catch {
+      // Fallback
+    }
+  }
+  try {
+    const neural = await detectDocumentCornersNeural(sourceCanvas, kind);
+    if (neural && Array.isArray(neural.corners) && neural.corners.length === 4) {
+      return { ...neural, confident: true };
+    }
+  } catch {
+    // Fallback cleanly to heuristic-v1
+  }
+  return proposeCardCorners(sourceCanvas);
+}
+
+/**
+ * Async shared document preparation interface (used by Read & Fill, PVC Print, and Crop initialization).
+ */
+export async function prepareDocumentAsync(sourceCanvas, kind = 'id-card', options = {}) {
+  if (
+    !sourceCanvas?.width ||
+    !sourceCanvas?.height ||
+    kind === 'photo' ||
+    kind === 'signature' ||
+    kind === 'pdf-shrink' ||
+    (Array.isArray(options.corners) && options.corners.length === 4)
+  ) {
+    return prepareDocument(sourceCanvas, kind, options);
+  }
+
+  const detected = await detectDocumentCornersAsync(sourceCanvas, kind);
+  return prepareDocument(sourceCanvas, kind, {
+    ...options,
+    corners: detected.corners,
+    confidence: detected.confidence ?? (detected.confident ? 0.85 : 0.45),
+    detector: detected.detector || 'heuristic-v1',
+  });
 }

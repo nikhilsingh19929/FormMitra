@@ -1,20 +1,42 @@
 import { PDFDocument, rgb } from 'pdf-lib';
-import { proposeCardCorners, warpPerspectiveCanvas, computeTargetQuadDimensions } from './docPrep.js';
+import { prepareDocument, prepareDocumentAsync } from './docPrep.js';
 
 /**
- * Normalizes a card canvas to CR80 (85.6mm x 54mm -> 1012x638 @ ~300 DPI).
- * If user passes an uncropped tall portrait phone photo directly, auto-locates card band
- * via shared docPrep rather than stretching the entire tall floor/hand image into CR80!
+ * Async CR80 card preparation using the shared neural + heuristic `prepareDocumentAsync` pipeline.
  */
-export function prepareCardForPvc(sourceCanvas, enhance = true) {
+export async function prepareCardForPvcAsync(sourceCanvas, enhance = true, options = {}) {
+  if (options.alreadyPrepared || options.corners) {
+    return prepareCardForPvc(sourceCanvas, enhance, options);
+  }
+  const prepRes = await prepareDocumentAsync(sourceCanvas, 'id-card', {
+    fixedAspect: 1.585,
+    targetWidth: 1012,
+  });
+  const out = prepareCardForPvc(prepRes.canvas, enhance, { alreadyPrepared: true });
+  if (prepRes.wasCropped && prepRes.canvas !== sourceCanvas) {
+    prepRes.canvas.width = 0;
+    prepRes.canvas.height = 0;
+  }
+  return out;
+}
+
+/**
+ * Normalizes a card canvas to CR80 (85.6mm x 54mm -> 1012x638 @ ~300 DPI)
+ * via the shared `prepareDocument(sourceCanvas, 'id-card')` pipeline rather than
+ * cropping independently or stretching uncropped tall phone photos.
+ */
+export function prepareCardForPvc(sourceCanvas, enhance = true, options = {}) {
   let working = sourceCanvas;
   let autoCropped = false;
 
-  if (sourceCanvas.height > sourceCanvas.width * 1.1) {
-    const { corners } = proposeCardCorners(sourceCanvas);
-    const { px } = computeTargetQuadDimensions(sourceCanvas.width, sourceCanvas.height, corners, 1.585, 1012);
-    working = warpPerspectiveCanvas(sourceCanvas, px, 1012, 638);
-    autoCropped = true;
+  if (!options.alreadyPrepared) {
+    const prepRes = prepareDocument(sourceCanvas, 'id-card', {
+      fixedAspect: 1.585,
+      targetWidth: 1012,
+      corners: options.corners || null,
+    });
+    working = prepRes.canvas;
+    autoCropped = prepRes.wasCropped && working !== sourceCanvas;
   }
 
   const out = document.createElement('canvas');
@@ -74,7 +96,9 @@ export async function buildPvcPrintSheet(frontCanvas, backCanvas, enhance = true
   pctx.fillRect(0, 0, pvW, pvH);
 
   const drawCardAt = async (canvas, xPt) => {
-    const clean = prepareCardForPvc(canvas, enhance);
+    // Cards sized 1012x638 from prepareCardForPvc(Async) are already prepared & enhanced once; avoid double-filtering
+    const alreadyNormalized = canvas.width === 1012 && canvas.height === 638;
+    const clean = alreadyNormalized ? canvas : prepareCardForPvc(canvas, enhance);
     const jpgBytes = await canvasToJpgBytes(clean);
     const img = await pdfDoc.embedJpg(jpgBytes);
     page.drawImage(img, { x: xPt, y: startY, width: cardW, height: cardH });
@@ -97,8 +121,10 @@ export async function buildPvcPrintSheet(frontCanvas, backCanvas, enhance = true
     pctx.lineWidth = 1;
     pctx.strokeRect(cx, cy, cw, ch);
 
-    clean.width = 0;
-    clean.height = 0;
+    if (clean !== canvas) {
+      clean.width = 0;
+      clean.height = 0;
+    }
   };
 
   if (frontCanvas) {

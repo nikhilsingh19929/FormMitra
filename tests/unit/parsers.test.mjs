@@ -8,7 +8,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
 
 const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions } = await import('../../src/utils/aadhaarOcr.js');
-const { computeInverseHomography } = await import('../../src/utils/docPrep.js');
+const { lookupIndianPincode } = await import('../../src/utils/indianPincode.js');
+const { computeInverseHomography, prepareDocument, registerDocumentDetector, validateDetectedQuad } = await import('../../src/utils/docPrep.js');
 const { EXAM_PRESETS, patchJpegDpi } = await import('../../src/utils/imageProcessor.js');
 const { STRINGS } = await import('../../src/i18n/strings.js');
 
@@ -181,6 +182,17 @@ test('Blanket texture ("EE EE EEEEEIEIRE") never becomes verified name', () => {
   const garbled = parseAadhaarOcrText('Smaeer Bm gy Ta\nxqz plk');
   assert.equal(garbled.docType, 'unknown');
   assert.equal(garbled.name, '');
+
+  const shortNoiseAboveDob = parseAadhaarOcrText([
+    'Government of India',
+    'J Re',
+    'Date of Birth/DOB: 01/01/1959',
+    'Male/ MALE',
+    '6198 6343 3152',
+  ].join('\n'));
+  assert.equal(shortNoiseAboveDob.name, '');
+  assert.equal(shortNoiseAboveDob.dob, '01-01-1959');
+  assert.equal(shortNoiseAboveDob.gender, 'Male');
 });
 
 test('Hologram trailing "I" strips cleanly and 11-char PAN BOCPS71378B repairs to BOCPS7137B', () => {
@@ -291,4 +303,157 @@ test('mergeDocumentExtractions cleanly merges Front+Back and Back+Front without 
     assert.equal(merged.district, 'Mumbai');
     assert.ok(merged.fullAddress.includes('Shree Ganesh Sahyog Society'));
   }
+
+  // Back-only card where UIDAI header blurred out still recognizes Aadhaar via Address + pincode
+  const backHeaderless = parseAadhaarOcrText([
+    'Address:',
+    'Room No.13, Shree Ganesh Sahyog Society, Rani Sati Marg,',
+    'Malad East, DIST: Mumbai, Maharashtra - 400097',
+  ].join('\n'));
+  assert.equal(backHeaderless.docType, 'aadhaar');
+  assert.equal(backHeaderless.pincode, '400097');
+  assert.equal(backHeaderless.state, 'Maharashtra');
+});
+
+test('Offline Indian PIN lookup auto-populates missing State/District and repairs OCR district typos', () => {
+  assert.deepEqual(lookupIndianPincode('400097'), { state: 'Maharashtra', district: 'Mumbai' });
+  assert.deepEqual(lookupIndianPincode('110001'), { state: 'Delhi', district: 'New Delhi' });
+  assert.deepEqual(lookupIndianPincode('560001'), { state: 'Karnataka', district: 'Bengaluru' });
+
+  const repaired = parseAadhaarOcrText([
+    'Unique Identification Authority of India',
+    'Address:',
+    'Room No.13, Shree Ganesh Sahyog Society, DIST: Mupae,',
+    '& Maharashua - 400097',
+  ].join('\n'));
+  assert.equal(repaired.docType, 'aadhaar');
+  assert.equal(repaired.pincode, '400097');
+  assert.equal(repaired.district, 'Mumbai');
+  assert.equal(repaired.state, 'Maharashtra');
+  assert.ok(repaired.fullAddress.includes('Maharashtra - 400097'));
+  assert.ok(!repaired.fullAddress.includes('Maharashua'));
+
+  // Missing state/district text with only pincode still resolves offline State + District
+  const pinOnly = parseAadhaarOcrText([
+    'Unique Identification Authority of India',
+    'Address:',
+    '12 MG Road, 411001',
+  ].join('\n'));
+  assert.equal(pinOnly.pincode, '411001');
+  assert.equal(pinOnly.state, 'Maharashtra');
+  assert.equal(pinOnly.district, 'Pune');
+});
+
+test('prepareDocument kind routing: skips card/page detection on photo/signature/pdf-shrink and supports pluggable detector', () => {
+  const mockCanvas = { width: 1000, height: 1400 };
+  const photoRes = prepareDocument(mockCanvas, 'photo');
+  assert.equal(photoRes.detector, 'bypass');
+  assert.equal(photoRes.wasCropped, false);
+
+  const pdfRes = prepareDocument(mockCanvas, 'pdf-shrink');
+  assert.equal(pdfRes.detector, 'bypass');
+  assert.equal(pdfRes.wasCropped, false);
+
+  const customMock = {
+    width: 1000,
+    height: 1400,
+  };
+  let detectorCalledWith = null;
+  registerDocumentDetector((src, kind) => {
+    detectorCalledWith = { w: src.width, kind };
+    return {
+      detector: 'test-neural',
+      confidence: 0.96,
+      corners: [
+        { x: 0, y: 0 },
+        { x: 1, y: 0 },
+        { x: 1, y: 1 },
+        { x: 0, y: 1 },
+      ],
+    };
+  });
+  const cardRes = prepareDocument(customMock, 'id-card');
+  registerDocumentDetector(null);
+  assert.deepEqual(detectorCalledWith, { w: 1000, kind: 'id-card' });
+  assert.equal(cardRes.detector, 'test-neural');
+  assert.equal(cardRes.confidence, 0.96);
+
+  // Neural quad validation gates: reject low confidence, non-convex twists, & wrong aspect
+  const goodCard = [
+    { x: 0.06, y: 0.34 },
+    { x: 0.94, y: 0.35 },
+    { x: 0.93, y: 0.60 },
+    { x: 0.05, y: 0.59 },
+  ];
+  assert.equal(validateDetectedQuad(goodCard, [0.92, 0.91, 0.93, 0.89], 461, 1024, 'id-card'), true);
+  assert.equal(validateDetectedQuad(goodCard, [0.06, 0.89, 0.80, 0.91], 461, 1024, 'id-card'), false); // low corner peak
+  assert.equal(validateDetectedQuad(goodCard, [0.9, 0.9, 0.9, 0.9], 461, 461, 'id-card'), false); // aspect 0.25 fails id-card range
+  assert.equal(
+    validateDetectedQuad(
+      [
+        { x: 0.1, y: 0.1 },
+        { x: 0.9, y: 0.9 },
+        { x: 0.9, y: 0.1 },
+        { x: 0.1, y: 0.9 },
+      ],
+      [0.95, 0.95, 0.95, 0.95],
+      800,
+      1200,
+      'id-card'
+    ),
+    false
+  ); // bowtie non-convex quad rejected
+
+  // Invalid numeric coordinates (NaN / Infinity / out-of-range) must be rejected before warping
+  assert.equal(validateDetectedQuad([{ x: NaN, y: 0.2 }, { x: 0.9, y: 0.2 }, { x: 0.9, y: 0.8 }, { x: 0.1, y: 0.8 }], [0.95, 0.95, 0.95, 0.95], 800, 1200, 'id-card'), false);
+  assert.equal(validateDetectedQuad([{ x: -0.2, y: 0.2 }, { x: 0.9, y: 0.2 }, { x: 0.9, y: 0.8 }, { x: 0.1, y: 0.8 }], [0.95, 0.95, 0.95, 0.95], 800, 1200, 'id-card'), false);
+
+  // Low-confidence detection (0.10 < 0.70) must NOT auto-warp inside prepareDocument()
+  const lowConfMock = { width: 800, height: 1200 };
+  const unwarped = prepareDocument(lowConfMock, 'id-card', {
+    confidence: 0.10,
+    corners: [
+      { x: 0.1, y: 0.3 },
+      { x: 0.9, y: 0.3 },
+      { x: 0.9, y: 0.7 },
+      { x: 0.1, y: 0.7 },
+    ],
+  });
+  assert.equal(unwarped.wasCropped, false);
+  assert.equal(unwarped.canvas, lowConfMock);
+});
+
+test('mergeDocumentExtractions flags identityConflict when mixing two different people', () => {
+  const personA = parseAadhaarOcrText([
+    'Government of India',
+    'ALPHA TEST PERSON',
+    'Date of Birth/DOB: 01/01/1980',
+    'Male/ MALE',
+    '1111 2222 3333',
+  ].join('\n'));
+  const personB = parseAadhaarOcrText([
+    'Unique Identification Authority of India',
+    'BETA USER',
+    'Date of Birth/DOB: 05/05/1995',
+    'Address: BETA PERSON ROAD, Mumbai, Maharashtra - 400097',
+    '9999 8888 7777',
+  ].join('\n'));
+  const mixed = mergeDocumentExtractions([personA, personB]);
+  assert.equal(mixed.identityConflict, true);
+  assert.ok(mixed.conflictReasons.length >= 2);
+
+  // Same applicant Front + Back with a 1-digit blurry OCR slip or Back VID line must NOT trigger a false conflict
+  const sameFront = parseAadhaarOcrText('Government of India\nSitaram Shriram Singh\nDOB: 01/01/1959\nMale\n6198 6343 3152');
+  const sameBackTypo = parseAadhaarOcrText('Unique Identification Authority of India\nAddress: Malad East Maharashtra - 400097\n6198 6348 3152\nVID: 9171 6898 9482');
+  const samePerson = mergeDocumentExtractions([sameFront, sameBackTypo]);
+  assert.equal(samePerson.identityConflict, false);
+
+  const vidOnlyBack = parseAadhaarOcrText('Unique Identification Authority of India\nAddress: Malad East Maharashtra - 400097\nVID : 9171 6898 9482');
+  assert.equal(vidOnlyBack.aadhaarNumber, '');
+  assert.equal(mergeDocumentExtractions([sameFront, vidOnlyBack]).identityConflict, false);
+});
+
+test('App.jsx keeps original multi-page customerFiles for PdfShrinkTool (never substitutes single JPEG)', () => {
+  const appCode = readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
+  assert.ok(appCode.includes('<PdfShrinkTool') && appCode.includes('customerFiles={customerFiles}'));
 });

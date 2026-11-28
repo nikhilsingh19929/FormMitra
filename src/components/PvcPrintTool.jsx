@@ -1,12 +1,19 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Printer, Upload, Download, ArrowLeftRight, Scissors, RotateCw } from 'lucide-react';
 import { loadImageFileToCanvas, openPdfDocument, renderSinglePdfPage } from '../utils/pdfRenderer';
-import { buildPvcPrintSheet, prepareCardForPvc } from '../utils/pvcSheet';
-import { rotateCanvas90 } from '../utils/docPrep';
+import { buildPvcPrintSheet, prepareCardForPvc, prepareCardForPvcAsync } from '../utils/pvcSheet';
+import { rotateCanvas90, detectDocumentCornersAsync } from '../utils/docPrep';
 import { PvcCandyIcon } from './AppIcons';
 import CardCropModal from './CardCropModal';
 
-export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassword }) {
+export default function PvcPrintTool({
+  t,
+  customerFiles,
+  triggerKey,
+  onNeedPassword,
+  getPreparedFile = null,
+  onPreparedFile = null,
+}) {
   const [frontRawCanvas, setFrontRawCanvas] = useState(null);
   const [backRawCanvas, setBackRawCanvas] = useState(null);
   const [frontCanvas, setFrontCanvas] = useState(null);
@@ -19,28 +26,31 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
   const [enhance, setEnhance] = useState(true);
   const [busy, setBusy] = useState(false);
   const [pdfOut, setPdfOut] = useState(null);
-  const [cropTarget, setCropTarget] = useState(null); // 'front' | 'back' | null
+  const [cropTarget, setCropTarget] = useState(null); // { side: 'front'|'back', initialCorners } | null
 
   const frontRef = useRef(null);
   const backRef = useRef(null);
+  const runIdRef = useRef(0);
 
   const loadEntryToCanvas = async (entry) => {
-    const file = entry.file || entry;
-    const isPdf = entry.isPdf || file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    const sharedFile = entry?.id && getPreparedFile ? getPreparedFile(entry.id) : null;
+    const file = sharedFile || entry.file || entry;
+    const isPdf = !sharedFile && (entry.isPdf || file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf'));
     if (isPdf) {
       const opened = await openPdfDocument(file, entry.password || '');
       if (opened.needsPassword) {
         onNeedPassword?.(entry.id, file.name, opened.incorrect);
-        return { canvas: null, isPdf: true };
+        return { canvas: null, isPdf: true, alreadyPrepared: false };
       }
       const c = await renderSinglePdfPage(opened.pdf, 1, 2.5);
       await opened.pdf.destroy?.();
-      return { canvas: c, isPdf: true };
+      return { canvas: c, isPdf: true, alreadyPrepared: false };
     }
-    return { canvas: await loadImageFileToCanvas(file, 2200), isPdf: false };
+    return { canvas: await loadImageFileToCanvas(file, 2200), isPdf: false, alreadyPrepared: Boolean(sharedFile) };
   };
 
   useEffect(() => {
+    const myRun = ++runIdRef.current;
     if (!customerFiles?.length) {
       setFrontRawCanvas(null);
       setBackRawCanvas(null);
@@ -55,12 +65,14 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
     let cancelled = false;
     (async () => {
       const r0 = await loadEntryToCanvas(customerFiles[0]);
-      if (cancelled || !r0.canvas) return;
-      const r1 = customerFiles[1] ? await loadEntryToCanvas(customerFiles[1]) : { canvas: null, isPdf: false };
-      if (cancelled) return;
+      if (cancelled || runIdRef.current !== myRun || !r0.canvas) return;
+      const r1 = customerFiles[1] ? await loadEntryToCanvas(customerFiles[1]) : { canvas: null, isPdf: false, alreadyPrepared: false };
+      if (cancelled || runIdRef.current !== myRun) return;
 
-      const fPrepared = prepareCardForPvc(r0.canvas, enhance);
-      const bPrepared = r1.canvas ? prepareCardForPvc(r1.canvas, enhance) : null;
+      const fPrepared = await prepareCardForPvcAsync(r0.canvas, enhance, { alreadyPrepared: r0.alreadyPrepared });
+      if (cancelled || runIdRef.current !== myRun) return;
+      const bPrepared = r1.canvas ? await prepareCardForPvcAsync(r1.canvas, enhance, { alreadyPrepared: r1.alreadyPrepared }) : null;
+      if (cancelled || runIdRef.current !== myRun) return;
 
       setFrontRawCanvas(r0.canvas);
       setFrontIsPdf(r0.isPdf);
@@ -79,20 +91,23 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
         setBackPreview('');
       }
       const res = await buildPvcPrintSheet(fPrepared, bPrepared, enhance);
-      if (!cancelled) setPdfOut(res);
+      if (!cancelled && runIdRef.current === myRun) setPdfOut(res);
     })();
 
     return () => {
       cancelled = true;
+      runIdRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [triggerKey, customerFiles.length]);
 
   const loadManualSide = async (file, side) => {
     if (!file) return;
+    const myRun = ++runIdRef.current;
     const { canvas, isPdf } = await loadEntryToCanvas({ file, password: '' });
-    if (!canvas) return;
-    const prep = prepareCardForPvc(canvas, enhance);
+    if (runIdRef.current !== myRun || !canvas) return;
+    const prep = await prepareCardForPvcAsync(canvas, enhance);
+    if (runIdRef.current !== myRun) return;
     const preview = prep.toDataURL('image/jpeg', 0.8);
 
     const nextFront = side === 'front' ? prep : frontCanvas;
@@ -110,7 +125,7 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
       setBackPreview(preview);
     }
     const res = await buildPvcPrintSheet(nextFront, nextBack, enhance);
-    setPdfOut(res);
+    if (runIdRef.current === myRun) setPdfOut(res);
   };
 
   const handleSwap = async () => {
@@ -150,10 +165,19 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
   };
 
   const handleCropApply = async (flatCanvas, meta) => {
-    const side = cropTarget;
+    const side = cropTarget?.side;
     setCropTarget(null);
     if (!side || !flatCanvas) return;
-    const prep = prepareCardForPvc(flatCanvas, enhance);
+    const myRun = ++runIdRef.current;
+    const targetEntry = side === 'front' ? customerFiles?.[0] : customerFiles?.[1];
+    if (targetEntry?.id && onPreparedFile) {
+      const blob = await new Promise((resolve) => flatCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+      if (runIdRef.current !== myRun) return;
+      if (blob) {
+        onPreparedFile(targetEntry.id, new File([blob], `prepared-${targetEntry.id}.jpg`, { type: 'image/jpeg' }));
+      }
+    }
+    const prep = prepareCardForPvc(flatCanvas, enhance, { alreadyPrepared: true });
     const prevUrl = prep.toDataURL('image/jpeg', 0.8);
     const nextF = side === 'front' ? prep : frontCanvas;
     const nextB = side === 'back' ? prep : backCanvas;
@@ -167,7 +191,7 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
       setBackPreview(prevUrl);
     }
     const res = await buildPvcPrintSheet(nextF, nextB, enhance);
-    setPdfOut(res);
+    if (runIdRef.current === myRun) setPdfOut(res);
   };
 
   const handleBuild = async () => {
@@ -226,7 +250,11 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCropTarget('front')}
+                    onClick={async () => {
+                      const src = frontRawCanvas || frontCanvas;
+                      const det = src ? await detectDocumentCornersAsync(src, 'id-card') : null;
+                      setCropTarget({ side: 'front', initialCorners: det?.corners || null });
+                    }}
                     className="py-1.5 px-2 rounded-xl bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Scissors className="w-3 h-3" /> {t.cropBtn || 'Crop'}
@@ -279,7 +307,11 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
                 <div className="grid grid-cols-3 gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setCropTarget('back')}
+                    onClick={async () => {
+                      const src = backRawCanvas || backCanvas;
+                      const det = src ? await detectDocumentCornersAsync(src, 'id-card') : null;
+                      setCropTarget({ side: 'back', initialCorners: det?.corners || null });
+                    }}
                     className="py-1.5 px-2 rounded-xl bg-[#E0F2FE] text-[#0369A1] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                   >
                     <Scissors className="w-3 h-3" /> {t.cropBtn || 'Crop'}
@@ -319,10 +351,28 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
           <input
             type="checkbox"
             checked={enhance}
-            onChange={(e) => {
+            onChange={async (e) => {
               const next = e.target.checked;
+              const myRun = ++runIdRef.current;
               setEnhance(next);
-              if (frontCanvas || backCanvas) buildPvcPrintSheet(frontCanvas, backCanvas, next).then(setPdfOut);
+              const fSrc = frontRawCanvas || frontCanvas;
+              const bSrc = backRawCanvas || backCanvas;
+              const nextF = fSrc ? await prepareCardForPvcAsync(fSrc, next) : null;
+              if (runIdRef.current !== myRun) return;
+              const nextB = bSrc ? await prepareCardForPvcAsync(bSrc, next) : null;
+              if (runIdRef.current !== myRun) return;
+              if (nextF) {
+                setFrontCanvas(nextF);
+                setFrontPreview(nextF.toDataURL('image/jpeg', 0.8));
+              }
+              if (nextB) {
+                setBackCanvas(nextB);
+                setBackPreview(nextB.toDataURL('image/jpeg', 0.8));
+              }
+              if (nextF || nextB) {
+                const res = await buildPvcPrintSheet(nextF, nextB, next);
+                if (runIdRef.current === myRun) setPdfOut(res);
+              }
             }}
             className="w-4 h-4 accent-[#059669] rounded"
           />
@@ -371,11 +421,12 @@ export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassw
 
       <CardCropModal
         open={Boolean(cropTarget)}
-        title={cropTarget === 'front' ? t.uploadFront : t.uploadBack}
-        sourceCanvas={cropTarget === 'front' ? frontRawCanvas || frontCanvas : backRawCanvas || backCanvas}
+        title={cropTarget?.side === 'front' ? t.uploadFront : t.uploadBack}
+        sourceCanvas={cropTarget?.side === 'front' ? frontRawCanvas || frontCanvas : backRawCanvas || backCanvas}
+        initialCorners={cropTarget?.initialCorners || null}
         fixedAspect={1.585}
         targetWidth={1012}
-        showEAadhaarShortcuts={cropTarget === 'front' ? frontIsPdf : backIsPdf}
+        showEAadhaarShortcuts={cropTarget?.side === 'front' ? frontIsPdf : backIsPdf}
         t={t}
         onCancel={() => setCropTarget(null)}
         onApply={handleCropApply}

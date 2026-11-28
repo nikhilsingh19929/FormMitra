@@ -20,6 +20,10 @@ export default function CardCropModal({
   fixedAspect = 1.585,
   targetWidth = 1400,
   showEAadhaarShortcuts = false,
+  files = [],
+  activeFileId = null,
+  croppedFileIds = [],
+  onSelectFile = null,
   t,
   onCancel,
   onApply,
@@ -110,6 +114,33 @@ export default function CardCropModal({
         <p className="text-[11px] sm:text-xs font-medium text-[#475569]">
           {t?.cropModalHint || 'Drag the 4 blue corner handles onto the 4 corners of your ID card to straighten perspective & remove background.'}
         </p>
+
+        {files.length > 1 && onSelectFile && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {files.map((f, idx) => {
+              const isSelected = f.id === activeFileId;
+              const isCropped = croppedFileIds.includes(f.id);
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onSelectFile(f.id)}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl text-[11px] font-bold border cursor-pointer transition-all ${
+                    isSelected
+                      ? 'bg-[#0284C7] text-white border-[#0284C7] shadow-xs'
+                      : 'bg-[#F8FAFC] text-[#334155] border-[#E2E8F0] hover:bg-[#E2E8F0]'
+                  }`}
+                >
+                  <span>#{idx + 1}</span>
+                  <span className="max-w-[90px] truncate">{f.name}</span>
+                  {isCropped && (
+                    <Check className={`w-3 h-3 shrink-0 ${isSelected ? 'text-white' : 'text-[#059669]'}`} />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Controls: Rotate + Quick Card/e-Aadhaar shortcuts */}
         <div className="flex flex-wrap items-center gap-2">

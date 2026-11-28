@@ -163,6 +163,15 @@ export default function AadhaarTool({
           <>
             {data.readerNotice && <p role="status" className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">{t.aiFallbackLabel} {data.readerNotice}</p>}
             {data.readerIssues?.length > 0 && <p role="status" className="text-xs text-amber-900">{data.readerIssues.join(' ')}</p>}
+            {data.identityConflict && (
+              <div role="alert" className="rounded-2xl bg-[#FFF1F2] border-2 border-[#FDA4AF] p-3 text-xs text-[#9F1239] space-y-1">
+                <div className="font-extrabold">{t.conflictAlertTitle}</div>
+                {data.conflictReasons?.length > 0 && (
+                  <div className="font-bold">{data.conflictReasons.join(' · ')}</div>
+                )}
+                <div className="text-[11px] font-medium">{t.conflictAlertSub}</div>
+              </div>
+            )}
             {/* Document Type Selector Banner (Prominent when Unknown, compact pill bar otherwise) */}
             {docType === 'unknown' ? (
               <div className="p-3.5 bg-[#FFFBEB] border-2 border-[#F59E0B] rounded-2xl space-y-2.5">
