@@ -1,6 +1,14 @@
 @import "tailwindcss";
 
 @layer base {
+  html.fm-webapp {
+    font-size: 17.5px;
+  }
+  @media (min-width: 640px) {
+    html.fm-webapp {
+      font-size: 18px;
+    }
+  }
   body {
     font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Nirmala UI', 'Noto Sans Devanagari', sans-serif;
     background-color: #F4F6FA;

@@ -11,7 +11,7 @@ import ProModal from './components/ProModal';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
-import { extractAadhaarViaOcr } from './utils/aadhaarOcr';
+import { extractAadhaarViaOcr, parseAadhaarOcrText } from './utils/aadhaarOcr';
 import { fillActiveChromeTab, undoActiveChromeTab } from './utils/tabAutofill';
 
 function readPref(key, fallback) {
@@ -69,6 +69,11 @@ export default function App() {
     typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
   const t = STRINGS[lang] || STRINGS.en;
 
+  useEffect(() => {
+    document.documentElement.classList.toggle('fm-webapp', !isExtension);
+    document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
+  }, [isExtension, lang]);
+
   useEffect(() => writePref('fm_lang', lang), [lang]);
   useEffect(() => writePref('fm_tool', activeTool), [activeTool]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
@@ -105,7 +110,7 @@ export default function App() {
     }
   };
 
-  const openCamera = async () => {
+  const openCamera = async (fallbackNativePicker) => {
     setJob((j) => ({ ...j, error: '' }));
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -117,7 +122,11 @@ export default function App() {
         if (videoRef.current) videoRef.current.srcObject = stream;
       }, 60);
     } catch {
-      setJob((j) => ({ ...j, error: 'Camera blocked or not available. Use Upload Files instead.' }));
+      if (typeof fallbackNativePicker === 'function') {
+        fallbackNativePicker();
+      } else {
+        setJob((j) => ({ ...j, error: 'Camera blocked or not available. Use Upload Files instead.' }));
+      }
     }
   };
 
@@ -230,7 +239,7 @@ export default function App() {
           const opened = await openPdfDocument(entry.file, entry.password || '');
           if (opened.needsPassword) {
             if (jobIdRef.current !== myJobId) return;
-            setJob({ active: false, stage: '', progress: 0, error: opened.incorrect ? 'Wrong PDF password.' : '' });
+            setJob({ active: false, stage: '', progress: 0, error: opened.incorrect ? t.aadhaarWrongPass : '' });
             setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
             return;
           }
@@ -269,7 +278,15 @@ export default function App() {
 
       const hasData =
         extracted &&
-        (extracted.name || extracted.dob || extracted.fullAddress || extracted.aadhaarNumber || extracted.pincode);
+        (extracted.docType === 'unknown' ||
+          extracted.name ||
+          extracted.dob ||
+          extracted.fullAddress ||
+          extracted.aadhaarNumber ||
+          extracted.pincode ||
+          extracted.panNumber ||
+          extracted.passportNumber ||
+          extracted.fatherName);
 
       const detectedRole = extracted?.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father';
 
@@ -277,9 +294,14 @@ export default function App() {
         data: hasData
           ? extracted
           : {
-              format: 'Manual Entry',
+              docType: 'unknown',
+              format: 'Document Not Clearly Recognized',
               sourceType: 'manual',
               name: '',
+              fatherName: '',
+              panNumber: '',
+              passportNumber: '',
+              passportExpiry: '',
               dob: '',
               gender: '',
               careOf: '',
@@ -287,6 +309,10 @@ export default function App() {
               district: '',
               state: '',
               fullAddress: '',
+              rawOcrText: extracted?.rawOcrText || '',
+              ocrLines: extracted?.ocrLines || [],
+              cropPreviewUrl: extracted?.cropPreviewUrl || '',
+              fieldStatus: {},
             },
         coRole: detectedRole,
         fillStatus: '',
@@ -297,7 +323,7 @@ export default function App() {
         active: false,
         stage: '',
         progress: 0,
-        error: hasData ? '' : t.aadhaarNotFound,
+        error: hasData || extracted?.docType === 'unknown' ? '' : t.aadhaarNotFound,
       });
     } catch (err) {
       if (err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
@@ -321,6 +347,22 @@ export default function App() {
     else if (retry === 'pvc') setPvcTriggerKey((k) => k + 1);
   };
 
+  const handleSwitchDocType = (nextType) => {
+    const cur = aadhaarState.data;
+    if (!cur) return;
+    const reparsed = parseAadhaarOcrText(cur.rawOcrText || '', {
+      ocrLines: cur.ocrLines || [],
+      forceDocType: nextType,
+      cropPreviewUrl: cur.cropPreviewUrl || '',
+    });
+    setAadhaarState((prev) => ({
+      ...prev,
+      data: reparsed,
+      coRole: reparsed?.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father',
+      fillStatus: '',
+    }));
+  };
+
   const handleTriggerFill = async (replaceExisting) => {
     if (!aadhaarState.data) return;
     if (!isExtension) {
@@ -328,21 +370,51 @@ export default function App() {
       return;
     }
     const d = aadhaarState.data;
+    const fs = d.fieldStatus || {};
+    let skippedCheckCount = 0;
+    const pickSafe = (key, val) => {
+      if (!val) return '';
+      if (fs[key] === 'check') {
+        skippedCheckCount++;
+        return '';
+      }
+      return val;
+    };
+    const safeFather =
+      d.docType === 'pan' || d.docType === 'passport'
+        ? pickSafe('fatherName', d.fatherName) || (aadhaarState.coRole === 'father' ? pickSafe('careOf', d.careOf) : '')
+        : aadhaarState.coRole === 'father'
+          ? pickSafe('careOf', d.careOf)
+          : '';
     const payload = {
       ...d,
-      fatherName: aadhaarState.coRole === 'father' ? d.careOf : '',
-      husbandName: aadhaarState.coRole === 'husband' ? d.careOf : '',
+      name: pickSafe('name', d.name),
+      dob: pickSafe('dob', d.dob),
+      gender: pickSafe('gender', d.gender),
+      pincode: pickSafe('pincode', d.pincode),
+      panNumber: pickSafe('panNumber', d.panNumber),
+      passportNumber: pickSafe('passportNumber', d.passportNumber),
+      passportExpiry: pickSafe('passportExpiry', d.passportExpiry),
+      fullAddress: pickSafe('fullAddress', d.fullAddress),
+      district: pickSafe('district', d.district),
+      state: pickSafe('state', d.state),
+      fatherName: safeFather,
+      husbandName: aadhaarState.coRole === 'husband' ? pickSafe('careOf', d.careOf) : '',
+      motherName: pickSafe('motherName', d.motherName),
     };
     const resp = await fillActiveChromeTab(payload, replaceExisting);
     let msg = '';
     if (resp.ok) {
-      const parts = [`${resp.filledCount} filled`];
-      if (resp.preservedCount > 0) parts.push(`${resp.preservedCount} preserved`);
+      const parts = [`${resp.filledCount} ${t.fillStatusDone}`];
+      if (resp.preservedCount > 0) parts.push(`${resp.preservedCount} ${t.fillStatusPreserved}`);
+      if (skippedCheckCount > 0) parts.push(`${skippedCheckCount} ${t.unverifiedSkipped}`);
       msg = parts.join(' • ');
+    } else if (skippedCheckCount > 0) {
+      msg = `${skippedCheckCount} ${t.unverifiedSkipped}`;
     } else if (resp.reason === 'invalid_tab') {
-      msg = 'Open a form webpage tab first.';
+      msg = t.fillInvalidTab;
     } else {
-      msg = '0 matching fields found on this page — use Copy buttons.';
+      msg = t.fillNoMatch;
     }
     setAadhaarState((prev) => ({ ...prev, fillStatus: msg, canUndo: Boolean(resp.canUndo) }));
   };
@@ -352,7 +424,7 @@ export default function App() {
     if (resp.ok) {
       setAadhaarState((prev) => ({
         ...prev,
-        fillStatus: `Undone (${resp.undoneCount} fields restored)`,
+        fillStatus: `${t.fillStatusUndone} (${resp.undoneCount})`,
         canUndo: false,
       }));
     }
@@ -459,6 +531,7 @@ export default function App() {
             setAadhaarState={setAadhaarState}
             customerFiles={customerFiles}
             onRunAadhaar={() => runAadhaarPipeline(customerFiles)}
+            onSwitchDocType={handleSwitchDocType}
             onFill={handleTriggerFill}
             onUndo={handleUndoFill}
             isBusy={job.active}
@@ -504,7 +577,7 @@ export default function App() {
             <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
                 <ChromeLogoIcon className="w-6 h-6 shrink-0" />
-                <span className="truncate sm:whitespace-normal">{t.installExtBanner}</span>
+                <span className="leading-snug">{t.installExtBanner}</span>
               </div>
               <button
                 type="button"
@@ -520,10 +593,10 @@ export default function App() {
             <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-3.5 text-xs text-[#334155] space-y-1">
               <div className="font-bold text-[#0F172A] flex items-center gap-2">
                 <ChromeLogoIcon className="w-4 h-4" />
-                <span>Load Chrome Side-Panel Extension (Desktop / Laptop):</span>
+                <span>{t.extGuideTitle}</span>
               </div>
-              <p>1. Open <code className="bg-[#F1F5F9] px-1 rounded font-mono">chrome://extensions</code></p>
-              <p>2. Turn on <strong>Developer mode</strong> $\rightarrow$ <strong>Load unpacked</strong> $\rightarrow$ select <code className="bg-[#F1F5F9] px-1 rounded font-mono">dist-extension</code>.</p>
+              <p>1. {t.extStep1}</p>
+              <p>2. {t.extStep2}</p>
             </div>
           )}
 
@@ -549,7 +622,7 @@ export default function App() {
                 className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-white border border-black/[0.06] shadow-xs hover:-translate-y-0.5 active:scale-[0.98] text-[#0F172A] text-xs font-extrabold cursor-pointer transition-all"
               >
                 <WhatsAppIcon className="w-5 h-5 shrink-0" />
-                <span>Share on WhatsApp</span>
+                <span>{t.shareWhatsApp}</span>
               </button>
             )}
           </div>
@@ -561,7 +634,7 @@ export default function App() {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-extrabold text-[#0F172A]">Point Camera at Document / Photo</span>
+              <span className="text-sm font-extrabold text-[#0F172A]">{t.cameraTitle}</span>
               <button
                 type="button"
                 onClick={() => {
@@ -579,13 +652,13 @@ export default function App() {
               onClick={snapCamera}
               className="w-full py-3.5 px-4 rounded-2xl bg-[#2563EB] text-white text-sm font-extrabold cursor-pointer"
             >
-              Capture & Process Now
+              {t.cameraCaptureBtn}
             </button>
           </div>
         </div>
       )}
 
-      <ProModal open={proOpen} onClose={() => setProOpen(false)} />
+      <ProModal open={proOpen} onClose={() => setProOpen(false)} lang={lang} />
     </div>
   );
 }

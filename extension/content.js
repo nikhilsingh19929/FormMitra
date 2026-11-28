@@ -140,7 +140,7 @@
       const label = getDirectElementLabel(el);
 
       // Security & non-applicant exclusions (must stop early, never fall through!)
-      if (/\b(captcha|otp|cvv|card|password|security\s*code|verification\s*code|billing|company|firm|organization|school|college|exam|bank|nominee|emergency|mother|mata)\b/i.test(label)) {
+      if (/\b(captcha|otp|cvv|credit\s*card|debit\s*card|atm\s*card|password|security\s*code|verification\s*code|billing|company|firm|organization|school|college|exam|bank|nominee|emergency)\b/i.test(label)) {
         return;
       }
 
@@ -196,13 +196,36 @@
 
       let valueToFill = '';
 
-      // Relation fields MUST match & terminate cleanly even when value is missing (prevents falling back to Applicant Name!)
+      // Relation & document ID fields MUST match & terminate cleanly even when value is missing (prevents falling back to Applicant Name!)
       if (/\b(father|pita|guardian|parent)\b/i.test(label)) {
         if (!d.fatherName) return;
         valueToFill = d.fatherName;
       } else if (/\b(husband|spouse|pati|wife)\b/i.test(label)) {
         if (!d.husbandName) return;
         valueToFill = d.husbandName;
+      } else if (/\b(mother|mata)\b/i.test(label)) {
+        if (!d.motherName) return;
+        valueToFill = d.motherName;
+      } else if (/\b(pan\s*number|pan\s*no|permanent\s*account|\bpan\b)\b/i.test(label)) {
+        if (!d.panNumber) return;
+        valueToFill = d.panNumber;
+      } else if (/\b(passport\s*number|passport\s*no)\b/i.test(label)) {
+        if (!d.passportNumber) return;
+        valueToFill = d.passportNumber;
+      } else if (/\b(expiry|valid\s*till|date\s*of\s*expiry)\b/i.test(label)) {
+        if (!d.passportExpiry) return;
+        if (type === 'date' && /^\d{2}-\d{2}-\d{4}$/.test(d.passportExpiry)) {
+          const [dd, mm, yyyy] = d.passportExpiry.split('-');
+          valueToFill = `${yyyy}-${mm}-${dd}`;
+        } else {
+          valueToFill = d.passportExpiry;
+        }
+      } else if (/\b(surname|last\s*name)\b/i.test(label)) {
+        if (!d.surname) return;
+        valueToFill = d.surname;
+      } else if (/\b(given\s*name|first\s*name)\b/i.test(label)) {
+        if (!d.givenName) return;
+        valueToFill = d.givenName;
       } else if (/\b(aadhaar|aadhar|uid)\b/i.test(label)) {
         if (!d.aadhaarNumber) return;
         valueToFill = d.aadhaarNumber.replace(/\s+/g, '');

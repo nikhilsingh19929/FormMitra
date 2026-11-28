@@ -44,10 +44,10 @@ export default function HeaderBar({ lang, setLang, t, onClearAll }) {
             type="button"
             onClick={onClearAll}
             title={t.clearNote}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#FFE4E6] hover:bg-[#FECDD3] active:scale-95 text-[#BE123C] text-[11px] font-bold transition-all cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFE4E6] hover:bg-[#FECDD3] active:scale-95 text-[#BE123C] text-xs font-bold transition-all cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="sm:hidden">{lang === 'hi' ? 'नया' : 'New'}</span>
+            <span className="sm:hidden">{t.clearMobile}</span>
             <span className="hidden sm:inline">{t.clearSession}</span>
           </button>
         </div>

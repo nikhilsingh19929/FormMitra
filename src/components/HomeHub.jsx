@@ -18,6 +18,23 @@ export default function WorkspaceTop({
   isBusy,
 }) {
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
+
+  const handleCameraClick = () => {
+    const isTouchDevice =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)')?.matches ||
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
+    const hasGetUserMedia = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+
+    // On phones/tablets or in-app browsers, trigger native OS Camera sheet directly (never getUserMedia errors)
+    if (isTouchDevice || !hasGetUserMedia) {
+      cameraInputRef.current?.click();
+      return;
+    }
+    // On desktop PCs, try webcam with automatic fallback to native file picker if blocked
+    onOpenCamera(() => cameraInputRef.current?.click());
+  };
 
   const actions = [
     {
@@ -77,13 +94,24 @@ export default function WorkspaceTop({
             e.target.value = '';
           }}
         />
+        <input
+          ref={cameraInputRef}
+          type="file"
+          accept="image/*"
+          capture="environment"
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) onUploadFiles(e.target.files);
+            e.target.value = '';
+          }}
+        />
 
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             disabled={isBusy}
             onClick={() => fileInputRef.current?.click()}
-            className="col-span-2 py-2.5 px-3 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]"
+            className="col-span-2 py-3 px-3 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]"
           >
             <Upload className="w-4 h-4 shrink-0" />
             <span className="truncate">{t.quickUploadBtn}</span>
@@ -92,8 +120,8 @@ export default function WorkspaceTop({
           <button
             type="button"
             disabled={isBusy}
-            onClick={onOpenCamera}
-            className="col-span-1 py-2.5 px-2.5 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]"
+            onClick={handleCameraClick}
+            className="col-span-1 py-3 px-2.5 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]"
           >
             <Camera className="w-4 h-4 shrink-0" />
             <span className="truncate">{t.quickCameraBtn}</span>

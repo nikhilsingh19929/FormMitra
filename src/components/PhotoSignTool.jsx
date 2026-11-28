@@ -193,7 +193,7 @@ export default function PhotoSignTool({
         {selectedPresetId === 'custom' && (
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-[#FFF7ED] border border-[#FDBA74] rounded-2xl">
             <label className="text-[11px] font-bold text-[#9A3412]">
-              Width (px)
+              {t.widthPxLabel}
               <input
                 type="number"
                 value={customSpec.width}
@@ -202,7 +202,7 @@ export default function PhotoSignTool({
               />
             </label>
             <label className="text-[11px] font-bold text-[#9A3412]">
-              Height (px)
+              {t.heightPxLabel}
               <input
                 type="number"
                 value={customSpec.height}
@@ -211,7 +211,7 @@ export default function PhotoSignTool({
               />
             </label>
             <label className="text-[11px] font-bold text-[#9A3412]">
-              Min KB
+              {t.minKbLabel}
               <input
                 type="number"
                 value={customSpec.minKB}
@@ -220,7 +220,7 @@ export default function PhotoSignTool({
               />
             </label>
             <label className="text-[11px] font-bold text-[#9A3412]">
-              Max KB
+              {t.maxKbLabel}
               <input
                 type="number"
                 value={customSpec.maxKB}
@@ -236,7 +236,7 @@ export default function PhotoSignTool({
           <div className="border border-[#E2E8F0] rounded-2xl p-3.5 bg-[#F8FAFC] flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
-                <Camera className="w-4 h-4 text-[#EA580C]" /> Photo
+                <Camera className="w-4 h-4 text-[#EA580C]" /> {t.photoCardLabel}
               </span>
               <span className="text-[10px] font-bold text-[#64748B]">{effectivePhotoSpec.desc}</span>
             </div>
@@ -296,7 +296,7 @@ export default function PhotoSignTool({
           <div className="border border-[#E2E8F0] rounded-2xl p-3.5 bg-[#F8FAFC] flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
-                <PenTool className="w-4 h-4 text-[#EA580C]" /> Signature
+                <PenTool className="w-4 h-4 text-[#EA580C]" /> {t.signCardLabel}
               </span>
               <span className="text-[10px] font-bold text-[#64748B]">{effectiveSignSpec.desc}</span>
             </div>

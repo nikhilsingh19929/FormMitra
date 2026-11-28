@@ -52,7 +52,7 @@ export default function PdfShrinkTool({
       });
     } catch (err) {
       if (err?.message !== 'ABORTED' && abortRef.current === myRun) {
-        setError(err.message || 'Could not shrink PDF.');
+        setError(err.message || t.pdfFailError);
       }
     } finally {
       if (abortRef.current === myRun) setBusy(false);
@@ -147,7 +147,7 @@ export default function PdfShrinkTool({
               <Loader2 className="w-6 h-6 text-[#E11D48] animate-spin" />
               <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
                 {progress.total > 0
-                  ? `Streaming page ${progress.done} of ${progress.total}...`
+                  ? `${t.streamingProgress} ${progress.done} ${t.streamingOf} ${progress.total}...`
                   : t.processing}
               </p>
             </div>
@@ -183,13 +183,13 @@ export default function PdfShrinkTool({
                 ) : (
                   <AlertTriangle className="w-4 h-4" />
                 )}
-                {result.includedPages} of {result.totalPages} pages included • {result.sizeKB} KB
+                {result.includedPages} {t.streamingOf} {result.totalPages} {t.pagesIncludedSuffix} • {result.sizeKB} KB
               </span>
             </div>
 
             {!result.hitTarget && (
               <p className="text-xs text-[#92400E] font-semibold bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-2">
-                Kept at {result.sizeKB} KB so all {result.totalPages} pages remain readable. Check preview below before uploading.
+                {t.pdfOversizeWarn} ({result.sizeKB} KB)
               </p>
             )}
 

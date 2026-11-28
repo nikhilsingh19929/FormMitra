@@ -36,11 +36,189 @@ async function getWarmWorker() {
   return warmWorkerPromise;
 }
 
+/**
+ * Detects the rectangular ID/document card bounds against table/floor background,
+ * crops out clutter, and fine-deskews tilted smartphone photos (-6° to +6°).
+ */
+export function isolateAndDeskewCard(sourceCanvas) {
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  if (!sw || !sh) return { canvas: sourceCanvas, previewUrl: '', wasCropped: false, skewDeg: 0 };
+
+  // Downsample for fast structural boundary analysis (~280px wide)
+  const scale = Math.min(1, 280 / sw);
+  const aw = Math.max(40, Math.round(sw * scale));
+  const ah = Math.max(40, Math.round(sh * scale));
+  const tmp = document.createElement('canvas');
+  tmp.width = aw;
+  tmp.height = ah;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(sourceCanvas, 0, 0, aw, ah);
+  const data = tctx.getImageData(0, 0, aw, ah).data;
+
+  // Score 20x20 grid blocks for high-frequency ink/border edges + chroma saturation
+  const cols = 20;
+  const rows = 20;
+  const bw = aw / cols;
+  const bh = ah / rows;
+  const blockScores = new Float32Array(cols * rows);
+
+  for (let r = 0; r < rows; r++) {
+    const y0 = Math.floor(r * bh);
+    const y1 = Math.min(ah - 2, Math.floor((r + 1) * bh));
+    for (let c = 0; c < cols; c++) {
+      const x0 = Math.floor(c * bw);
+      const x1 = Math.min(aw - 2, Math.floor((c + 1) * bw));
+      let edgeSum = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = x0; x < x1; x++) {
+          const i = (y * aw + x) * 4;
+          const ir = (y * aw + x + 1) * 4;
+          const id = ((y + 1) * aw + x) * 4;
+          const lum = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const lumR = 0.299 * data[ir] + 0.587 * data[ir + 1] + 0.114 * data[ir + 2];
+          const lumD = 0.299 * data[id] + 0.587 * data[id + 1] + 0.114 * data[id + 2];
+          const gx = Math.abs(lum - lumR);
+          const gy = Math.abs(lum - lumD);
+          if (gx + gy > 18) edgeSum += gx + gy;
+          count++;
+        }
+      }
+      blockScores[r * cols + c] = count ? edgeSum / count : 0;
+    }
+  }
+
+  // Only keep dense edge blocks above 38% of peak activity (filters smooth floors/ceilings)
+  const sorted = Array.from(blockScores).sort((a, b) => a - b);
+  const peak = sorted[Math.floor(sorted.length * 0.92)] || 1;
+  const thresh = Math.max(4.5, peak * 0.28);
+
+  let minC = cols, maxC = -1, minR = rows, maxR = -1;
+  let activeBlocks = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if (blockScores[r * cols + c] >= thresh) {
+        activeBlocks++;
+        if (c < minC) minC = c;
+        if (c > maxC) maxC = c;
+        if (r < minR) minR = r;
+        if (r > maxR) maxR = r;
+      }
+    }
+  }
+
+  let cropX = 0, cropY = 0, cropW = sw, cropH = sh;
+  let wasCropped = false;
+
+  if (activeBlocks >= 8) {
+    const padC = 1;
+    const padR = 1;
+    const c0 = Math.max(0, minC - padC);
+    const c1 = Math.min(cols, maxC + 1 + padC);
+    const r0 = Math.max(0, minR - padR);
+    const r1 = Math.min(rows, maxR + 1 + padR);
+    const areaFrac = ((c1 - c0) * (r1 - r0)) / (cols * rows);
+    if (areaFrac >= 0.14 && areaFrac <= 0.86) {
+      cropX = Math.round((c0 / cols) * sw);
+      cropY = Math.round((r0 / rows) * sh);
+      cropW = Math.round(((c1 - c0) / cols) * sw);
+      cropH = Math.round(((r1 - r0) / rows) * sh);
+      wasCropped = true;
+    }
+  }
+
+  const cropped = document.createElement('canvas');
+  cropped.width = cropW;
+  cropped.height = cropH;
+  const cctx = cropped.getContext('2d', { willReadFrequently: true });
+  cctx.drawImage(sourceCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+
+  // Fine deskew check (-6° to +6° in 1.5° increments) using row-projection sharpness
+  const dw = Math.min(200, cropW);
+  const dh = Math.max(40, Math.round((cropH / cropW) * dw));
+  const dCanvas = document.createElement('canvas');
+  dCanvas.width = dw;
+  dCanvas.height = dh;
+  const dctx = dCanvas.getContext('2d', { willReadFrequently: true });
+
+  let bestAngle = 0;
+  let bestScore = -1;
+  for (let deg = -6; deg <= 6; deg += 1.5) {
+    dctx.fillStyle = '#FFFFFF';
+    dctx.fillRect(0, 0, dw, dh);
+    dctx.save();
+    dctx.translate(dw / 2, dh / 2);
+    dctx.rotate((deg * Math.PI) / 180);
+    dctx.drawImage(cropped, -dw / 2, -dh / 2, dw, dh);
+    dctx.restore();
+
+    const pData = dctx.getImageData(0, 0, dw, dh).data;
+    let score = 0;
+    let prevMean = 0;
+    for (let y = 0; y < dh; y += 2) {
+      let rowSum = 0;
+      for (let x = 0; x < dw; x += 2) {
+        const idx = (y * dw + x) * 4;
+        rowSum += 0.299 * pData[idx] + 0.587 * pData[idx + 1] + 0.114 * pData[idx + 2];
+      }
+      const mean = rowSum / (dw / 2);
+      if (y > 0) {
+        const diff = mean - prevMean;
+        score += diff * diff;
+      }
+      prevMean = mean;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestAngle = deg;
+    }
+  }
+
+  let finalCanvas = cropped;
+  if (Math.abs(bestAngle) >= 1.5) {
+    const rot = document.createElement('canvas');
+    rot.width = cropW;
+    rot.height = cropH;
+    const rctx = rot.getContext('2d');
+    rctx.fillStyle = '#FFFFFF';
+    rctx.fillRect(0, 0, cropW, cropH);
+    rctx.translate(cropW / 2, cropH / 2);
+    rctx.rotate((bestAngle * Math.PI) / 180);
+    rctx.drawImage(cropped, -cropW / 2, -cropH / 2);
+    cropped.width = 0;
+    cropped.height = 0;
+    finalCanvas = rot;
+  }
+
+  // Generate compact preview thumbnail URL for side-by-side operator verification
+  const pScale = Math.min(1, 640 / finalCanvas.width);
+  const pCanvas = document.createElement('canvas');
+  pCanvas.width = Math.round(finalCanvas.width * pScale);
+  pCanvas.height = Math.round(finalCanvas.height * pScale);
+  pCanvas.getContext('2d').drawImage(finalCanvas, 0, 0, pCanvas.width, pCanvas.height);
+  const previewUrl = pCanvas.toDataURL('image/jpeg', 0.78);
+  pCanvas.width = 0;
+  pCanvas.height = 0;
+  tmp.width = 0;
+  dCanvas.width = 0;
+
+  return { canvas: finalCanvas, previewUrl, wasCropped, skewDeg: bestAngle };
+}
+
+/**
+ * Local grid illumination + contrast normalization so laminate reflections & gradients
+ * don't crush ink on adjacent parts of the card.
+ */
 export function preprocessForXeroxOcr(sourceCanvas) {
   const minWidth = 1500;
-  const scale = sourceCanvas.width < minWidth ? minWidth / sourceCanvas.width : 1;
+  const maxWidth = 2400;
+  const rawScale = sourceCanvas.width < minWidth ? minWidth / sourceCanvas.width : 1;
+  const cappedW = Math.min(maxWidth, Math.round(sourceCanvas.width * rawScale));
+  const scale = cappedW / sourceCanvas.width;
+
   const out = document.createElement('canvas');
-  out.width = Math.round(sourceCanvas.width * scale);
+  out.width = cappedW;
   out.height = Math.round(sourceCanvas.height * scale);
   const ctx = out.getContext('2d', { willReadFrequently: true });
 
@@ -52,37 +230,543 @@ export function preprocessForXeroxOcr(sourceCanvas) {
 
   const imgData = ctx.getImageData(0, 0, out.width, out.height);
   const d = imgData.data;
+  const w = out.width;
+  const h = out.height;
 
-  const lums = [];
-  const step = Math.max(4, Math.floor(d.length / 8000) * 4);
-  for (let i = 0; i < d.length; i += step) {
-    lums.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+  // Compute local 8x6 background/ink percentiles so glare patches stay isolated
+  const gx = 8;
+  const gy = 6;
+  const cellW = w / gx;
+  const cellH = h / gy;
+  const localBlack = new Float32Array(gx * gy);
+  const localWhite = new Float32Array(gx * gy);
+
+  for (let cy = 0; cy < gy; cy++) {
+    const y0 = Math.floor(cy * cellH);
+    const y1 = Math.min(h, Math.floor((cy + 1) * cellH));
+    for (let cx = 0; cx < gx; cx++) {
+      const x0 = Math.floor(cx * cellW);
+      const x1 = Math.min(w, Math.floor((cx + 1) * cellW));
+      const samples = [];
+      for (let y = y0; y < y1; y += 4) {
+        for (let x = x0; x < x1; x += 4) {
+          const i = (y * w + x) * 4;
+          samples.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+        }
+      }
+      samples.sort((a, b) => a - b);
+      const idx = cy * gx + cx;
+      localBlack[idx] = samples[Math.floor(samples.length * 0.05)] ?? 35;
+      localWhite[idx] = samples[Math.floor(samples.length * 0.78)] ?? 205;
+    }
   }
-  lums.sort((a, b) => a - b);
-  const blackPoint = lums[Math.floor(lums.length * 0.04)] ?? 35;
-  const whitePoint = lums[Math.floor(lums.length * 0.78)] ?? 210;
-  const range = Math.max(40, whitePoint - blackPoint);
 
-  for (let i = 0; i < d.length; i += 4) {
-    const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    let norm = ((lum - blackPoint) / range) * 255;
-    if (norm > 215) norm = 255;
-    if (norm < 0) norm = 0;
-    d[i] = d[i + 1] = d[i + 2] = norm;
+  for (let y = 0; y < h; y++) {
+    const fy = Math.min(gy - 1.001, Math.max(0, (y / cellH) - 0.5));
+    const iy0 = Math.floor(fy);
+    const iy1 = Math.min(gy - 1, iy0 + 1);
+    const ty = fy - iy0;
+
+    for (let x = 0; x < w; x++) {
+      const fx = Math.min(gx - 1.001, Math.max(0, (x / cellW) - 0.5));
+      const ix0 = Math.floor(fx);
+      const ix1 = Math.min(gx - 1, ix0 + 1);
+      const tx = fx - ix0;
+
+      const b00 = localBlack[iy0 * gx + ix0], b10 = localBlack[iy0 * gx + ix1];
+      const b01 = localBlack[iy1 * gx + ix0], b11 = localBlack[iy1 * gx + ix1];
+      const blackPt = (b00 * (1 - tx) + b10 * tx) * (1 - ty) + (b01 * (1 - tx) + b11 * tx) * ty;
+
+      const w00 = localWhite[iy0 * gx + ix0], w10 = localWhite[iy0 * gx + ix1];
+      const w01 = localWhite[iy1 * gx + ix0], w11 = localWhite[iy1 * gx + ix1];
+      const whitePt = (w00 * (1 - tx) + w10 * tx) * (1 - ty) + (w01 * (1 - tx) + w11 * tx) * ty;
+
+      const range = Math.max(45, whitePt - blackPt);
+      const i = (y * w + x) * 4;
+      const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      let norm = ((lum - blackPt) / range) * 255;
+      if (norm > 215) norm = 255;
+      if (norm < 0) norm = 0;
+      d[i] = d[i + 1] = d[i + 2] = norm;
+    }
   }
 
   ctx.putImageData(imgData, 0, 0);
   return out;
 }
 
-export function parseAadhaarOcrText(rawText) {
+const LETTER_TO_DIGIT = { O: '0', Q: '0', D: '0', I: '1', L: '1', Z: '2', S: '5', B: '8', G: '6' };
+const DIGIT_TO_LETTER = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 6: 'G', 8: 'B' };
+
+function normalizePanToken(raw) {
+  const token = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (token.length !== 10) return '';
+  let fixed = '';
+  for (let i = 0; i < 10; i++) {
+    const ch = token[i];
+    if (i < 5 || i === 9) {
+      fixed += /[A-Z]/.test(ch) ? ch : (DIGIT_TO_LETTER[ch] || '');
+    } else {
+      fixed += /\d/.test(ch) ? ch : (LETTER_TO_DIGIT[ch] || '');
+    }
+  }
+  return /^[A-Z]{5}\d{4}[A-Z]$/.test(fixed) ? fixed : '';
+}
+
+function icaoCharValue(ch) {
+  if (ch === '<') return 0;
+  if (ch >= '0' && ch <= '9') return ch.charCodeAt(0) - 48;
+  if (ch >= 'A' && ch <= 'Z') return ch.charCodeAt(0) - 55;
+  return 0;
+}
+
+export function verifyIcaoCheckDigit(field, expectedDigitChar) {
+  if (!/^\d$/.test(expectedDigitChar || '')) return false;
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < field.length; i++) {
+    sum += icaoCharValue(field[i]) * weights[i % 3];
+  }
+  return String(sum % 10) === expectedDigitChar;
+}
+
+function parseMrzYYMMDD(yymmdd, isExpiry = false) {
+  if (!/^\d{6}$/.test(yymmdd || '')) return '';
+  const yy = Number(yymmdd.slice(0, 2));
+  const mm = yymmdd.slice(2, 4);
+  const dd = yymmdd.slice(4, 6);
+  const currentYY = new Date().getFullYear() % 100;
+  let yyyy;
+  if (isExpiry) {
+    yyyy = yy >= 70 ? 1900 + yy : 2000 + yy;
+  } else {
+    yyyy = yy <= currentYY ? 2000 + yy : 1900 + yy;
+  }
+  return `${dd}-${mm}-${yyyy}`;
+}
+
+function normalizeMrzChars(line) {
+  return line.toUpperCase().replace(/[^A-Z0-9<]/g, '');
+}
+
+function findLineConfidence(value, ocrLines) {
+  if (!value || !Array.isArray(ocrLines) || !ocrLines.length) return null;
+  const normVal = value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (!normVal) return null;
+  let best = null;
+  for (const ln of ocrLines) {
+    const normLn = (ln.text || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!normLn) continue;
+    if (normLn.includes(normVal) || (normVal.length >= 6 && normVal.includes(normLn))) {
+      best = best == null ? ln.confidence : Math.max(best, ln.confidence);
+    }
+  }
+  return best;
+}
+
+export function looksLikeGibberishName(name) {
+  const s = (name || '').trim();
+  if (!s) return false;
+  if (/\d/.test(s)) return true;
+  const words = s.split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  // Mixed short lowercase fragments like "Smaeer Bm gy Ta" or weird consonant clusters
+  let shortNoiseTokens = 0;
+  let allLowerTokens = 0;
+  for (const w of words) {
+    const letters = w.replace(/[^A-Za-z]/g, '');
+    if (!letters) return true;
+    if (letters.length <= 2 && /^[a-z]{1,2}$/.test(letters)) shortNoiseTokens++;
+    if (letters === letters.toLowerCase()) allLowerTokens++;
+    if (/[bcdfghjklmnpqrstvwxyz]{5,}/i.test(letters)) return true;
+  }
+  if (shortNoiseTokens >= 1 || allLowerTokens >= 1) return true;
+  // Random mixed case inside single words (e.g., SmAeEr)
+  const mixedTokens = words.filter((w) => /[A-Z].*[a-z].*[A-Z]/.test(w));
+  if (mixedTokens.length > 0) return true;
+  return false;
+}
+
+function isValidDateStr(d) {
+  const m = (d || '').match(/^(\d{2})-(\d{2})-(\d{4})$/);
+  if (!m) return false;
+  const dd = Number(m[1]), mm = Number(m[2]), yyyy = Number(m[3]);
+  return dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12 && yyyy >= 1910 && yyyy <= 2050;
+}
+
+function buildFieldStatuses(res, ocrLines, flags = {}) {
+  const st = {};
+  const checkTextField = (key, val, strictFallback = false) => {
+    const v = (val || '').trim();
+    if (!v) {
+      st[key] = 'missing';
+      return;
+    }
+    const conf = findLineConfidence(v, ocrLines);
+    if (strictFallback || looksLikeGibberishName(v) || (conf !== null && conf < 72)) {
+      st[key] = 'check';
+    } else {
+      st[key] = 'verified';
+    }
+  };
+
+  checkTextField('name', res.name, Boolean(flags.nameIsFallback));
+  if ('fatherName' in res) checkTextField('fatherName', res.fatherName, Boolean(flags.fatherIsFallback));
+  if ('motherName' in res) checkTextField('motherName', res.motherName, false);
+  if ('careOf' in res) checkTextField('careOf', res.careOf, false);
+
+  if (!res.dob) st.dob = 'missing';
+  else {
+    const dConf = findLineConfidence(res.dob, ocrLines);
+    st.dob = isValidDateStr(res.dob) && (dConf === null || dConf >= 65) ? 'verified' : 'check';
+  }
+
+  if (res.docType === 'pan') {
+    if (!res.panNumber) st.panNumber = 'missing';
+    else {
+      const pConf = findLineConfidence(res.panNumber, ocrLines);
+      st.panNumber =
+        /^[A-Z]{5}\d{4}[A-Z]$/.test(res.panNumber) && !flags.panNormalized && (pConf === null || pConf >= 60)
+          ? 'verified'
+          : 'check';
+    }
+  } else if (res.docType === 'passport') {
+    st.passportNumber = !res.passportNumber ? 'missing' : res.mrzVerified ? 'verified' : 'check';
+    st.passportExpiry = !res.passportExpiry ? 'missing' : res.mrzVerified ? 'verified' : 'check';
+    st.dob = !res.dob ? 'missing' : res.mrzVerified ? 'verified' : 'check';
+    st.name = !res.name ? 'missing' : res.mrzVerified && !looksLikeGibberishName(res.name) ? 'verified' : 'check';
+    st.gender = !res.gender ? 'missing' : res.mrzVerified ? 'verified' : 'check';
+    st.nationality = !res.nationality ? 'missing' : 'verified';
+  } else if (res.docType === 'aadhaar') {
+    st.gender = !res.gender ? 'missing' : 'verified';
+    st.pincode = !res.pincode ? 'missing' : /^[1-8]\d{5}$/.test(res.pincode) ? 'verified' : 'check';
+    if (!res.fullAddress) st.fullAddress = 'missing';
+    else {
+      const aConf = findLineConfidence(res.fullAddress.slice(0, 18), ocrLines);
+      st.fullAddress = aConf !== null && aConf < 65 ? 'check' : 'verified';
+    }
+    st.district = !res.district ? 'missing' : 'verified';
+    st.state = !res.state ? 'missing' : 'verified';
+  }
+  return st;
+}
+
+function parsePanCardText(lines, joined, ocrLines = []) {
+  let panNumber = '';
+  let panNormalized = false;
+  const exactPan = joined.match(/\b([A-Z]{5}\d{4}[A-Z])\b/);
+  if (exactPan) {
+    panNumber = exactPan[1];
+  } else {
+    for (const l of lines) {
+      for (const tok of l.split(/\s+/)) {
+        const cand = normalizePanToken(tok);
+        if (cand) {
+          panNumber = cand;
+          panNormalized = true;
+          break;
+        }
+      }
+      if (panNumber) break;
+    }
+  }
+
+  let dob = '';
+  let dobLineIdx = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const m = lines[i].match(/\b(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})\b/);
+    if (m) {
+      dob = m[1].replace(/[\.\-\/]/g, '-');
+      dobLineIdx = i;
+      break;
+    }
+  }
+
+  let name = '';
+  let fatherName = '';
+
+  const nameLabelIdx = lines.findIndex((l) => /^(?:name|holder\s*name)\b/i.test(l) && !/father|account|mother/i.test(l));
+  const fatherLabelIdx = lines.findIndex((l) => /father'?s?\s*name/i.test(l));
+
+  if (nameLabelIdx !== -1 && lines[nameLabelIdx + 1]) {
+    name = lines[nameLabelIdx + 1].replace(/[^A-Za-z\s\.]/g, '').trim();
+  }
+  if (fatherLabelIdx !== -1 && lines[fatherLabelIdx + 1]) {
+    fatherName = lines[fatherLabelIdx + 1].replace(/[^A-Za-z\s\.]/g, '').trim();
+  }
+
+  const panNoise = /(income\s*tax|department|govt|government|india|permanent|account|number|signature|date\s*of\s*birth|dob|father|e-?pan|card|bharat|sarkar|aykar)/i;
+  let nameIsFallback = false;
+  if (!name || !fatherName) {
+    const searchEnd = dobLineIdx > 0 ? dobLineIdx : lines.length;
+    const candidates = [];
+    for (let i = 0; i < searchEnd; i++) {
+      const cleaned = lines[i].replace(/[^A-Za-z\s\.]/g, '').replace(/\s+/g, ' ').trim();
+      if (
+        cleaned.length >= 3 &&
+        /[A-Za-z]{2,}/.test(cleaned) &&
+        !panNoise.test(cleaned) &&
+        cleaned !== panNumber
+      ) {
+        candidates.push(cleaned);
+      }
+    }
+    if (candidates.length >= 2) {
+      if (!name) name = candidates[candidates.length - 2];
+      if (!fatherName) fatherName = candidates[candidates.length - 1];
+    } else if (candidates.length === 1 && !name) {
+      name = candidates[0];
+      nameIsFallback = dobLineIdx === -1;
+    }
+  }
+
+  const out = {
+    docType: 'pan',
+    format: 'PAN Card (Offline OCR)',
+    sourceType: 'ocr',
+    panNumber,
+    aadhaarNumber: '',
+    aadhaarLast4: '',
+    passportNumber: '',
+    name,
+    fatherName,
+    careOf: fatherName,
+    careOfRaw: fatherName ? 'Father' : '',
+    dob,
+    gender: '',
+    district: '',
+    state: '',
+    pincode: '',
+    fullAddress: '',
+    rawOcrText: joined,
+    ocrLines,
+  };
+  out.fieldStatus = buildFieldStatuses(out, ocrLines, { panNormalized, nameIsFallback });
+  return out;
+}
+
+function parsePassportText(lines, joined) {
+  const compactLines = lines.map(normalizeMrzChars);
+  let mrz1 = '';
+  let mrz2 = '';
+
+  const mrz1Idx = compactLines.findIndex((l) => /^P<[A-Z]{3}/.test(l) && l.length >= 24);
+  if (mrz1Idx !== -1) {
+    mrz1 = compactLines[mrz1Idx];
+    for (let j = mrz1Idx + 1; j < Math.min(compactLines.length, mrz1Idx + 3); j++) {
+      if (compactLines[j].length >= 24 && /\d/.test(compactLines[j])) {
+        mrz2 = compactLines[j];
+        break;
+      }
+    }
+  } else {
+    // Fallback: locate line 2 pattern starting with passport chars + digits + country code
+    for (let i = 0; i < compactLines.length; i++) {
+      if (/^[A-Z0-9<]{9}\d[A-Z]{3}\d{6}\d[MFX<]\d{6}\d/.test(compactLines[i])) {
+        mrz2 = compactLines[i];
+        if (i > 0 && compactLines[i - 1].includes('<<')) mrz1 = compactLines[i - 1];
+        break;
+      }
+    }
+  }
+
+  let surname = '';
+  let givenName = '';
+  let name = '';
+  let nationality = '';
+  if (mrz1) {
+    nationality = mrz1.slice(2, 5).replace(/</g, '');
+    const namesRaw = mrz1.slice(5);
+    const [surPart = '', givenPart = ''] = namesRaw.split('<<');
+    surname = surPart.replace(/</g, ' ').replace(/\s+/g, ' ').trim();
+    givenName = givenPart.replace(/</g, ' ').replace(/\s+/g, ' ').trim();
+    name = [givenName, surname].filter(Boolean).join(' ').trim();
+  }
+
+  let passportNumber = '';
+  let dob = '';
+  let gender = '';
+  let passportExpiry = '';
+  let mrzVerified = false;
+
+  if (mrz2.length >= 28) {
+    const rawPass = mrz2.slice(0, 9);
+    const passCheck = mrz2[9];
+    passportNumber = rawPass.replace(/</g, '').trim();
+    const mrzNat = mrz2.slice(10, 13).replace(/</g, '');
+    if (mrzNat) nationality = mrzNat;
+    const rawDob = mrz2.slice(13, 19);
+    const dobCheck = mrz2[19];
+    const sexCh = mrz2[20];
+    const rawExp = mrz2.slice(21, 27);
+    const expCheck = mrz2[27];
+
+    dob = parseMrzYYMMDD(rawDob, false);
+    passportExpiry = parseMrzYYMMDD(rawExp, true);
+    gender = sexCh === 'M' ? 'Male' : sexCh === 'F' ? 'Female' : sexCh === 'X' ? 'Transgender' : '';
+
+    mrzVerified =
+      verifyIcaoCheckDigit(rawPass, passCheck) &&
+      verifyIcaoCheckDigit(rawDob, dobCheck) &&
+      verifyIcaoCheckDigit(rawExp, expCheck);
+  }
+
+  // Fallback visual fields if MRZ was partially cropped or back page is also included
+  if (!passportNumber) {
+    const pMatch = joined.match(/\b([A-Z]\d{7})\b/);
+    if (pMatch) passportNumber = pMatch[1];
+  }
+  if (!dob) {
+    const dm = joined.match(/\b(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})\b/);
+    if (dm) dob = dm[1].replace(/[\.\-\/]/g, '-');
+  }
+
+  let fatherName = '';
+  let motherName = '';
+  let spouseName = '';
+  const extractNextField = (labelRe) => {
+    const idx = lines.findIndex((l) => labelRe.test(l));
+    if (idx === -1) return '';
+    const sameLine = lines[idx].replace(labelRe, '').replace(/^[:\-\s]+/, '').trim();
+    if (sameLine.length >= 3 && !/father|mother|spouse|legal\s*guardian/i.test(sameLine)) {
+      return sameLine;
+    }
+    if (lines[idx + 1] && lines[idx + 1].length >= 3) {
+      return lines[idx + 1].replace(/[^A-Za-z\s\.]/g, '').trim();
+    }
+    return '';
+  };
+  fatherName = extractNextField(/name\s*of\s*father(?:\/legal\s*guardian)?/i);
+  motherName = extractNextField(/name\s*of\s*mother/i);
+  spouseName = extractNextField(/name\s*of\s*spouse/i);
+
+  let pincode = '';
+  const pinM = joined.match(/\b([1-8]\d{5})\b/);
+  if (pinM) pincode = pinM[1];
+
+  let fullAddress = '';
+  const addrIdx = lines.findIndex((l) => /^address\b/i.test(l));
+  if (addrIdx !== -1) {
+    const addrParts = [];
+    for (let i = addrIdx + 1; i < Math.min(lines.length, addrIdx + 6); i++) {
+      if (/file\s*no|old\s*passport|date\s*of\s*issue/i.test(lines[i])) break;
+      addrParts.push(lines[i]);
+      if (pincode && lines[i].includes(pincode)) break;
+    }
+    fullAddress = addrParts.join(', ').trim();
+  }
+
+  let state = '';
+  for (const st of INDIAN_STATES) {
+    if (new RegExp(`\\b${st}\\b`, 'i').test(joined)) {
+      state = st;
+      break;
+    }
+  }
+
+  const out = {
+    docType: 'passport',
+    format: mrzVerified ? 'Passport MRZ (Verified ✓)' : 'Passport (Offline OCR)',
+    sourceType: 'ocr',
+    passportNumber,
+    passportExpiry,
+    mrzVerified,
+    nationality: nationality || 'IND',
+    surname,
+    givenName,
+    name,
+    fatherName,
+    motherName,
+    spouseName,
+    careOf: fatherName || spouseName,
+    careOfRaw: spouseName && !fatherName ? 'W/O' : 'Father',
+    dob,
+    gender,
+    aadhaarNumber: '',
+    aadhaarLast4: '',
+    panNumber: '',
+    pincode,
+    state,
+    district: '',
+    fullAddress,
+    rawOcrText: joined,
+    ocrLines: [],
+  };
+  out.fieldStatus = buildFieldStatuses(out, []);
+  return out;
+}
+
+export function parseAadhaarOcrText(rawText, options = {}) {
+  const { ocrLines = [], forceDocType = null, cropPreviewUrl = '' } = options;
+
   const lines = rawText
     .split(/\r?\n/)
     .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 2);
 
   const joined = lines.join('\n');
+  const compactUpper = lines.map(normalizeMrzChars);
 
+  const attachMeta = (res) => ({
+    ...res,
+    ocrLines,
+    cropPreviewUrl: cropPreviewUrl || res.cropPreviewUrl || '',
+    fieldStatus: res.fieldStatus || buildFieldStatuses(res, ocrLines),
+  });
+
+  if (forceDocType === 'passport') return attachMeta(parsePassportText(lines, joined));
+  if (forceDocType === 'pan') return attachMeta(parsePanCardText(lines, joined, ocrLines));
+
+  // 1. Passport Detection (ICAO MRZ or Indian Passport header)
+  const hasMrz = compactUpper.some((l) => /^P<[A-Z]{3}/.test(l) && l.length >= 24) ||
+    compactUpper.some((l) => /^[A-Z0-9<]{9}\d[A-Z]{3}\d{6}\d[MFX<]\d{6}\d/.test(l));
+  const hasPassportHeader = /\bPASSPORT\b/i.test(joined) && /(REPUBLIC\s+OF\s+INDIA|SURNAME|GIVEN\s+NAME|PASSPORT\s+NO)/i.test(joined);
+  if (!forceDocType && (hasMrz || hasPassportHeader)) {
+    return attachMeta(parsePassportText(lines, joined));
+  }
+
+  // 2. PAN Card Detection
+  const hasPanNumber = /\b([A-Z]{5}\d{4}[A-Z])\b/.test(joined);
+  const hasPanHeader = /income\s*tax|permanent\s*account\s*number/i.test(joined);
+  if (!forceDocType && (hasPanNumber || hasPanHeader)) {
+    return attachMeta(parsePanCardText(lines, joined, ocrLines));
+  }
+
+  // 3. Explicit Aadhaar Positive Verification (NO blind default if document isn't recognizable!)
+  const hasAadhaarSignals =
+    Boolean(forceDocType === 'aadhaar') ||
+    /(aadhaar|uidai|unique\s*identification|government\s*of\s*india|mera\s*aadhaar|vid\b)/i.test(joined) ||
+    /(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/.test(joined) ||
+    (/(?:\bDOB\b|D\.?O\.?B\.?|Birth|\d{2}\/\d{2}\/\d{4})/i.test(joined) &&
+      (/\b(MALE|FEMALE|TRANSGENDER)\b/i.test(joined) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
+
+  if (!hasAadhaarSignals) {
+    return {
+      docType: 'unknown',
+      format: 'Document Not Clearly Recognized',
+      sourceType: 'ocr',
+      aadhaarNumber: '',
+      aadhaarLast4: '',
+      panNumber: '',
+      passportNumber: '',
+      name: '',
+      fatherName: '',
+      dob: '',
+      gender: '',
+      careOf: '',
+      careOfRaw: '',
+      district: '',
+      state: '',
+      pincode: '',
+      fullAddress: '',
+      rawOcrText: joined,
+      ocrLines,
+      cropPreviewUrl,
+      fieldStatus: {},
+    };
+  }
+
+  // Parse Aadhaar fields
   let aadhaarNumber = '';
   const uidMatch = joined.match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
   if (uidMatch) {
@@ -115,7 +799,8 @@ export function parseAadhaarOcrText(rawText) {
   }
 
   let name = '';
-  const ignorePattern = /(government|india|unique|identification|authority|aadhaar|mera|pehchan|enroll|download|vid|address|male|female|birth)/i;
+  let nameIsFallback = false;
+  const ignorePattern = /(government|india|unique|identification|authority|aadhaar|mera|pehchan|enroll|download|vid|address|male|female|birth|income|tax|department|permanent|account|passport|republic)/i;
   if (dobLineIdx > 0) {
     for (let i = dobLineIdx - 1; i >= Math.max(0, dobLineIdx - 4); i--) {
       const candidate = lines[i].replace(/[^A-Za-z\s\.]/g, '').trim();
@@ -131,6 +816,7 @@ export function parseAadhaarOcrText(rawText) {
     }
   }
   if (!name) {
+    nameIsFallback = true;
     for (const l of lines) {
       const candidate = l.replace(/[^A-Za-z\s\.]/g, '').trim();
       if (
@@ -193,11 +879,14 @@ export function parseAadhaarOcrText(rawText) {
     }
   }
 
-  return {
+  const out = {
+    docType: 'aadhaar',
     format: 'Offline OCR (Photo / Xerox)',
     sourceType: 'ocr',
     aadhaarNumber,
     aadhaarLast4: aadhaarNumber ? aadhaarNumber.replace(/\s/g, '').slice(-4) : '',
+    panNumber: '',
+    passportNumber: '',
     name,
     dob,
     gender,
@@ -208,25 +897,49 @@ export function parseAadhaarOcrText(rawText) {
     pincode,
     fullAddress,
     rawOcrText: joined,
+    ocrLines,
+    cropPreviewUrl,
   };
+  out.fieldStatus = buildFieldStatuses(out, ocrLines, { nameIsFallback });
+  return out;
 }
 
 /**
- * Runs OCR using the persistent warm singleton worker across canvases.
+ * Isolates card bounds, deskews tilted smartphone photos, applies local contrast,
+ * and runs OCR with line-level confidence scoring.
  */
 export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
   currentProgressCb = onProgress || null;
   const worker = await getWarmWorker();
 
   let combinedText = '';
-  for (const canvas of canvases) {
+  const allLines = [];
+  let cropPreviewUrl = '';
+
+  for (const rawCanvas of canvases) {
     if (shouldAbort?.()) throw new Error('ABORTED');
-    const enhanced = preprocessForXeroxOcr(canvas);
+    const isolated = isolateAndDeskewCard(rawCanvas);
+    if (!cropPreviewUrl && isolated.previewUrl) cropPreviewUrl = isolated.previewUrl;
+
+    const enhanced = preprocessForXeroxOcr(isolated.canvas);
+    if (isolated.canvas !== rawCanvas) {
+      isolated.canvas.width = 0;
+      isolated.canvas.height = 0;
+    }
     const { data } = await worker.recognize(enhanced);
     enhanced.width = 0;
     enhanced.height = 0;
+
     combinedText += '\n' + (data?.text || '');
+    if (Array.isArray(data?.lines)) {
+      for (const ln of data.lines) {
+        allLines.push({
+          text: (ln.text || '').trim(),
+          confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
+        });
+      }
+    }
   }
   currentProgressCb = null;
-  return parseAadhaarOcrText(combinedText);
+  return parseAadhaarOcrText(combinedText, { ocrLines: allLines, cropPreviewUrl });
 }

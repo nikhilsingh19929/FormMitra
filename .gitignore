@@ -4,6 +4,7 @@ node_modules/
 # Production build outputs
 dist/
 dist-extension/
+tests/artifacts/
 
 # Environment & secrets
 .env
