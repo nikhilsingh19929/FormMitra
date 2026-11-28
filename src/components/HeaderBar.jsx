@@ -47,7 +47,8 @@ export default function HeaderBar({ lang, setLang, t, onClearAll }) {
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-[#FFE4E6] hover:bg-[#FECDD3] active:scale-95 text-[#BE123C] text-[11px] font-bold transition-all cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span>{t.clearSession}</span>
+            <span className="sm:hidden">{lang === 'hi' ? 'नया' : 'New'}</span>
+            <span className="hidden sm:inline">{t.clearSession}</span>
           </button>
         </div>
       </div>
