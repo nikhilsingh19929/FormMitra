@@ -250,19 +250,62 @@ export function proposeCardCorners(sourceCanvas) {
     }
   }
 
+  // Refine left/right column bounds inside the selected band
+  const bandEnd = Math.min(rows - 1, bestRowStart + targetBandRows - 1);
+  const colActivity = new Float32Array(cols);
+  for (let c = 0; c < cols; c++) {
+    let s = 0;
+    for (let r = bestRowStart; r <= bandEnd; r++) s += scores[r * cols + c];
+    colActivity[c] = s / (bandEnd - bestRowStart + 1);
+  }
+  const maxCol = Math.max(...colActivity, 1);
+  let leftC = 0;
+  let rightC = cols - 1;
+  while (leftC < cols - 6 && colActivity[leftC] < maxCol * 0.22) leftC++;
+  while (rightC > leftC + 6 && colActivity[rightC] < maxCol * 0.22) rightC--;
+  leftC = Math.max(0, leftC - 1);
+  rightC = Math.min(cols - 1, rightC + 1);
+
+  // Estimate fine top/bottom skew between left half and right half of card band
+  const findHalfTopBottom = (cStart, cEnd) => {
+    const rowEnergies = new Float32Array(rows);
+    for (let r = Math.max(0, bestRowStart - 2); r <= Math.min(rows - 1, bandEnd + 2); r++) {
+      let sum = 0;
+      for (let c = cStart; c <= cEnd; c++) sum += scores[r * cols + c];
+      rowEnergies[r] = sum / Math.max(1, cEnd - cStart + 1);
+    }
+    const peakE = Math.max(...rowEnergies, 1);
+    let rT = bestRowStart;
+    let rB = bandEnd;
+    for (let r = Math.max(0, bestRowStart - 1); r <= bandEnd; r++) {
+      if (rowEnergies[r] >= peakE * 0.25) { rT = r; break; }
+    }
+    for (let r = Math.min(rows - 1, bandEnd + 1); r >= rT + 3; r--) {
+      if (rowEnergies[r] >= peakE * 0.25) { rB = r; break; }
+    }
+    return {
+      top: Math.max(0.02, rT / rows - 0.015),
+      bot: Math.min(0.98, (rB + 1) / rows + 0.015),
+    };
+  };
+
+  const midC = Math.floor((leftC + rightC) / 2);
+  const leftSide = findHalfTopBottom(leftC, midC);
+  const rightSide = findHalfTopBottom(midC + 1, rightC);
+
   tmp.width = 0;
   tmp.height = 0;
 
-  const topFrac = Math.max(0.02, bestRowStart / rows - 0.02);
-  const botFrac = Math.min(0.98, (bestRowStart + targetBandRows) / rows + 0.02);
+  const xLeft = Math.max(0.02, leftC / cols);
+  const xRight = Math.min(0.98, (rightC + 1) / cols);
 
   return {
-    confident: false, // Allow 1-click user verification/adjustment on portrait smartphone shots
+    confident: false,
     corners: [
-      { x: 0.04, y: topFrac },
-      { x: 0.96, y: topFrac },
-      { x: 0.96, y: botFrac },
-      { x: 0.04, y: botFrac },
+      { x: xLeft, y: leftSide.top },
+      { x: xRight, y: rightSide.top },
+      { x: xRight, y: rightSide.bot },
+      { x: xLeft, y: leftSide.bot },
     ],
   };
 }

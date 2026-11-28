@@ -847,7 +847,7 @@ function parsePassportText(lines, joined) {
 }
 
 export function parseAadhaarOcrText(rawText, options = {}) {
-  const { ocrLines = [], forceDocType = null, cropPreviewUrl = '', srcCardWidth = 0 } = options;
+  const { ocrLines = [], forceDocType = null, cropPreviewUrl = '', srcCardWidth = 0, addressStripText = '', addressStripLines = [] } = options;
 
   const lines = rawText
     .split(/\r?\n/)
@@ -1009,22 +1009,46 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
+  // Prefer dedicated QR-free Address column OCR strip when available & clearer than mixed full-card text
+  let addrSourceLines = lines;
+  let addrOcrMeta = ocrLines;
+  let addrJoined = joined;
+  if (addressStripText && addressStripText.trim().length >= 12) {
+    const sLines = addressStripText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter((l) => l.length >= 2);
+    if (sLines.length >= 2) {
+      addrSourceLines = sLines;
+      addrOcrMeta = addressStripLines.length ? addressStripLines : ocrLines;
+      addrJoined = sLines.join('\n');
+    }
+  }
+
   let pincode = '';
-  const pinMatch = joined.match(/\b([1-8]\d{5})\b/);
+  const pinMatch = addrJoined.match(/\b([1-8]\d{5})\b/) || joined.match(/\b([1-8]\d{5})\b/);
   if (pinMatch) pincode = pinMatch[1];
 
-  const state = matchIndianStateFuzzy(joined);
+  const state = matchIndianStateFuzzy(addrJoined) || matchIndianStateFuzzy(joined);
 
   let fullAddress = '';
-  const addrStartIdx = lines.findIndex((l) =>
+  const addrStartIdx = addrSourceLines.findIndex((l) =>
     /address\s*:|^(?:C|S|D|W)\s*[\/\\]\s*[O0]\b/i.test(cleanLeadingBorderArtifact(l))
   );
-  if (addrStartIdx !== -1) {
+  // If we cropped directly to the Address strip, start from line 0 (or after Unique Identification header)
+  const effectiveStart =
+    addrStartIdx !== -1
+      ? addrStartIdx
+      : addrSourceLines === lines
+        ? -1
+        : Math.max(0, addrSourceLines.findIndex((l) => !/unique|authority|india/i.test(l)));
+
+  if (effectiveStart !== -1) {
     const addrLines = [];
-    for (let i = addrStartIdx; i < Math.min(lines.length, addrStartIdx + 5); i++) {
-      if (/^(1947|help@|www\.|uidai|VID\b|(?<!\d)\d{4}\s\d{4}\s\d{4})/i.test(lines[i])) break;
-      const lineObj = (ocrLines || []).find((ln) => (ln.text || '').trim() === lines[i]);
-      const cleanL = sanitizeAddressLineWithWords(lines[i], ocrLines, pincode);
+    for (let i = effectiveStart; i < Math.min(addrSourceLines.length, effectiveStart + 5); i++) {
+      if (/^(1947|help@|www\.|uidai|VID\b|(?<!\d)\d{4}\s\d{4}\s\d{4})/i.test(addrSourceLines[i])) break;
+      const lineObj = (addrOcrMeta || []).find((ln) => (ln.text || '').trim() === addrSourceLines[i]);
+      const cleanL = sanitizeAddressLineWithWords(addrSourceLines[i], addrOcrMeta, pincode);
       if (cleanL.length > 2 && isReadableAddressLine(cleanL, lineObj?.confidence ?? null)) {
         addrLines.push(cleanL);
       }
@@ -1036,7 +1060,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   }
 
   let district = '';
-  const distExplicit = joined.match(/\b(?:DIST|District)\s*[:\-]?\s*([A-Za-z]{3,24}(?:\s+[A-Za-z]{3,20})?)/i);
+  const distExplicit = (addrJoined + '\n' + joined).match(/\b(?:DIST|District)\s*[:\-]?\s*([A-Za-z]{3,24}(?:\s+[A-Za-z]{3,20})?)/i);
   if (distExplicit) {
     district = distExplicit[1].replace(/[,.\s]+$/, '').trim();
   } else if (fullAddress && state) {
@@ -1082,13 +1106,34 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
 
   let combinedText = '';
   const allLines = [];
+  let addressStripText = '';
+  const addressStripLines = [];
   let cropPreviewUrl = '';
   let minCardWidth = Infinity;
+
+  const collectLines = (data, imgW, targetArr) => {
+    if (!Array.isArray(data?.blocks)) return;
+    for (const blk of data.blocks) {
+      for (const para of blk.paragraphs || []) {
+        for (const ln of para.lines || []) {
+          targetArr.push({
+            text: (ln.text || '').trim(),
+            confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
+            imgWidth: imgW,
+            words: (ln.words || []).map((w) => ({
+              text: (w.text || '').trim(),
+              confidence: typeof w.confidence === 'number' ? w.confidence : 0,
+              bbox: w.bbox || null,
+            })),
+          });
+        }
+      }
+    }
+  };
 
   for (const rawCanvas of canvases) {
     if (shouldAbort?.()) throw new Error('ABORTED');
 
-    // Measure approximate true card source pixel width before upscaling to detect compressed WhatsApp thumbnails!
     let cardCanvas = rawCanvas;
     let shouldFreeCard = false;
     let trueSourceCardW = rawCanvas.width;
@@ -1126,37 +1171,49 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
 
     const enhanced = preprocessForXeroxOcr(cardCanvas);
     const enhancedWidth = enhanced.width;
-    if (shouldFreeCard) {
-      cardCanvas.width = 0;
-      cardCanvas.height = 0;
-    }
     const { data } = await worker.recognize(enhanced, {}, { text: true, blocks: true });
     enhanced.width = 0;
     enhanced.height = 0;
 
-    combinedText += '\n' + (data?.text || '');
-    if (Array.isArray(data?.blocks)) {
-      for (const blk of data.blocks) {
-        for (const para of blk.paragraphs || []) {
-          for (const ln of para.lines || []) {
-            allLines.push({
-              text: (ln.text || '').trim(),
-              confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
-              imgWidth: enhancedWidth,
-              words: (ln.words || []).map((w) => ({
-                text: (w.text || '').trim(),
-                confidence: typeof w.confidence === 'number' ? w.confidence : 0,
-                bbox: w.bbox || null,
-              })),
-            });
-          }
-        }
+    const pageText = data?.text || '';
+    combinedText += '\n' + pageText;
+    collectLines(data, enhancedWidth, allLines);
+
+    // If this page is an Aadhaar Back (has Unique Identification / Address), run a dedicated high-contrast crop
+    // strictly on the Left Address Column (x=3%..60%, y=20%..75%) so the right-side QR checkerboard never pollutes OCR!
+    const isAadhaarBack = /unique\s*identification|address\s*:|help@uidai|vid\s*:/i.test(pageText);
+    if (isAadhaarBack && !shouldAbort?.()) {
+      const sx = Math.round(cardCanvas.width * 0.03);
+      const sy = Math.round(cardCanvas.height * 0.20);
+      const sw = Math.max(80, Math.round(cardCanvas.width * 0.57));
+      const sh = Math.max(80, Math.round(cardCanvas.height * 0.56));
+      const strip = document.createElement('canvas');
+      strip.width = sw;
+      strip.height = sh;
+      strip.getContext('2d').drawImage(cardCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      const stripEnh = preprocessForXeroxOcr(strip);
+      strip.width = 0;
+      strip.height = 0;
+      const stripRes = await worker.recognize(stripEnh, {}, { text: true, blocks: true });
+      const sW = stripEnh.width;
+      stripEnh.width = 0;
+      stripEnh.height = 0;
+      if (stripRes?.data?.text) {
+        addressStripText += '\n' + stripRes.data.text;
+        collectLines(stripRes.data, sW, addressStripLines);
       }
+    }
+
+    if (shouldFreeCard) {
+      cardCanvas.width = 0;
+      cardCanvas.height = 0;
     }
   }
   currentProgressCb = null;
   return parseAadhaarOcrText(combinedText, {
     ocrLines: allLines,
+    addressStripText,
+    addressStripLines,
     cropPreviewUrl,
     srcCardWidth: minCardWidth === Infinity ? 0 : minCardWidth,
   });

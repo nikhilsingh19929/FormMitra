@@ -157,6 +157,18 @@ test('Aadhaar back QR-checkerboard words ("SLO UF SONI", "Na Xx or ge gd", "Maha
   assert.ok(!res.fullAddress.includes('Nt TE Mit'), `Unreadable line leaked: ${res.fullAddress}`);
 });
 
+test('Aadhaar back dedicated left-column addressStrip cleanly replaces QR-corrupted fullAddress', () => {
+  const mixedText = 'Unique Identification Authority of India\nAddress:\nSAT MARG A IEE BREE\n6198 6343 3152';
+  const stripText = 'Address:\nRoom No.13, Shree Ganesh Sahyog Society, Rani\nSati Marg, Malad East, DIST: Mumbai,\nMaharashtra - 400097';
+  const res = parseAadhaarOcrText(mixedText, { addressStripText: stripText });
+  assert.equal(res.docType, 'aadhaar');
+  assert.equal(res.district, 'Mumbai');
+  assert.equal(res.state, 'Maharashtra');
+  assert.equal(res.pincode, '400097');
+  assert.ok(res.fullAddress.includes('Shree Ganesh Sahyog Society'));
+  assert.ok(!res.fullAddress.includes('IEE BREE'));
+});
+
 test('Blanket texture ("EE EE EEEEEIEIRE") never becomes verified name', () => {
   const txt = `
     Government of India
