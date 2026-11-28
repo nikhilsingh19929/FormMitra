@@ -108,6 +108,55 @@ test('Strict C/O regex regression: "Scan QR Code" MUST NEVER extract careOf="de"
   assert.equal(res.name, ''); // Missing DOB must not randomly pick unrelated lines!
 });
 
+test('Aadhaar back QR-checkerboard words ("SLO UF SONI", "Na Xx or ge gd", "Maharastura") cleaned & blurry source flagged', () => {
+  const txt = `
+    Unique Identification Authority of India
+    y Address:
+    Room No.13, Shree Ganesh . Rami SLO UF SONI Soaps E
+    Nt TE Mit i To PT, TAR se
+    Maharastura - 400097 Na Xx or ge gd
+    6198 6343 3152
+  `;
+  const ocrLines = [
+    { text: 'y Address:', confidence: 21, imgWidth: 1500, words: [{ text: 'y', confidence: 10, bbox: { x0: 40 } }, { text: 'Address:', confidence: 40, bbox: { x0: 60 } }] },
+    {
+      text: 'Room No.13, Shree Ganesh . Rami SLO UF SONI Soaps E',
+      confidence: 49,
+      imgWidth: 1500,
+      words: [
+        { text: 'Room', confidence: 85, bbox: { x0: 60 } },
+        { text: 'No.13,', confidence: 82, bbox: { x0: 140 } },
+        { text: 'Shree', confidence: 78, bbox: { x0: 220 } },
+        { text: 'Ganesh', confidence: 80, bbox: { x0: 310 } },
+        { text: 'SLO', confidence: 35, bbox: { x0: 950 } },
+        { text: 'UF', confidence: 32, bbox: { x0: 1030 } },
+        { text: 'SONI', confidence: 38, bbox: { x0: 1120 } },
+      ],
+    },
+    { text: 'Nt TE Mit i To PT, TAR se', confidence: 27, imgWidth: 1500, words: [] },
+    {
+      text: 'Maharastura - 400097 Na Xx or ge gd',
+      confidence: 45,
+      imgWidth: 1500,
+      words: [
+        { text: 'Maharastura', confidence: 66, bbox: { x0: 60 } },
+        { text: '-', confidence: 65, bbox: { x0: 230 } },
+        { text: '400097', confidence: 80, bbox: { x0: 260 } },
+        { text: 'Na', confidence: 22, bbox: { x0: 960 } },
+        { text: 'Xx', confidence: 18, bbox: { x0: 1020 } },
+      ],
+    },
+  ];
+  const res = parseAadhaarOcrText(txt, { ocrLines, srcCardWidth: 424 });
+  assert.equal(res.docType, 'aadhaar');
+  assert.equal(res.state, 'Maharashtra');
+  assert.equal(res.pincode, '400097');
+  assert.equal(res.lowQualityWarning, true);
+  assert.ok(!res.fullAddress.includes('SLO UF SONI'), `QR noise leaked: ${res.fullAddress}`);
+  assert.ok(!res.fullAddress.includes('Na Xx'), `Post-pincode QR noise leaked: ${res.fullAddress}`);
+  assert.ok(!res.fullAddress.includes('Nt TE Mit'), `Unreadable line leaked: ${res.fullAddress}`);
+});
+
 test('Blanket texture ("EE EE EEEEEIEIRE") never becomes verified name', () => {
   const txt = `
     Government of India

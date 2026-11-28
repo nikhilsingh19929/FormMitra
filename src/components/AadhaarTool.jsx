@@ -318,8 +318,21 @@ export default function AadhaarTool({
               </div>
             )}
 
-            {/* Cropped Card Preview when uncertain/unknown OR manually toggled so operator can visually check */}
-            {data.cropPreviewUrl && (docType === 'unknown' || hasUncertain || forceShowCrop) && (
+            {/* Low Resolution / Compressed Image Warning */}
+            {data.lowQualityWarning && (
+              <div className="p-2.5 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl space-y-0.5 text-xs">
+                <div className="font-extrabold text-[#BE123C]">
+                  {t.lowQualityTitle}
+                  {data.srcCardWidth > 0 ? ` (${data.srcCardWidth}px)` : ''}
+                </div>
+                <p className="text-[11px] font-medium text-[#9F1239] leading-snug">
+                  {t.lowQualitySub}
+                </p>
+              </div>
+            )}
+
+            {/* Cropped Card Preview when uncertain/unknown/lowQuality OR manually toggled */}
+            {data.cropPreviewUrl && (docType === 'unknown' || hasUncertain || data.lowQualityWarning || forceShowCrop) && (
               <div className="p-2.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-2xl space-y-1.5">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
                   {t.cropPreviewLabel}
