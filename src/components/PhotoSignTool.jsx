@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Camera, PenTool, Download } from 'lucide-react';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { EXAM_PRESETS, processExamPhoto, processExamSignature } from '../utils/imageProcessor';
+import { PhotoCandyIcon, ExamEmblem } from './AppIcons';
 
 export default function PhotoSignTool({ t }) {
   const [selectedPresetId, setSelectedPresetId] = useState('ssc');
@@ -76,66 +77,70 @@ export default function PhotoSignTool({ t }) {
   };
 
   return (
-    <div className="bg-white border-2 border-[#FDBA74] rounded-2xl overflow-hidden">
-      {/* Header Strip */}
-      <div className="bg-[#FFF7ED] border-b border-[#FED7AA] px-3.5 py-2.5 flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-[#EA580C] text-white flex items-center justify-center shrink-0">
-          <Camera className="w-5 h-5" />
-        </div>
+    <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
+      {/* Glossy Tangerine Header Strip */}
+      <div className="bg-gradient-to-r from-[#FFEDD5]/80 to-[#FFF7ED] border-b border-[#FED7AA]/60 px-4 py-3 flex items-center gap-3">
+        <PhotoCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.photoTitle}
           </h2>
-          <p className="text-[11px] font-medium text-[#9A3412] mt-0.5 leading-snug">{t.photoSub}</p>
+          <p className="text-[11px] font-medium text-[#C2410C] mt-0.5 leading-snug">{t.photoSub}</p>
         </div>
       </div>
 
-      <div className="p-3.5 sm:p-4 space-y-3.5">
-        {/* Step 1: Exam Picker */}
+      <div className="p-3.5 sm:p-4 space-y-4">
+        {/* Step 1: Official-Styled Exam Emblem Pills */}
         <div>
-          <div className="text-xs font-extrabold uppercase tracking-wide text-[#EA580C] mb-2">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#EA580C] mb-2">
             {t.selectExam}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {EXAM_PRESETS.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => handlePresetChange(p.id)}
-                className={`p-3 rounded-xl border-2 border-b-4 text-left transition-all cursor-pointer active:translate-y-0.5 ${
-                  selectedPresetId === p.id
-                    ? 'bg-[#EA580C] border-[#9A3412] text-white'
-                    : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:border-[#FB923C]'
-                }`}
-              >
-                <div className="text-xs sm:text-sm font-extrabold leading-tight">{p.label}</div>
-                <div
-                  className={`text-[11px] font-medium mt-1 ${
-                    selectedPresetId === p.id ? 'text-[#FFEDD5]' : 'text-[#64748B]'
+          <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 gap-2">
+            {EXAM_PRESETS.map((p) => {
+              const active = selectedPresetId === p.id;
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => handlePresetChange(p.id)}
+                  className={`p-2.5 rounded-2xl text-left transition-all cursor-pointer active:scale-95 flex items-center gap-2.5 ${
+                    active
+                      ? 'bg-[#EA580C] text-white shadow-[0_6px_16px_rgba(234,88,12,0.3)]'
+                      : 'bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] hover:border-[#FB923C]'
                   }`}
                 >
-                  {p.photo.desc}
-                </div>
-              </button>
-            ))}
+                  <ExamEmblem id={p.id} />
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold leading-tight truncate">{p.label}</div>
+                    <div
+                      className={`text-[10px] font-semibold mt-0.5 truncate ${
+                        active ? 'text-[#FFEDD5]' : 'text-[#64748B]'
+                      }`}
+                    >
+                      {p.photo.desc}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Step 2: Big Photo & Sign Boxes */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        {/* Step 2: Big Photo & Sign Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {/* Photo Card */}
-          <div className="border-2 border-[#E2E8F0] rounded-2xl p-4 bg-[#F8FAFC] flex flex-col gap-3">
+          <div className="border border-[#E2E8F0] rounded-2xl p-3.5 bg-[#F8FAFC] flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
+              <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
                 <Camera className="w-4 h-4 text-[#EA580C]" /> Photo
               </span>
-              <span className="text-[11px] font-bold text-[#64748B]">{preset.photo.desc}</span>
+              <span className="text-[10px] font-bold text-[#64748B]">{preset.photo.desc}</span>
             </div>
 
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="w-full py-3.5 px-4 rounded-xl bg-white hover:bg-[#FFF7ED] border-2 border-b-4 border-[#FB923C] text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:translate-y-0.5 transition-all"
+              className="w-full py-3 px-4 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] shadow-xs text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
             >
               {t.uploadPhoto}
             </button>
@@ -150,7 +155,7 @@ export default function PhotoSignTool({ t }) {
               }}
             />
 
-            <label className="flex items-center gap-2.5 text-xs font-semibold text-[#334155] cursor-pointer select-none py-1">
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#334155] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={addDate}
@@ -159,7 +164,7 @@ export default function PhotoSignTool({ t }) {
                   setAddDate(next);
                   if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, preset.photo, next, dateText);
                 }}
-                className="w-4 h-4 rounded"
+                className="w-4 h-4 accent-[#EA580C] rounded"
               />
               <span>{t.addDateStamp}</span>
             </label>
@@ -175,26 +180,26 @@ export default function PhotoSignTool({ t }) {
                     setDateText(val);
                     if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, preset.photo, true, val);
                   }}
-                  className="flex-1 px-3 py-1.5 text-xs font-bold bg-white border-2 border-[#CBD5E1] rounded-lg"
+                  className="flex-1 px-3 py-1.5 text-xs font-bold bg-white border border-[#CBD5E1] rounded-xl"
                 />
               </div>
             )}
 
             {photoResult && (
-              <div className="pt-3 border-t-2 border-[#E2E8F0] flex flex-col items-center">
+              <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col items-center">
                 <img
                   src={photoResult.previewUrl}
                   alt="Formatted Exam Photo"
-                  className="h-36 w-auto border-2 border-[#CBD5E1] rounded-xl bg-white object-contain"
+                  className="h-32 w-auto border border-[#CBD5E1] rounded-xl bg-white object-contain"
                 />
-                <div className="text-xs font-extrabold text-[#059669] mt-2">
+                <div className="text-xs font-extrabold text-[#059669] mt-1.5">
                   ✓ {photoResult.width}×{photoResult.height}px • {photoResult.sizeKB} KB
                 </div>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => downloadBlob(photoResult.previewUrl, `${selectedPresetId}-photo.jpg`)}
-                  className="mt-2.5 w-full py-3 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] border-b-4 border-[#065F46] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:translate-y-0.5 transition-all"
+                  className="mt-2 w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm"
                 >
                   <Download className="w-4 h-4" /> {t.downloadPhoto}
                 </button>
@@ -203,18 +208,18 @@ export default function PhotoSignTool({ t }) {
           </div>
 
           {/* Signature Card */}
-          <div className="border-2 border-[#E2E8F0] rounded-2xl p-4 bg-[#F8FAFC] flex flex-col gap-3">
+          <div className="border border-[#E2E8F0] rounded-2xl p-3.5 bg-[#F8FAFC] flex flex-col gap-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
+              <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
                 <PenTool className="w-4 h-4 text-[#EA580C]" /> Signature
               </span>
-              <span className="text-[11px] font-bold text-[#64748B]">{preset.sign.desc}</span>
+              <span className="text-[10px] font-bold text-[#64748B]">{preset.sign.desc}</span>
             </div>
 
             <button
               type="button"
               onClick={() => signInputRef.current?.click()}
-              className="w-full py-3.5 px-4 rounded-xl bg-white hover:bg-[#FFF7ED] border-2 border-b-4 border-[#FB923C] text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:translate-y-0.5 transition-all"
+              className="w-full py-3 px-4 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] shadow-xs text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
             >
               {t.uploadSign}
             </button>
@@ -229,7 +234,7 @@ export default function PhotoSignTool({ t }) {
               }}
             />
 
-            <label className="flex items-center gap-2.5 text-xs font-semibold text-[#334155] cursor-pointer select-none py-1">
+            <label className="flex items-center gap-2 text-xs font-semibold text-[#334155] cursor-pointer select-none">
               <input
                 type="checkbox"
                 checked={cleanSignBg}
@@ -238,26 +243,26 @@ export default function PhotoSignTool({ t }) {
                   setCleanSignBg(next);
                   if (signSrcCanvas) runSignProcess(signSrcCanvas, preset.sign, next);
                 }}
-                className="w-4 h-4 rounded"
+                className="w-4 h-4 accent-[#EA580C] rounded"
               />
               <span>{t.cleanSignBg}</span>
             </label>
 
             {signResult && (
-              <div className="pt-3 border-t-2 border-[#E2E8F0] flex flex-col items-center">
+              <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col items-center">
                 <img
                   src={signResult.previewUrl}
                   alt="Formatted Signature"
-                  className="h-28 w-full border-2 border-[#CBD5E1] rounded-xl bg-white object-contain p-1.5"
+                  className="h-24 w-full border border-[#CBD5E1] rounded-xl bg-white object-contain p-1.5"
                 />
-                <div className="text-xs font-extrabold text-[#059669] mt-2">
+                <div className="text-xs font-extrabold text-[#059669] mt-1.5">
                   ✓ {signResult.width}×{signResult.height}px • {signResult.sizeKB} KB
                 </div>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => downloadBlob(signResult.previewUrl, `${selectedPresetId}-signature.jpg`)}
-                  className="mt-2.5 w-full py-3 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] border-b-4 border-[#065F46] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:translate-y-0.5 transition-all"
+                  className="mt-2 w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm"
                 >
                   <Download className="w-4 h-4" /> {t.downloadSign}
                 </button>

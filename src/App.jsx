@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Share2, Puzzle, Zap, ArrowLeft, Home } from 'lucide-react';
+import { Zap, ArrowLeft, Home } from 'lucide-react';
 import { STRINGS } from './i18n/strings';
 import HeaderBar from './components/HeaderBar';
 import HomeHub from './components/HomeHub';
@@ -8,10 +8,11 @@ import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
 import PdfShrinkTool from './components/PdfShrinkTool';
 import ProModal from './components/ProModal';
+import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 
 export default function App() {
   const [lang, setLang] = useState('en');
-  const [activeTool, setActiveTool] = useState(null); // null = Home Hub
+  const [activeTool, setActiveTool] = useState(null);
   const [resetKey, setResetKey] = useState(0);
   const [sessionData, setSessionData] = useState({ aadhaar: null, coRole: 'father' });
   const [proOpen, setProOpen] = useState(false);
@@ -22,12 +23,10 @@ export default function App() {
 
   const t = STRINGS[lang] || STRINGS.en;
 
-  // Support Android/iOS hardware & browser Back button seamlessly
   useEffect(() => {
     if (isExtension) return;
     const handlePopState = (e) => {
-      const nextTool = e.state?.tool || null;
-      setActiveTool(nextTool);
+      setActiveTool(e.state?.tool || null);
     };
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
@@ -64,7 +63,11 @@ export default function App() {
   };
 
   return (
-    <div className={`min-h-screen flex flex-col bg-[#F4F6FA] ${!isExtension && activeTool ? 'pb-16 sm:pb-5' : 'pb-4'}`}>
+    <div
+      className={`min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] ${
+        !isExtension && activeTool ? 'pb-18 sm:pb-6' : 'pb-5'
+      }`}
+    >
       <HeaderBar
         lang={lang}
         setLang={setLang}
@@ -75,18 +78,18 @@ export default function App() {
         onBack={goBackHome}
       />
 
-      <main className="flex-1 max-w-3xl w-full mx-auto px-3 sm:px-5 py-2.5 sm:py-4 space-y-3">
-        {/* Extension Callout (Home screen only on Public Web) */}
+      <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-5 py-3 sm:py-4 space-y-3.5">
+        {/* Official Chrome Logo Extension Banner (Website Home Only) */}
         {!isExtension && !activeTool && (
-          <div className="bg-[#EFF6FF] border-2 border-[#BFDBFE] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E3A8A] min-w-0 flex-1">
-              <Puzzle className="w-5 h-5 text-[#1D4ED8] shrink-0" />
+          <div className="bg-white/90 backdrop-blur-md border border-black/[0.06] shadow-[0_6px_20px_-8px_rgba(15,23,42,0.08)] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
+              <ChromeLogoIcon className="w-7 h-7 shrink-0 drop-shadow-xs" />
               <span>{t.installExtBanner}</span>
             </div>
             <button
               type="button"
               onClick={() => setExtNotice((v) => !v)}
-              className="px-3.5 py-2 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-xs font-bold cursor-pointer shrink-0"
+              className="px-3.5 py-2 rounded-full bg-[#0F172A] hover:bg-[#1E293B] active:scale-95 text-white text-xs font-bold cursor-pointer shrink-0 transition-all shadow-xs"
             >
               {t.installExtBtn}
             </button>
@@ -94,17 +97,18 @@ export default function App() {
         )}
 
         {extNotice && !isExtension && (
-          <div className="bg-white border-2 border-[#CBD5E1] rounded-2xl p-4 text-xs text-[#334155] space-y-1.5">
-            <div className="font-bold text-sm text-[#0F172A]">
-              Load Chrome Side-Panel Extension (Desktop / Laptop):
+          <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-4 text-xs text-[#334155] space-y-1.5">
+            <div className="font-bold text-sm text-[#0F172A] flex items-center gap-2">
+              <ChromeLogoIcon className="w-5 h-5" />
+              <span>Add to Google Chrome (Desktop / Laptop):</span>
             </div>
-            <p>1. Open <code className="bg-[#F1F5F9] px-1.5 py-0.5 rounded font-mono">chrome://extensions</code> in Chrome.</p>
-            <p>2. Turn on <strong>Developer mode</strong> (top-right).</p>
+            <p>1. Open <code className="bg-[#F1F5F9] px-1.5 py-0.5 rounded font-mono">chrome://extensions</code></p>
+            <p>2. Turn on <strong>Developer mode</strong> (top-right switch).</p>
             <p>3. Click <strong>Load unpacked</strong> and select the <code className="bg-[#F1F5F9] px-1.5 py-0.5 rounded font-mono">dist-extension</code> folder.</p>
           </div>
         )}
 
-        {/* Active View: Home Hub OR Focused Tool */}
+        {/* Active View */}
         <div key={resetKey}>
           {!activeTool && <HomeHub t={t} onSelectTool={openTool} />}
           {activeTool === 'aadhaar' && (
@@ -121,19 +125,19 @@ export default function App() {
           {activeTool === 'pdf' && <PdfShrinkTool t={t} />}
         </div>
 
-        {/* Pro Upgrade Card & WhatsApp Share (Shown on Home Hub so tool screens stay distraction-free) */}
+        {/* Home Hub Footer Actions: Candy Pro Pill + Official WhatsApp Share */}
         {!activeTool && (
-          <div className="bg-white border-2 border-[#E2E8F0] rounded-2xl p-3.5 sm:p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
             <button
               type="button"
               onClick={() => setProOpen(true)}
-              className="flex-1 min-w-[210px] text-left inline-flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[#FFFBEB] hover:bg-[#FEF3C7] border-2 border-b-4 border-[#F59E0B] active:translate-y-0.5 active:border-b-2 transition-all cursor-pointer"
+              className="flex-1 text-left inline-flex items-center gap-3 px-4 py-3 rounded-2xl bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border border-[#F59E0B]/40 shadow-[0_6px_20px_-6px_rgba(245,158,11,0.25)] hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer"
             >
-              <div className="w-9 h-9 rounded-lg bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
-                <Zap className="w-5 h-5 fill-[#F59E0B]" />
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Zap className="w-5 h-5 fill-white" />
               </div>
               <div>
-                <div className="text-xs sm:text-sm font-extrabold text-[#92400E] leading-tight">
+                <div className="text-xs sm:text-sm font-extrabold text-[#78350F] leading-tight">
                   {t.proBtn}
                 </div>
                 <div className="text-[11px] font-semibold text-[#B45309] mt-0.5">{t.proSub}</div>
@@ -144,9 +148,9 @@ export default function App() {
               <button
                 type="button"
                 onClick={shareOnWhatsApp}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#ECFDF5] hover:bg-[#D1FAE5] border-2 border-b-4 border-[#6EE7B7] active:translate-y-0.5 active:border-b-2 text-[#047857] text-xs font-bold cursor-pointer transition-all"
+                className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-white border border-black/[0.06] shadow-[0_6px_18px_-6px_rgba(15,23,42,0.08)] hover:-translate-y-0.5 active:scale-[0.98] text-[#0F172A] text-xs font-extrabold cursor-pointer transition-all"
               >
-                <Share2 className="w-4 h-4" />
+                <WhatsAppIcon className="w-5 h-5 shrink-0" />
                 <span>Share on WhatsApp</span>
               </button>
             )}
@@ -154,13 +158,13 @@ export default function App() {
         )}
       </main>
 
-      {/* Sticky Thumb-Friendly Mobile Bottom Bar (Mobile Website Only — hidden in Desktop Side-Panel) */}
+      {/* Mobile Bottom Docked Pill (Mobile Web Only) */}
       {activeTool && !isExtension && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-[#E2E8F0] px-3 py-2 flex items-center gap-2">
+        <div className="sm:hidden fixed bottom-3 inset-x-3 z-40 bg-white/90 backdrop-blur-xl border border-black/[0.08] shadow-[0_12px_32px_rgba(15,23,42,0.16)] rounded-2xl p-2 flex items-center gap-2">
           <button
             type="button"
             onClick={goBackHome}
-            className="flex-1 py-2.5 px-4 rounded-xl bg-[#0F172A] text-white text-sm font-bold inline-flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
+            className="flex-1 py-2.5 px-4 rounded-xl bg-[#0F172A] text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>{t.backHome}</span>
@@ -171,7 +175,7 @@ export default function App() {
               handleClearAll();
               goBackHome();
             }}
-            className="py-2.5 px-4 rounded-xl bg-[#F1F5F9] text-[#0F172A] border border-[#CBD5E1] text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            className="py-2.5 px-4 rounded-xl bg-[#F1F5F9] text-[#0F172A] text-sm font-bold inline-flex items-center justify-center gap-1.5 active:scale-95 transition-transform cursor-pointer"
           >
             <Home className="w-4 h-4" />
             <span>Home</span>

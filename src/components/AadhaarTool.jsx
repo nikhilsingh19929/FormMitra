@@ -1,11 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Copy, Check, Lock, Send, AlertCircle, Camera, X, ScanLine } from 'lucide-react';
+import { Upload, Copy, Check, Lock, Zap, AlertCircle, Camera, X } from 'lucide-react';
 import { renderPdfToCanvases, loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from '../utils/aadhaarQr';
 import { extractAadhaarViaOcr } from '../utils/aadhaarOcr';
+import { fillActiveChromeTab } from '../utils/tabAutofill';
+import { AadhaarCandyIcon } from './AppIcons';
 
 export default function AadhaarTool({ t, isExtension, sessionData, setSessionData, onInstallExt }) {
   const [mode, setMode] = useState('single');
+  const [autoFillOnScan, setAutoFillOnScan] = useState(true);
   const [statusText, setStatusText] = useState('');
   const [ocrProgress, setOcrProgress] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -94,6 +97,26 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
     return { needsPassword: false, canvases: allCanvases };
   };
 
+  const triggerFill = async (docData, role) => {
+    if (!isExtension) {
+      onInstallExt();
+      return;
+    }
+    const payload = {
+      ...docData,
+      fatherName: role === 'father' ? docData.careOf : '',
+      husbandName: role === 'husband' ? docData.careOf : '',
+    };
+    const resp = await fillActiveChromeTab(payload);
+    if (resp.ok) {
+      setFillStatus(`${t.fillDone} (${resp.filledCount} fields)`);
+    } else if (resp.reason === 'invalid_tab') {
+      setFillStatus('Switch to a form website tab first (not a Chrome settings page).');
+    } else {
+      setFillStatus('No matching input boxes found on this page — use Copy buttons below.');
+    }
+  };
+
   const runPipeline = async (files, pwd = '') => {
     const validFiles = files.filter(Boolean);
     if (!validFiles.length) return;
@@ -147,11 +170,16 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
           },
         }));
       } else {
+        const detectedRole = extracted.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father';
         setSessionData((prev) => ({
           ...prev,
           aadhaar: extracted,
-          coRole: extracted.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father',
+          coRole: detectedRole,
         }));
+
+        if (isExtension && autoFillOnScan) {
+          await triggerFill(extracted, detectedRole);
+        }
       }
     } catch (err) {
       setError(err.message || 'Could not process document.');
@@ -176,57 +204,33 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
     setTimeout(() => setCopiedKey(''), 1500);
   };
 
-  const handleAutofillTab = () => {
-    if (!isExtension) {
-      onInstallExt();
-      return;
-    }
-    const payload = {
-      ...data,
-      fatherName: coRole === 'father' ? data.careOf : '',
-      husbandName: coRole === 'husband' ? data.careOf : '',
-    };
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (!tabs[0]?.id) return;
-      chrome.tabs.sendMessage(tabs[0].id, { type: 'FORMMITRA_FILL', payload }, (resp) => {
-        if (chrome.runtime.lastError || !resp?.ok) {
-          setFillStatus('Open a form webpage first, refresh it once, then tap Fill.');
-        } else {
-          setFillStatus(`${t.fillDone} (${resp.filledCount} fields)`);
-        }
-      });
-    });
-  };
-
   return (
-    <div className="bg-white border-2 border-[#93C5FD] rounded-2xl overflow-hidden">
-      {/* Compact Tool Header Strip */}
-      <div className="bg-[#EFF6FF] border-b border-[#BFDBFE] px-3.5 py-2.5 flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-          <ScanLine className="w-5 h-5" />
-        </div>
+    <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
+      {/* Glossy Candy Header Strip */}
+      <div className="bg-gradient-to-r from-[#E0F2FE]/80 to-[#EFF6FF] border-b border-[#BAE6FD]/60 px-4 py-3 flex items-center gap-3">
+        <AadhaarCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.aadhaarTitle}
           </h2>
-          <p className="text-[11px] font-medium text-[#1E40AF] mt-0.5 leading-snug">{t.aadhaarSub}</p>
+          <p className="text-[11px] font-medium text-[#0369A1] mt-0.5 leading-snug">{t.aadhaarSub}</p>
         </div>
       </div>
 
       <div className="p-3.5 sm:p-4 space-y-3.5">
-        {/* Step 1: Single compact 3-button row */}
+        {/* Step 1: Apple Pill Switchers */}
         <div>
-          <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-1.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-1.5">
             {t.step1Pick}
           </div>
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
               onClick={() => setMode('single')}
-              className={`py-2 px-1.5 rounded-xl text-[11px] sm:text-xs font-bold border-2 border-b-3 cursor-pointer transition-all truncate ${
+              className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
                 mode === 'single'
-                  ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
-                  : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1]'
+                  ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
+                  : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
               }`}
             >
               {t.aadhaarModeSingle}
@@ -234,10 +238,10 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
             <button
               type="button"
               onClick={() => setMode('dual')}
-              className={`py-2 px-1.5 rounded-xl text-[11px] sm:text-xs font-bold border-2 border-b-3 cursor-pointer transition-all truncate ${
+              className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
                 mode === 'dual'
-                  ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
-                  : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1]'
+                  ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
+                  : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
               }`}
             >
               {t.aadhaarModeDual}
@@ -245,7 +249,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
             <button
               type="button"
               onClick={() => openCamera(mode === 'single' ? 'single' : 'front')}
-              className="py-2 px-1.5 rounded-xl bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] border-2 border-b-3 border-[#FCD34D] text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:translate-y-0.5 transition-all truncate"
+              className="py-2 px-2 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all truncate"
             >
               <Camera className="w-3.5 h-3.5 shrink-0" />
               <span className="truncate">Camera</span>
@@ -253,9 +257,25 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
           </div>
         </div>
 
-        {/* Step 2 */}
+        {/* Auto-Fill Toggle (Extension Only) */}
+        {isExtension && (
+          <label className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-[#F0FDF4] border border-[#BBF7D0] cursor-pointer select-none">
+            <span className="text-xs font-bold text-[#166534] inline-flex items-center gap-1.5">
+              <Zap className="w-3.5 h-3.5 text-[#16A34A] fill-[#16A34A]" />
+              {t.autoFillToggle}
+            </span>
+            <input
+              type="checkbox"
+              checked={autoFillOnScan}
+              onChange={(e) => setAutoFillOnScan(e.target.checked)}
+              className="w-4 h-4 accent-[#16A34A] rounded cursor-pointer"
+            />
+          </label>
+        )}
+
+        {/* Step 2: Upload Card */}
         <div>
-          <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-1.5">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-1.5">
             {t.step2Drop}
           </div>
 
@@ -269,7 +289,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                 const f = e.dataTransfer.files?.[0];
                 if (f) runPipeline([f]);
               }}
-              className="w-full border-2 border-dashed border-[#60A5FA] hover:border-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] rounded-xl p-4 text-center cursor-pointer transition-colors"
+              className="w-full border-2 border-dashed border-[#7DD3FC] hover:border-[#0284C7] bg-[#F8FAFC] hover:bg-[#F0F9FF] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.99]"
             >
               <input
                 ref={fileRef}
@@ -282,7 +302,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   e.target.value = '';
                 }}
               />
-              <div className="w-10 h-10 rounded-xl bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center mx-auto mb-2">
+              <div className="w-10 h-10 rounded-2xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center mx-auto mb-2">
                 <Upload className="w-5 h-5" />
               </div>
               <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
@@ -293,15 +313,15 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
               </p>
             </button>
           ) : (
-            <div className="space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="p-3.5 bg-[#F8FAFC] border-2 border-[#CBD5E1] rounded-2xl flex flex-col gap-2">
+            <div className="space-y-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold text-[#0F172A]">Front Side</span>
                     <button
                       type="button"
                       onClick={() => openCamera('front')}
-                      className="text-xs font-bold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Camera className="w-3.5 h-3.5" /> Camera
                     </button>
@@ -309,7 +329,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   <button
                     type="button"
                     onClick={() => frontRef.current?.click()}
-                    className="py-3 px-3 rounded-xl bg-white border-2 border-b-4 border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer"
+                    className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
                   >
                     {frontFile ? `✓ ${frontFile.name}` : t.aadhaarFrontBtn}
                   </button>
@@ -322,13 +342,13 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   />
                 </div>
 
-                <div className="p-3.5 bg-[#F8FAFC] border-2 border-[#CBD5E1] rounded-2xl flex flex-col gap-2">
+                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-extrabold text-[#0F172A]">Back Side</span>
                     <button
                       type="button"
                       onClick={() => openCamera('back')}
-                      className="text-xs font-bold text-[#1D4ED8] inline-flex items-center gap-1 cursor-pointer"
+                      className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
                     >
                       <Camera className="w-3.5 h-3.5" /> Camera
                     </button>
@@ -336,7 +356,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   <button
                     type="button"
                     onClick={() => backRef.current?.click()}
-                    className="py-3 px-3 rounded-xl bg-white border-2 border-b-4 border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer"
+                    className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
                   >
                     {backFile ? `✓ ${backFile.name}` : t.aadhaarBackBtn}
                   </button>
@@ -354,7 +374,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                 type="button"
                 disabled={(!frontFile && !backFile) || loading}
                 onClick={() => runPipeline([frontFile, backFile])}
-                className="w-full py-3.5 px-4 rounded-xl bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:bg-[#CBD5E1] border-b-4 border-[#1E3A8A] disabled:border-[#94A3B8] text-white text-sm font-extrabold cursor-pointer active:translate-y-0.5 transition-all"
+                className="w-full py-3 px-4 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] disabled:bg-[#CBD5E1] text-white text-sm font-extrabold cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_rgba(2,132,199,0.28)] disabled:shadow-none"
               >
                 {loading ? `${statusText} ${ocrProgress > 0 ? ocrProgress + '%' : ''}` : t.aadhaarRunDual}
               </button>
@@ -364,23 +384,23 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
         {/* Password Prompt */}
         {needsPassword && (
-          <div className="p-4 bg-[#FFFBEB] border-2 border-[#FCD34D] rounded-2xl">
+          <div className="p-3.5 bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl">
             <div className="flex items-start gap-2 text-xs text-[#92400E] font-bold">
               <Lock className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{t.aadhaarPassPrompt}</span>
             </div>
-            <div className="mt-3 flex gap-2">
+            <div className="mt-2.5 flex gap-2">
               <input
                 type="text"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="e.g. RAVI1995"
-                className="flex-1 px-3 py-2.5 text-sm font-bold bg-white border-2 border-[#D97706] rounded-xl focus:outline-none uppercase"
+                className="flex-1 px-3 py-2 text-sm font-bold bg-white border border-[#D97706] rounded-xl focus:outline-none uppercase"
               />
               <button
                 type="button"
                 onClick={() => runPipeline([pendingFile], password.trim())}
-                className="px-4 py-2.5 bg-[#D97706] hover:bg-[#B45309] text-white text-xs sm:text-sm font-bold rounded-xl cursor-pointer"
+                className="px-4 py-2 bg-[#D97706] hover:bg-[#B45309] text-white text-xs sm:text-sm font-bold rounded-xl cursor-pointer"
               >
                 {t.aadhaarUnlock}
               </button>
@@ -390,45 +410,63 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
         {/* Error */}
         {error && (
-          <div className="p-3.5 bg-[#FEF2F2] border-2 border-[#FCA5A5] rounded-2xl flex items-start gap-2.5 text-xs sm:text-sm font-semibold text-[#B91C1C]">
-            <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" />
+          <div className="p-3 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl flex items-start gap-2 text-xs font-semibold text-[#BE123C]">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span>{error}</span>
           </div>
         )}
 
-        {/* Step 3: Review & Copy */}
+        {/* Step 3: Top-Pinned 1-Click Fill + Clean Review Fields */}
         {data && (
-          <div className="pt-2 border-t-2 border-[#F1F5F9] space-y-3.5">
+          <div className="pt-3 border-t border-black/[0.06] space-y-3">
+            {/* TOP-PINNED 1-CLICK FILL BUTTON (ZERO SCROLLING NEEDED!) */}
+            <div>
+              <button
+                type="button"
+                onClick={() => triggerFill(data, coRole)}
+                className="w-full py-3.5 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_8px_20px_-4px_rgba(16,185,129,0.45)]"
+              >
+                <Zap className="w-4 h-4 fill-white" />
+                <span>{t.fillActiveTab}</span>
+              </button>
+              {fillStatus && (
+                <p className="text-xs text-center text-[#059669] font-extrabold mt-1.5">{fillStatus}</p>
+              )}
+              {!isExtension && (
+                <p className="text-[11px] text-center text-[#64748B] font-medium mt-1.5">{t.fillNoExt}</p>
+              )}
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="text-xs font-extrabold uppercase tracking-wide text-[#047857]">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#059669]">
                 {t.step3Review}
               </div>
-              <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#ECFDF5] text-[#047857]">
                 ✓ {data.format}
               </span>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <EditableField label="Full Name" value={data.name} onChange={(v) => updateField('name', v)} onCopy={() => handleCopy('name', data.name)} copied={copiedKey === 'name'} t={t} />
               <EditableField label="Date of Birth" value={data.dob} onChange={(v) => updateField('dob', v)} onCopy={() => handleCopy('dob', data.dob)} copied={copiedKey === 'dob'} t={t} />
               <EditableField label="Gender" value={data.gender} onChange={(v) => updateField('gender', v)} onCopy={() => handleCopy('gender', data.gender)} copied={copiedKey === 'gender'} t={t} />
               <EditableField label="Pincode" value={data.pincode} onChange={(v) => updateField('pincode', v)} onCopy={() => handleCopy('pincode', data.pincode)} copied={copiedKey === 'pincode'} t={t} />
             </div>
 
-            <div className="p-3.5 bg-[#EFF6FF] border-2 border-[#BFDBFE] rounded-2xl space-y-2.5">
-              <div className="text-xs font-extrabold text-[#1E40AF]">{t.aadhaarCoPrompt}</div>
+            <div className="p-3 bg-[#F0F9FF] border border-[#BAE6FD] rounded-2xl space-y-2">
+              <div className="text-xs font-extrabold text-[#0369A1]">{t.aadhaarCoPrompt}</div>
               <div className="flex items-center gap-2">
                 <input
                   type="text"
                   value={data.careOf || ''}
                   onChange={(e) => updateField('careOf', e.target.value)}
                   placeholder="Father / Husband Name"
-                  className="flex-1 px-3 py-2 text-sm font-bold bg-white border-2 border-[#93C5FD] rounded-xl text-[#0F172A]"
+                  className="flex-1 px-3 py-1.5 text-sm font-bold bg-white border border-[#7DD3FC] rounded-xl text-[#0F172A]"
                 />
                 <button
                   type="button"
                   onClick={() => handleCopy('careOf', data.careOf)}
-                  className="px-3.5 py-2 rounded-xl bg-white border-2 border-b-4 border-[#CBD5E1] text-xs font-bold cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold cursor-pointer"
                 >
                   {copiedKey === 'careOf' ? t.copied : t.copy}
                 </button>
@@ -437,10 +475,10 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                 <button
                   type="button"
                   onClick={() => setSessionData((p) => ({ ...p, coRole: 'father' }))}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold border-2 cursor-pointer ${
+                  className={`py-1.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${
                     coRole === 'father'
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : 'bg-white text-[#1E293B] border-[#CBD5E1]'
+                      ? 'bg-[#0284C7] text-white'
+                      : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
                   }`}
                 >
                   {t.useAsFather}
@@ -448,10 +486,10 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                 <button
                   type="button"
                   onClick={() => setSessionData((p) => ({ ...p, coRole: 'husband' }))}
-                  className={`py-2 px-3 rounded-xl text-xs font-bold border-2 cursor-pointer ${
+                  className={`py-1.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${
                     coRole === 'husband'
-                      ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
-                      : 'bg-white text-[#1E293B] border-[#CBD5E1]'
+                      ? 'bg-[#0284C7] text-white'
+                      : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
                   }`}
                 >
                   {t.useAsHusband}
@@ -461,26 +499,9 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
             <EditableField label="Full Address" value={data.fullAddress} onChange={(v) => updateField('fullAddress', v)} onCopy={() => handleCopy('address', data.fullAddress)} copied={copiedKey === 'address'} t={t} />
 
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-2 gap-2">
               <EditableField label="District" value={data.district} onChange={(v) => updateField('district', v)} onCopy={() => handleCopy('dist', data.district)} copied={copiedKey === 'dist'} t={t} />
               <EditableField label="State" value={data.state} onChange={(v) => updateField('state', v)} onCopy={() => handleCopy('state', data.state)} copied={copiedKey === 'state'} t={t} />
-            </div>
-
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={handleAutofillTab}
-                className="w-full py-3.5 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] border-b-4 border-[#065F46] text-white font-extrabold text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:translate-y-0.5 transition-all"
-              >
-                <Send className="w-4 h-4" />
-                <span>{t.fillActiveTab}</span>
-              </button>
-              {fillStatus && (
-                <p className="text-xs text-center text-[#047857] font-bold mt-2">{fillStatus}</p>
-              )}
-              {!isExtension && (
-                <p className="text-[11px] text-center text-[#64748B] font-medium mt-2">{t.fillNoExt}</p>
-              )}
             </div>
           </div>
         )}
@@ -488,8 +509,8 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
       {/* Live Camera Snap Modal */}
       {cameraOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-4 space-y-3">
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <span className="text-sm font-extrabold text-[#0F172A]">Point Camera at Aadhaar</span>
               <button
@@ -498,16 +519,16 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   stopCameraStream();
                   setCameraOpen(false);
                 }}
-                className="p-1.5 rounded-lg bg-[#F1F5F9] text-[#0F172A] cursor-pointer"
+                className="p-1.5 rounded-full bg-[#F1F5F9] text-[#0F172A] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <video ref={videoRef} autoPlay playsInline className="w-full rounded-xl bg-black max-h-80 object-cover" />
+            <video ref={videoRef} autoPlay playsInline className="w-full rounded-2xl bg-black max-h-80 object-cover" />
             <button
               type="button"
               onClick={snapCameraPhoto}
-              className="w-full py-3.5 px-4 rounded-xl bg-[#1D4ED8] border-b-4 border-[#1E3A8A] text-white text-sm font-extrabold cursor-pointer"
+              className="w-full py-3.5 px-4 rounded-2xl bg-[#0284C7] text-white text-sm font-extrabold cursor-pointer active:scale-95 transition-transform"
             >
               Capture & Read Now
             </button>
@@ -520,26 +541,26 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
 function EditableField({ label, value, onChange, onCopy, copied, t }) {
   return (
-    <div className="flex items-center justify-between gap-2 py-2.5 px-3 bg-[#F8FAFC] border-2 border-[#E2E8F0] rounded-xl">
+    <div className="flex items-center justify-between gap-2 py-2 px-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl">
       <div className="min-w-0 flex-1">
-        <label className="block text-[11px] font-bold text-[#64748B]">{label}</label>
+        <label className="block text-[10px] font-bold text-[#64748B] uppercase tracking-wide">{label}</label>
         <input
           type="text"
           value={value || ''}
           onChange={(e) => onChange(e.target.value)}
           placeholder="—"
-          className="w-full bg-transparent text-sm sm:text-base font-bold text-[#0F172A] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1D4ED8] rounded px-1 -ml-1"
+          className="w-full bg-transparent text-sm font-bold text-[#0F172A] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#38BDF8] rounded px-1 -ml-1"
         />
       </div>
       {value && (
         <button
           type="button"
           onClick={onCopy}
-          className="shrink-0 inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border-2 border-b-4 border-[#CBD5E1] hover:border-[#1D4ED8] text-xs font-bold text-[#1E293B] cursor-pointer active:translate-y-0.5 transition-all"
+          className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white border border-[#CBD5E1] hover:border-[#0284C7] text-xs font-bold text-[#1E293B] cursor-pointer active:scale-95 transition-all shadow-2xs"
         >
           {copied ? (
             <>
-              <Check className="w-3.5 h-3.5 text-[#059669]" />
+              <Check className="w-3.5 h-3.5 text-[#10B981]" />
               <span className="text-[#059669]">{t.copied}</span>
             </>
           ) : (

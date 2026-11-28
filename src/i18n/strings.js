@@ -54,6 +54,7 @@ export const STRINGS = {
     copy: 'Copy',
     copied: 'Copied!',
     fillActiveTab: '1-Click Fill Open Form',
+    autoFillToggle: 'Auto-Fill immediately after scan',
     fillDone: 'Filled on open portal!',
     fillNoExt: 'Tip: On Laptop Chrome Extension, this button fills the open portal automatically.',
 
@@ -143,6 +144,7 @@ export const STRINGS = {
     copy: 'कॉपी',
     copied: 'कॉपी हुआ!',
     fillActiveTab: 'खुले फॉर्म में 1-क्लिक भरें',
+    autoFillToggle: 'स्कैन होते ही अपने-आप फॉर्म भरें',
     fillDone: 'फॉर्म में भर दिया गया!',
     fillNoExt: 'लैपटॉप पर Chrome एक्सटेंशन लगाने से यह बटन सीधा फॉर्म भर देगा।',
 

@@ -1,5 +1,11 @@
 import React from 'react';
-import { ScanLine, Camera, Printer, FileDown, ChevronRight } from 'lucide-react';
+import { ChevronRight } from 'lucide-react';
+import {
+  AadhaarCandyIcon,
+  PhotoCandyIcon,
+  PvcCandyIcon,
+  PdfCandyIcon,
+} from './AppIcons';
 
 export default function HomeHub({ t, onSelectTool }) {
   const cards = [
@@ -8,94 +14,82 @@ export default function HomeHub({ t, onSelectTool }) {
       title: t.cardAadhaarTitle,
       desc: t.cardAadhaarDesc,
       badge: t.cardAadhaarBadge,
-      icon: ScanLine,
-      cardBorder: 'border-[#93C5FD] hover:border-[#2563EB]',
-      cardBg: 'bg-white',
-      iconWrap: 'bg-[#DBEAFE] text-[#1D4ED8]',
-      badgeStyle: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]',
-      arrowColor: 'text-[#1D4ED8]',
+      IconComp: AadhaarCandyIcon,
+      ring: 'hover:ring-2 hover:ring-[#38BDF8]/60',
+      badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
+      chevronColor: 'text-[#0284C7]',
     },
     {
       id: 'photo',
       title: t.cardPhotoTitle,
       desc: t.cardPhotoDesc,
       badge: t.cardPhotoBadge,
-      icon: Camera,
-      cardBorder: 'border-[#FDBA74] hover:border-[#EA580C]',
-      cardBg: 'bg-white',
-      iconWrap: 'bg-[#FFEDD5] text-[#EA580C]',
-      badgeStyle: 'bg-[#FFF7ED] text-[#C2410C] border-[#FED7AA]',
-      arrowColor: 'text-[#EA580C]',
+      IconComp: PhotoCandyIcon,
+      ring: 'hover:ring-2 hover:ring-[#FB923C]/60',
+      badgeStyle: 'bg-[#FFEDD5] text-[#C2410C]',
+      chevronColor: 'text-[#EA580C]',
     },
     {
       id: 'pvc',
       title: t.cardPvcTitle,
       desc: t.cardPvcDesc,
       badge: t.cardPvcBadge,
-      icon: Printer,
-      cardBorder: 'border-[#6EE7B7] hover:border-[#059669]',
-      cardBg: 'bg-white',
-      iconWrap: 'bg-[#D1FAE5] text-[#059669]',
-      badgeStyle: 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]',
-      arrowColor: 'text-[#059669]',
+      IconComp: PvcCandyIcon,
+      ring: 'hover:ring-2 hover:ring-[#34D399]/60',
+      badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
+      chevronColor: 'text-[#059669]',
     },
     {
       id: 'pdf',
       title: t.cardPdfTitle,
       desc: t.cardPdfDesc,
       badge: t.cardPdfBadge,
-      icon: FileDown,
-      cardBorder: 'border-[#FCA5A5] hover:border-[#DC2626]',
-      cardBg: 'bg-white',
-      iconWrap: 'bg-[#FEE2E2] text-[#DC2626]',
-      badgeStyle: 'bg-[#FEF2F2] text-[#B91C1C] border-[#FECACA]',
-      arrowColor: 'text-[#DC2626]',
+      IconComp: PdfCandyIcon,
+      ring: 'hover:ring-2 hover:ring-[#FB7185]/60',
+      badgeStyle: 'bg-[#FFE4E6] text-[#BE123C]',
+      chevronColor: 'text-[#E11D48]',
     },
   ];
 
   return (
-    <div className="space-y-3">
-      {/* Friendly Greeting */}
-      <div className="px-0.5">
-        <h2 className="text-lg sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
+    <div className="space-y-3.5">
+      {/* Greeting */}
+      <div className="px-1">
+        <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
           {t.homeGreeting}
         </h2>
-        <p className="text-xs sm:text-sm font-medium text-[#475569] mt-0.5">{t.homeSub}</p>
+        <p className="text-xs sm:text-sm font-medium text-[#64748B] mt-0.5">{t.homeSub}</p>
       </div>
 
-      {/* 4 Big Chunky Tactile Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5">
+      {/* Apple-Style Glossy Squircle Launcher Grid */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {cards.map((card) => {
-          const Icon = card.icon;
+          const IconComp = card.IconComp;
           return (
             <button
               key={card.id}
               type="button"
               onClick={() => onSelectTool(card.id)}
-              className={`group text-left rounded-2xl border-2 border-b-4 ${card.cardBorder} ${card.cardBg} p-3 sm:p-4 active:translate-y-[2px] active:border-b-2 transition-all cursor-pointer flex items-center gap-3`}
+              className={`group text-left rounded-3xl bg-white/95 backdrop-blur-md border border-black/[0.06] shadow-[0_10px_28px_-10px_rgba(15,23,42,0.10),0_2px_6px_rgba(15,23,42,0.04)] p-3.5 sm:p-4 ${card.ring} hover:-translate-y-0.5 active:scale-[0.97] transition-all duration-150 cursor-pointer flex items-center gap-3.5`}
             >
-              <div
-                className={`w-11 h-11 sm:w-13 sm:h-13 rounded-xl ${card.iconWrap} flex items-center justify-center shrink-0`}
-              >
-                <Icon className="w-6 h-6 stroke-[2.2]" />
-              </div>
+              <IconComp className="w-13 h-13 sm:w-14 sm:h-14 shrink-0 drop-shadow-sm group-hover:scale-105 transition-transform duration-150" />
 
               <div className="min-w-0 flex-1">
                 <span
-                  className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${card.badgeStyle}`}
+                  className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${card.badgeStyle}`}
                 >
                   {card.badge}
                 </span>
-                <h3 className="text-sm sm:text-base font-extrabold text-[#0F172A] mt-0.5 leading-tight">
+                <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] mt-1 leading-tight tracking-tight">
                   {card.title}
                 </h3>
-                <p className="text-[11px] sm:text-xs font-medium text-[#475569] mt-0.5 leading-snug truncate">
+                <p className="text-xs font-medium text-[#64748B] mt-0.5 leading-snug truncate">
                   {card.desc}
                 </p>
               </div>
 
               <ChevronRight
-                className={`w-5 h-5 shrink-0 ${card.arrowColor} group-hover:translate-x-0.5 transition-transform`}
+                className={`w-5 h-5 shrink-0 ${card.chevronColor} opacity-80 group-hover:translate-x-0.5 transition-transform`}
               />
             </button>
           );

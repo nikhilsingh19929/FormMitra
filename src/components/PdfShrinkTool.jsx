@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { FileDown, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { renderPdfToCanvases, loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { shrinkCanvasesToPdf } from '../utils/pdfShrinker';
+import { PdfCandyIcon } from './AppIcons';
 
 const SIZE_OPTIONS = [100, 200, 500];
 
@@ -64,36 +65,34 @@ export default function PdfShrinkTool({ t }) {
   };
 
   return (
-    <div className="bg-white border-2 border-[#FCA5A5] rounded-2xl overflow-hidden">
-      {/* Header Strip */}
-      <div className="bg-[#FEF2F2] border-b border-[#FECACA] px-3.5 py-2.5 flex items-center gap-2.5">
-        <div className="w-9 h-9 rounded-xl bg-[#DC2626] text-white flex items-center justify-center shrink-0">
-          <FileDown className="w-5 h-5" />
-        </div>
+    <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
+      {/* Glossy Coral Header Strip */}
+      <div className="bg-gradient-to-r from-[#FFE4E6]/80 to-[#FFF1F2] border-b border-[#FECDD3]/60 px-4 py-3 flex items-center gap-3">
+        <PdfCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.pdfTitle}
           </h2>
-          <p className="text-[11px] font-medium text-[#991B1B] mt-0.5 leading-snug">{t.pdfSub}</p>
+          <p className="text-[11px] font-medium text-[#BE123C] mt-0.5 leading-snug">{t.pdfSub}</p>
         </div>
       </div>
 
       <div className="p-3.5 sm:p-4 space-y-3.5">
-        {/* Step 1: Target Size */}
+        {/* Step 1: Target Size Pills */}
         <div>
-          <div className="text-xs font-extrabold uppercase tracking-wide text-[#DC2626] mb-2">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#E11D48] mb-1.5">
             {t.targetSize}
           </div>
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-2">
             {SIZE_OPTIONS.map((kb) => (
               <button
                 key={kb}
                 type="button"
                 onClick={() => reRun(kb)}
-                className={`py-3 px-2 rounded-xl text-xs sm:text-sm font-extrabold border-2 border-b-4 cursor-pointer active:translate-y-0.5 transition-all ${
+                className={`py-2.5 px-2 rounded-2xl text-xs sm:text-sm font-extrabold cursor-pointer active:scale-95 transition-all ${
                   targetKB === kb
-                    ? 'bg-[#DC2626] text-white border-[#991B1B]'
-                    : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#F87171]'
+                    ? 'bg-[#E11D48] text-white shadow-[0_4px_12px_rgba(225,29,72,0.3)]'
+                    : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
                 }`}
               >
                 &lt; {kb} KB
@@ -106,7 +105,7 @@ export default function PdfShrinkTool({ t }) {
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className="w-full border-2 border-dashed border-[#F87171] hover:border-[#DC2626] bg-[#F8FAFC] hover:bg-[#FEF2F2] rounded-2xl p-6 text-center cursor-pointer transition-colors"
+          className="w-full border-2 border-dashed border-[#FDA4AF] hover:border-[#E11D48] bg-[#F8FAFC] hover:bg-[#FFF1F2] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.98]"
         >
           <input
             ref={inputRef}
@@ -119,26 +118,26 @@ export default function PdfShrinkTool({ t }) {
               e.target.value = '';
             }}
           />
-          <div className="w-12 h-12 rounded-2xl bg-[#FEE2E2] text-[#DC2626] flex items-center justify-center mx-auto mb-2.5">
-            <FileDown className="w-6 h-6" />
+          <div className="w-10 h-10 rounded-2xl bg-[#FFE4E6] text-[#E11D48] flex items-center justify-center mx-auto mb-2">
+            <FileDown className="w-5 h-5" />
           </div>
-          <p className="text-sm sm:text-base font-bold text-[#0F172A]">
+          <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
             {busy ? t.processing : t.uploadPdfOrImg}
           </p>
           {filesInfo && <p className="text-xs text-[#059669] font-extrabold mt-1">{filesInfo}</p>}
         </button>
 
         {error && (
-          <div className="p-3.5 bg-[#FEF2F2] border-2 border-[#FCA5A5] rounded-xl text-xs font-bold text-[#B91C1C]">
+          <div className="p-3 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl text-xs font-bold text-[#BE123C]">
             {error}
           </div>
         )}
 
         {/* Step 3: Readability Preview & Save */}
         {result && (
-          <div className="p-4 bg-[#F8FAFC] border-2 border-[#E2E8F0] rounded-2xl space-y-3">
+          <div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-extrabold uppercase tracking-wide text-[#0F172A]">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0F172A]">
                 {t.previewLabel}
               </span>
               <span
@@ -156,19 +155,19 @@ export default function PdfShrinkTool({ t }) {
             </div>
 
             {!result.hitTarget && (
-              <p className="text-xs text-[#92400E] font-semibold bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-2.5">
+              <p className="text-xs text-[#92400E] font-semibold bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-2">
                 Kept at {result.sizeKB} KB so text stays readable. Check preview below before uploading.
               </p>
             )}
 
-            <div className="border-2 border-[#CBD5E1] rounded-xl overflow-hidden bg-white max-h-64 overflow-y-auto">
+            <div className="border border-[#CBD5E1] rounded-xl overflow-hidden bg-white max-h-60 overflow-y-auto">
               <img src={result.previewUrl} alt="Page 1 Readability Preview" className="w-full h-auto" />
             </div>
 
             <a
               href={result.url}
               download={`document-${targetKB}kb.pdf`}
-              className="w-full py-3.5 px-4 rounded-xl bg-[#059669] hover:bg-[#047857] border-b-4 border-[#065F46] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2"
+              className="w-full py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
             >
               <Download className="w-4 h-4" />
               <span>
