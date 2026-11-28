@@ -200,30 +200,30 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
   return (
     <div className="bg-white border-2 border-[#93C5FD] rounded-2xl overflow-hidden">
-      {/* Tool Header Strip */}
-      <div className="bg-[#EFF6FF] border-b-2 border-[#BFDBFE] px-4 py-3.5 flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-          <ScanLine className="w-6 h-6" />
+      {/* Compact Tool Header Strip */}
+      <div className="bg-[#EFF6FF] border-b border-[#BFDBFE] px-3.5 py-2.5 flex items-center gap-2.5">
+        <div className="w-9 h-9 rounded-xl bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
+          <ScanLine className="w-5 h-5" />
         </div>
-        <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] leading-tight">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.aadhaarTitle}
           </h2>
-          <p className="text-xs font-medium text-[#1E40AF] mt-0.5">{t.aadhaarSub}</p>
+          <p className="text-[11px] font-medium text-[#1E40AF] mt-0.5 leading-snug">{t.aadhaarSub}</p>
         </div>
       </div>
 
-      <div className="p-4 sm:p-5 space-y-5">
-        {/* Step 1 */}
+      <div className="p-3.5 sm:p-4 space-y-3.5">
+        {/* Step 1: Single compact 3-button row */}
         <div>
-          <div className="text-xs font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-2">
+          <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-1.5">
             {t.step1Pick}
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
               onClick={() => setMode('single')}
-              className={`py-3 px-3 rounded-xl text-xs sm:text-sm font-bold border-2 border-b-4 cursor-pointer transition-all ${
+              className={`py-2 px-1.5 rounded-xl text-[11px] sm:text-xs font-bold border-2 border-b-3 cursor-pointer transition-all truncate ${
                 mode === 'single'
                   ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
                   : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1]'
@@ -234,7 +234,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
             <button
               type="button"
               onClick={() => setMode('dual')}
-              className={`py-3 px-3 rounded-xl text-xs sm:text-sm font-bold border-2 border-b-4 cursor-pointer transition-all ${
+              className={`py-2 px-1.5 rounded-xl text-[11px] sm:text-xs font-bold border-2 border-b-3 cursor-pointer transition-all truncate ${
                 mode === 'dual'
                   ? 'bg-[#1D4ED8] text-white border-[#1E3A8A]'
                   : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1]'
@@ -245,17 +245,17 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
             <button
               type="button"
               onClick={() => openCamera(mode === 'single' ? 'single' : 'front')}
-              className="col-span-2 sm:col-span-1 py-3 px-3 rounded-xl bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] border-2 border-b-4 border-[#FCD34D] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer active:translate-y-0.5 transition-all"
+              className="py-2 px-1.5 rounded-xl bg-[#FFFBEB] hover:bg-[#FEF3C7] text-[#B45309] border-2 border-b-3 border-[#FCD34D] text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:translate-y-0.5 transition-all truncate"
             >
-              <Camera className="w-4 h-4" />
-              <span>{t.aadhaarCameraBtn}</span>
+              <Camera className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Camera</span>
             </button>
           </div>
         </div>
 
         {/* Step 2 */}
         <div>
-          <div className="text-xs font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-2">
+          <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#1D4ED8] mb-1.5">
             {t.step2Drop}
           </div>
 
@@ -269,7 +269,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                 const f = e.dataTransfer.files?.[0];
                 if (f) runPipeline([f]);
               }}
-              className="w-full border-2 border-dashed border-[#60A5FA] hover:border-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] rounded-2xl p-6 text-center cursor-pointer transition-colors"
+              className="w-full border-2 border-dashed border-[#60A5FA] hover:border-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] rounded-xl p-4 text-center cursor-pointer transition-colors"
             >
               <input
                 ref={fileRef}
@@ -282,13 +282,13 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   e.target.value = '';
                 }}
               />
-              <div className="w-12 h-12 rounded-2xl bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center mx-auto mb-2.5">
-                <Upload className="w-6 h-6" />
+              <div className="w-10 h-10 rounded-xl bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center mx-auto mb-2">
+                <Upload className="w-5 h-5" />
               </div>
-              <p className="text-sm sm:text-base font-bold text-[#0F172A]">
+              <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
                 {loading ? statusText : t.aadhaarDrop}
               </p>
-              <p className="text-xs font-medium text-[#64748B] mt-1">
+              <p className="text-[11px] font-medium text-[#64748B] mt-1">
                 {loading && ocrProgress > 0 ? `${ocrProgress}% complete` : 'QR • PDF • Phone Photo • B&W Xerox'}
               </p>
             </button>

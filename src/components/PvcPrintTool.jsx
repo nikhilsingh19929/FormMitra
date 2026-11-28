@@ -51,19 +51,19 @@ export default function PvcPrintTool({ t }) {
   return (
     <div className="bg-white border-2 border-[#6EE7B7] rounded-2xl overflow-hidden">
       {/* Header Strip */}
-      <div className="bg-[#ECFDF5] border-b-2 border-[#A7F3D0] px-4 py-3.5 flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
-          <Printer className="w-6 h-6" />
+      <div className="bg-[#ECFDF5] border-b border-[#A7F3D0] px-3.5 py-2.5 flex items-center gap-2.5">
+        <div className="w-9 h-9 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
+          <Printer className="w-5 h-5" />
         </div>
-        <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] leading-tight">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.pvcTitle}
           </h2>
-          <p className="text-xs font-medium text-[#065F46] mt-0.5">{t.pvcSub}</p>
+          <p className="text-[11px] font-medium text-[#065F46] mt-0.5 leading-snug">{t.pvcSub}</p>
         </div>
       </div>
 
-      <div className="p-4 sm:p-5 space-y-4">
+      <div className="p-3.5 sm:p-4 space-y-3.5">
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <button
             type="button"

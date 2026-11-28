@@ -66,19 +66,19 @@ export default function PdfShrinkTool({ t }) {
   return (
     <div className="bg-white border-2 border-[#FCA5A5] rounded-2xl overflow-hidden">
       {/* Header Strip */}
-      <div className="bg-[#FEF2F2] border-b-2 border-[#FECACA] px-4 py-3.5 flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-[#DC2626] text-white flex items-center justify-center shrink-0">
-          <FileDown className="w-6 h-6" />
+      <div className="bg-[#FEF2F2] border-b border-[#FECACA] px-3.5 py-2.5 flex items-center gap-2.5">
+        <div className="w-9 h-9 rounded-xl bg-[#DC2626] text-white flex items-center justify-center shrink-0">
+          <FileDown className="w-5 h-5" />
         </div>
-        <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] leading-tight">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.pdfTitle}
           </h2>
-          <p className="text-xs font-medium text-[#991B1B] mt-0.5">{t.pdfSub}</p>
+          <p className="text-[11px] font-medium text-[#991B1B] mt-0.5 leading-snug">{t.pdfSub}</p>
         </div>
       </div>
 
-      <div className="p-4 sm:p-5 space-y-5">
+      <div className="p-3.5 sm:p-4 space-y-3.5">
         {/* Step 1: Target Size */}
         <div>
           <div className="text-xs font-extrabold uppercase tracking-wide text-[#DC2626] mb-2">

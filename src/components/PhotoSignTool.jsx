@@ -78,19 +78,19 @@ export default function PhotoSignTool({ t }) {
   return (
     <div className="bg-white border-2 border-[#FDBA74] rounded-2xl overflow-hidden">
       {/* Header Strip */}
-      <div className="bg-[#FFF7ED] border-b-2 border-[#FED7AA] px-4 py-3.5 flex items-center gap-3">
-        <div className="w-11 h-11 rounded-xl bg-[#EA580C] text-white flex items-center justify-center shrink-0">
-          <Camera className="w-6 h-6" />
+      <div className="bg-[#FFF7ED] border-b border-[#FED7AA] px-3.5 py-2.5 flex items-center gap-2.5">
+        <div className="w-9 h-9 rounded-xl bg-[#EA580C] text-white flex items-center justify-center shrink-0">
+          <Camera className="w-5 h-5" />
         </div>
-        <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A] leading-tight">
+        <div className="min-w-0">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.photoTitle}
           </h2>
-          <p className="text-xs font-medium text-[#9A3412] mt-0.5">{t.photoSub}</p>
+          <p className="text-[11px] font-medium text-[#9A3412] mt-0.5 leading-snug">{t.photoSub}</p>
         </div>
       </div>
 
-      <div className="p-4 sm:p-5 space-y-5">
+      <div className="p-3.5 sm:p-4 space-y-3.5">
         {/* Step 1: Exam Picker */}
         <div>
           <div className="text-xs font-extrabold uppercase tracking-wide text-[#EA580C] mb-2">

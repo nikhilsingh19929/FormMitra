@@ -54,17 +54,17 @@ export default function HomeHub({ t, onSelectTool }) {
   ];
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
       {/* Friendly Greeting */}
-      <div className="px-1 pt-1">
-        <h2 className="text-xl sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
+      <div className="px-0.5">
+        <h2 className="text-lg sm:text-2xl font-extrabold text-[#0F172A] tracking-tight">
           {t.homeGreeting}
         </h2>
-        <p className="text-xs sm:text-sm font-medium text-[#475569] mt-1">{t.homeSub}</p>
+        <p className="text-xs sm:text-sm font-medium text-[#475569] mt-0.5">{t.homeSub}</p>
       </div>
 
-      {/* 4 Big Chunky Tactile Cards (2x2 on tablet/desktop, spacious easy-tap cards on phone) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+      {/* 4 Big Chunky Tactile Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3.5">
         {cards.map((card) => {
           const Icon = card.icon;
           return (
@@ -72,26 +72,24 @@ export default function HomeHub({ t, onSelectTool }) {
               key={card.id}
               type="button"
               onClick={() => onSelectTool(card.id)}
-              className={`group text-left rounded-2xl border-2 border-b-[5px] ${card.cardBorder} ${card.cardBg} p-4 sm:p-5 active:translate-y-[2px] active:border-b-2 transition-all cursor-pointer flex items-center gap-3.5`}
+              className={`group text-left rounded-2xl border-2 border-b-4 ${card.cardBorder} ${card.cardBg} p-3 sm:p-4 active:translate-y-[2px] active:border-b-2 transition-all cursor-pointer flex items-center gap-3`}
             >
               <div
-                className={`w-14 h-14 rounded-2xl ${card.iconWrap} flex items-center justify-center shrink-0`}
+                className={`w-11 h-11 sm:w-13 sm:h-13 rounded-xl ${card.iconWrap} flex items-center justify-center shrink-0`}
               >
-                <Icon className="w-7 h-7 stroke-[2.2]" />
+                <Icon className="w-6 h-6 stroke-[2.2]" />
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${card.badgeStyle}`}
-                  >
-                    {card.badge}
-                  </span>
-                </div>
-                <h3 className="text-base sm:text-lg font-extrabold text-[#0F172A] mt-1 leading-tight">
+                <span
+                  className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${card.badgeStyle}`}
+                >
+                  {card.badge}
+                </span>
+                <h3 className="text-sm sm:text-base font-extrabold text-[#0F172A] mt-0.5 leading-tight">
                   {card.title}
                 </h3>
-                <p className="text-xs sm:text-sm font-medium text-[#475569] mt-0.5 leading-snug">
+                <p className="text-[11px] sm:text-xs font-medium text-[#475569] mt-0.5 leading-snug truncate">
                   {card.desc}
                 </p>
               </div>

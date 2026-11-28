@@ -64,7 +64,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F6FA] pb-20 sm:pb-6">
+    <div className={`min-h-screen flex flex-col bg-[#F4F6FA] ${!isExtension && activeTool ? 'pb-16 sm:pb-5' : 'pb-4'}`}>
       <HeaderBar
         lang={lang}
         setLang={setLang}
@@ -75,7 +75,7 @@ export default function App() {
         onBack={goBackHome}
       />
 
-      <main className="flex-1 max-w-3xl w-full mx-auto px-3.5 sm:px-5 py-4 space-y-4">
+      <main className="flex-1 max-w-3xl w-full mx-auto px-3 sm:px-5 py-2.5 sm:py-4 space-y-3">
         {/* Extension Callout (Home screen only on Public Web) */}
         {!isExtension && !activeTool && (
           <div className="bg-[#EFF6FF] border-2 border-[#BFDBFE] rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -154,9 +154,9 @@ export default function App() {
         )}
       </main>
 
-      {/* Sticky Thumb-Friendly Mobile Bottom Bar when inside a Tool */}
-      {activeTool && (
-        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t-2 border-[#E2E8F0] px-3.5 py-2.5 flex items-center gap-2.5">
+      {/* Sticky Thumb-Friendly Mobile Bottom Bar (Mobile Website Only — hidden in Desktop Side-Panel) */}
+      {activeTool && !isExtension && (
+        <div className="sm:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-[#E2E8F0] px-3 py-2 flex items-center gap-2">
           <button
             type="button"
             onClick={goBackHome}
