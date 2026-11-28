@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import { proposeCardCorners, warpPerspectiveCanvas, computeTargetQuadDimensions } from './docPrep.js';
 
 const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -413,9 +414,19 @@ export function looksLikeGibberishName(name) {
   const s = (name || '').trim();
   if (!s) return false;
   if (/\d/.test(s)) return true;
+  const onlyLetters = s.replace(/[^A-Za-z]/g, '');
+  if (onlyLetters.length < 3) return true;
+
+  // Reject severe repeated-character texture hallucination like "EE EE EEEEEIEIRE"
+  const counts = {};
+  for (const ch of onlyLetters.toUpperCase()) {
+    counts[ch] = (counts[ch] || 0) + 1;
+  }
+  const maxFreq = Math.max(...Object.values(counts));
+  if (onlyLetters.length >= 6 && maxFreq / onlyLetters.length > 0.44) return true;
+
   const words = s.split(/\s+/).filter(Boolean);
   if (!words.length) return true;
-  // Mixed short lowercase fragments like "Smaeer Bm gy Ta" or weird consonant clusters
   let shortNoiseTokens = 0;
   let allLowerTokens = 0;
   for (const w of words) {
@@ -426,7 +437,6 @@ export function looksLikeGibberishName(name) {
     if (/[bcdfghjklmnpqrstvwxyz]{5,}/i.test(letters)) return true;
   }
   if (shortNoiseTokens >= 1 || allLowerTokens >= 1) return true;
-  // Random mixed case inside single words (e.g., SmAeEr)
   const mixedTokens = words.filter((w) => /[A-Z].*[a-z].*[A-Z]/.test(w));
   if (mixedTokens.length > 0) return true;
   return false;
@@ -441,57 +451,44 @@ function isValidDateStr(d) {
 
 function buildFieldStatuses(res, ocrLines, flags = {}) {
   const st = {};
-  const checkTextField = (key, val, strictFallback = false) => {
+  const isVerifiedChecksum = res.sourceType === 'qr' || (res.docType === 'passport' && res.mrzVerified);
+
+  // Honest review rule: Raw camera/Xerox OCR NEVER marks human names/dates/addresses green ✓ automatically!
+  // Only QR digital signature, verified Passport MRZ checksums, or explicit user confirmation turn green ✓.
+  const markOcrTextField = (key, val) => {
     const v = (val || '').trim();
-    if (!v) {
-      st[key] = 'missing';
-      return;
-    }
-    const conf = findLineConfidence(v, ocrLines);
-    if (strictFallback || looksLikeGibberishName(v) || (conf !== null && conf < 72)) {
-      st[key] = 'check';
-    } else {
-      st[key] = 'verified';
-    }
+    if (!v) st[key] = 'missing';
+    else st[key] = isVerifiedChecksum && !looksLikeGibberishName(v) ? 'verified' : 'check';
   };
 
-  checkTextField('name', res.name, Boolean(flags.nameIsFallback));
-  if ('fatherName' in res) checkTextField('fatherName', res.fatherName, Boolean(flags.fatherIsFallback));
-  if ('motherName' in res) checkTextField('motherName', res.motherName, false);
-  if ('careOf' in res) checkTextField('careOf', res.careOf, false);
+  markOcrTextField('name', res.name);
+  if ('fatherName' in res) markOcrTextField('fatherName', res.fatherName);
+  if ('motherName' in res) markOcrTextField('motherName', res.motherName);
+  if ('careOf' in res) markOcrTextField('careOf', res.careOf);
 
   if (!res.dob) st.dob = 'missing';
-  else {
-    const dConf = findLineConfidence(res.dob, ocrLines);
-    st.dob = isValidDateStr(res.dob) && (dConf === null || dConf >= 65) ? 'verified' : 'check';
-  }
+  else st.dob = isVerifiedChecksum && isValidDateStr(res.dob) ? 'verified' : 'check';
 
   if (res.docType === 'pan') {
     if (!res.panNumber) st.panNumber = 'missing';
     else {
       const pConf = findLineConfidence(res.panNumber, ocrLines);
       st.panNumber =
-        /^[A-Z]{5}\d{4}[A-Z]$/.test(res.panNumber) && !flags.panNormalized && (pConf === null || pConf >= 60)
+        /^[A-Z]{5}\d{4}[A-Z]$/.test(res.panNumber) && !flags.panNormalized && pConf !== null && pConf >= 85
           ? 'verified'
           : 'check';
     }
   } else if (res.docType === 'passport') {
     st.passportNumber = !res.passportNumber ? 'missing' : res.mrzVerified ? 'verified' : 'check';
     st.passportExpiry = !res.passportExpiry ? 'missing' : res.mrzVerified ? 'verified' : 'check';
-    st.dob = !res.dob ? 'missing' : res.mrzVerified ? 'verified' : 'check';
-    st.name = !res.name ? 'missing' : res.mrzVerified && !looksLikeGibberishName(res.name) ? 'verified' : 'check';
     st.gender = !res.gender ? 'missing' : res.mrzVerified ? 'verified' : 'check';
-    st.nationality = !res.nationality ? 'missing' : 'verified';
+    st.nationality = !res.nationality ? 'missing' : res.mrzVerified ? 'verified' : 'check';
   } else if (res.docType === 'aadhaar') {
-    st.gender = !res.gender ? 'missing' : 'verified';
-    st.pincode = !res.pincode ? 'missing' : /^[1-8]\d{5}$/.test(res.pincode) ? 'verified' : 'check';
-    if (!res.fullAddress) st.fullAddress = 'missing';
-    else {
-      const aConf = findLineConfidence(res.fullAddress.slice(0, 18), ocrLines);
-      st.fullAddress = aConf !== null && aConf < 65 ? 'check' : 'verified';
-    }
-    st.district = !res.district ? 'missing' : 'verified';
-    st.state = !res.state ? 'missing' : 'verified';
+    st.gender = !res.gender ? 'missing' : isVerifiedChecksum ? 'verified' : 'check';
+    st.pincode = !res.pincode ? 'missing' : isVerifiedChecksum ? 'verified' : 'check';
+    st.fullAddress = !res.fullAddress ? 'missing' : isVerifiedChecksum ? 'verified' : 'check';
+    st.district = !res.district ? 'missing' : isVerifiedChecksum ? 'verified' : 'check';
+    st.state = !res.state ? 'missing' : isVerifiedChecksum ? 'verified' : 'check';
   }
   return st;
 }
@@ -793,8 +790,10 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   }
 
   // 2. PAN Card Detection
-  const hasPanNumber = /\b([A-Z]{5}\d{4}[A-Z])\b/.test(joined);
-  const hasPanHeader = /income\s*tax|permanent\s*account\s*number/i.test(joined);
+  const hasPanNumber =
+    /\b([A-Z]{5}\d{4}[A-Z])\b/.test(joined) ||
+    lines.some((l) => l.split(/\s+/).some((tok) => Boolean(normalizePanToken(tok) || tryRepair11CharPan(tok))));
+  const hasPanHeader = /income\s*tax|permanent\s*account|aykar/i.test(joined);
   if (!forceDocType && (hasPanNumber || hasPanHeader)) {
     return attachMeta(parsePanCardText(lines, joined, ocrLines));
   }
@@ -882,7 +881,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
       }
     }
   }
-  if (!name) {
+  if (!name && dobLineIdx !== -1) {
     nameIsFallback = true;
     for (const l of lines) {
       const candidate = l.replace(/[^A-Za-z\s\.]/g, '').trim();
@@ -891,7 +890,8 @@ export function parseAadhaarOcrText(rawText, options = {}) {
         candidate.split(/\s+/).length >= 2 &&
         candidate.split(/\s+/).length <= 4 &&
         !ignorePattern.test(candidate) &&
-        !/^(C\/O|S\/O|D\/O|W\/O)/i.test(l)
+        !looksLikeGibberishName(candidate) &&
+        !/^(?:C|S|D|W)\s*[\/\\]\s*[O0]/i.test(l)
       ) {
         name = candidate;
         break;
@@ -899,12 +899,18 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
+  // Strict C/O regex: ALWAYS require explicit slash `/` or backslash `\` (prevents "Scan QR Code" -> "de"!)
   let careOf = '';
   let careOfRaw = '';
-  const coMatch = joined.match(/(?:^|\n|\s)((?:C|S|D|W)\s*[\/\\]?\s*[O0]\s*[:\-]?\s*[A-Za-z][A-Za-z\s\.]{2,42})/i);
+  const coMatch = joined.match(/(?:^|\n|\s)((?:C|S|D|W)\s*[\/\\]\s*[O0]\s*[:\-]?\s*[A-Za-z][A-Za-z\s\.]{2,42})/i);
   if (coMatch) {
     careOfRaw = coMatch[1].trim().split(/[,|\n]/)[0].trim();
-    careOf = careOfRaw.replace(/^(C|S|D|W)\s*[\/\\]?\s*[O0]\s*[:\-]?\s*/i, '').trim();
+    const cleanedCo = careOfRaw.replace(/^(C|S|D|W)\s*[\/\\]\s*[O0]\s*[:\-]?\s*/i, '').trim();
+    if (cleanedCo.length >= 3 && !looksLikeGibberishName(cleanedCo)) {
+      careOf = cleanedCo;
+    } else {
+      careOfRaw = '';
+    }
   }
 
   let pincode = '';
@@ -985,13 +991,42 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
 
   for (const rawCanvas of canvases) {
     if (shouldAbort?.()) throw new Error('ABORTED');
-    const isolated = isolateAndDeskewCard(rawCanvas);
-    if (!cropPreviewUrl && isolated.previewUrl) cropPreviewUrl = isolated.previewUrl;
 
-    const enhanced = preprocessForXeroxOcr(isolated.canvas);
-    if (isolated.canvas !== rawCanvas) {
-      isolated.canvas.width = 0;
-      isolated.canvas.height = 0;
+    // Use shared docPrep quad proposal when tall portrait phone photo is given; keep landscape crops intact
+    let cardCanvas = rawCanvas;
+    let shouldFreeCard = false;
+    if (rawCanvas.height > rawCanvas.width * 1.15) {
+      const { corners } = proposeCardCorners(rawCanvas);
+      const { px, outW, outH } = computeTargetQuadDimensions(
+        rawCanvas.width,
+        rawCanvas.height,
+        corners,
+        null,
+        Math.min(2000, Math.max(1400, rawCanvas.width))
+      );
+      cardCanvas = warpPerspectiveCanvas(rawCanvas, px, outW, outH);
+      shouldFreeCard = true;
+    } else if (rawCanvas.width / rawCanvas.height < 0.9 || rawCanvas.width / rawCanvas.height > 2.2) {
+      const isolated = isolateAndDeskewCard(rawCanvas);
+      cardCanvas = isolated.canvas;
+      shouldFreeCard = cardCanvas !== rawCanvas;
+    }
+
+    if (!cropPreviewUrl) {
+      const pScale = Math.min(1, 640 / cardCanvas.width);
+      const pCanvas = document.createElement('canvas');
+      pCanvas.width = Math.round(cardCanvas.width * pScale);
+      pCanvas.height = Math.round(cardCanvas.height * pScale);
+      pCanvas.getContext('2d').drawImage(cardCanvas, 0, 0, pCanvas.width, pCanvas.height);
+      cropPreviewUrl = pCanvas.toDataURL('image/jpeg', 0.8);
+      pCanvas.width = 0;
+      pCanvas.height = 0;
+    }
+
+    const enhanced = preprocessForXeroxOcr(cardCanvas);
+    if (shouldFreeCard) {
+      cardCanvas.width = 0;
+      cardCanvas.height = 0;
     }
     const { data } = await worker.recognize(enhanced, {}, { text: true, blocks: true });
     enhanced.width = 0;

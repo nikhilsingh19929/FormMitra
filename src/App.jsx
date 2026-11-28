@@ -8,6 +8,7 @@ import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
 import PdfShrinkTool from './components/PdfShrinkTool';
 import ProModal from './components/ProModal';
+import CardCropModal from './components/CardCropModal';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
@@ -62,6 +63,7 @@ export default function App() {
   const [proOpen, setProOpen] = useState(false);
   const [extNotice, setExtNotice] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [aadhaarCropCanvas, setAadhaarCropCanvas] = useState(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
 
@@ -225,32 +227,33 @@ export default function App() {
     }
   };
 
-  const runAadhaarPipeline = async (tray) => {
-    if (!tray.length) return;
+  const runAadhaarPipeline = async (tray, preCroppedCanvases = null) => {
+    if (!tray.length && !preCroppedCanvases?.length) return;
     const myJobId = ++jobIdRef.current;
     setPwdPrompt(null);
     setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
 
     try {
-      const canvases = [];
-      for (const entry of tray) {
-        if (jobIdRef.current !== myJobId) return;
-        if (entry.isPdf) {
-          const opened = await openPdfDocument(entry.file, entry.password || '');
-          if (opened.needsPassword) {
-            if (jobIdRef.current !== myJobId) return;
-            setJob({ active: false, stage: '', progress: 0, error: opened.incorrect ? t.aadhaarWrongPass : '' });
-            setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
-            return;
+      const canvases = preCroppedCanvases ? [...preCroppedCanvases] : [];
+      if (!preCroppedCanvases) {
+        for (const entry of tray) {
+          if (jobIdRef.current !== myJobId) return;
+          if (entry.isPdf) {
+            const opened = await openPdfDocument(entry.file, entry.password || '');
+            if (opened.needsPassword) {
+              if (jobIdRef.current !== myJobId) return;
+              setJob({ active: false, stage: '', progress: 0, error: opened.incorrect ? t.aadhaarWrongPass : '' });
+              setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
+              return;
+            }
+            const pageCap = Math.min(opened.totalPages, 2);
+            for (let p = 1; p <= pageCap; p++) {
+              canvases.push(await renderSinglePdfPage(opened.pdf, p, 2.8));
+            }
+            await opened.pdf.destroy?.();
+          } else {
+            canvases.push(await loadImageFileToCanvas(entry.file, 2400));
           }
-          // Render first 2 pages of Aadhaar PDF for QR + OCR
-          const pageCap = Math.min(opened.totalPages, 2);
-          for (let p = 1; p <= pageCap; p++) {
-            canvases.push(await renderSinglePdfPage(opened.pdf, p, 2.8));
-          }
-          await opened.pdf.destroy?.();
-        } else {
-          canvases.push(await loadImageFileToCanvas(entry.file, 2400));
         }
       }
 
@@ -345,6 +348,24 @@ export default function App() {
     if (retry === 'aadhaar') runAadhaarPipeline(updatedTray);
     else if (retry === 'pdf') setPdfTriggerKey((k) => k + 1);
     else if (retry === 'pvc') setPvcTriggerKey((k) => k + 1);
+  };
+
+  const handleOpenAadhaarCrop = async () => {
+    const first = customerFiles[0];
+    if (!first) return;
+    if (first.isPdf) {
+      const opened = await openPdfDocument(first.file, first.password || '');
+      if (opened.needsPassword) {
+        setPwdPrompt({ fileId: first.id, fileName: first.name, incorrect: opened.incorrect, retryAction: 'aadhaar' });
+        return;
+      }
+      const c = await renderSinglePdfPage(opened.pdf, 1, 2.5);
+      await opened.pdf.destroy?.();
+      setAadhaarCropCanvas(c);
+    } else {
+      const c = await loadImageFileToCanvas(first.file, 2200);
+      setAadhaarCropCanvas(c);
+    }
   };
 
   const handleSwitchDocType = (nextType) => {
@@ -531,6 +552,7 @@ export default function App() {
             setAadhaarState={setAadhaarState}
             customerFiles={customerFiles}
             onRunAadhaar={() => runAadhaarPipeline(customerFiles)}
+            onAdjustCrop={handleOpenAadhaarCrop}
             onSwitchDocType={handleSwitchDocType}
             onFill={handleTriggerFill}
             onUndo={handleUndoFill}
@@ -659,6 +681,20 @@ export default function App() {
       )}
 
       <ProModal open={proOpen} onClose={() => setProOpen(false)} lang={lang} />
+      <CardCropModal
+        open={Boolean(aadhaarCropCanvas)}
+        title={t.adjustCropBtn}
+        sourceCanvas={aadhaarCropCanvas}
+        fixedAspect={1.585}
+        targetWidth={1600}
+        showEAadhaarShortcuts={Boolean(customerFiles[0]?.isPdf)}
+        t={t}
+        onCancel={() => setAadhaarCropCanvas(null)}
+        onApply={(flatCanvas) => {
+          setAadhaarCropCanvas(null);
+          runAadhaarPipeline(customerFiles, [flatCanvas]);
+        }}
+      />
     </div>
   );
 }

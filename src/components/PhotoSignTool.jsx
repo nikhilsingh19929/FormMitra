@@ -1,8 +1,30 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, PenTool, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { Camera, PenTool, Download, AlertTriangle, CheckCircle2, Scissors } from 'lucide-react';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { EXAM_PRESETS, processExamPhoto, processExamSignature } from '../utils/imageProcessor';
 import { PhotoCandyIcon, ExamEmblem } from './AppIcons';
+import CardCropModal from './CardCropModal';
+
+function makeCenteredPortraitQuad(canvas, targetAspect) {
+  if (!canvas) return null;
+  const imgAspect = canvas.width / canvas.height;
+  let wFrac = 0.72;
+  let hFrac = (wFrac * imgAspect) / targetAspect;
+  if (hFrac > 0.85) {
+    hFrac = 0.85;
+    wFrac = (hFrac * targetAspect) / imgAspect;
+  }
+  const x0 = Math.max(0.04, (1 - wFrac) / 2);
+  const x1 = Math.min(0.96, x0 + wFrac);
+  const y0 = 0.08;
+  const y1 = Math.min(0.96, y0 + hFrac);
+  return [
+    { x: x0, y: y0 },
+    { x: x1, y: y0 },
+    { x: x1, y: y1 },
+    { x: x0, y: y1 },
+  ];
+}
 
 export default function PhotoSignTool({
   t,
@@ -22,11 +44,17 @@ export default function PhotoSignTool({
   });
   const [cleanSignBg, setCleanSignBg] = useState(true);
 
+  const [photoRawCanvas, setPhotoRawCanvas] = useState(null);
+  const [signRawCanvas, setSignRawCanvas] = useState(null);
   const [photoSrcCanvas, setPhotoSrcCanvas] = useState(null);
   const [signSrcCanvas, setSignSrcCanvas] = useState(null);
+  const [photoFramed, setPhotoFramed] = useState(false);
+  const [signFramed, setSignFramed] = useState(false);
+
   const [photoResult, setPhotoResult] = useState(null);
   const [signResult, setSignResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [cropMode, setCropMode] = useState(null); // 'photo' | 'sign' | null
 
   const photoInputRef = useRef(null);
   const signInputRef = useRef(null);
@@ -41,11 +69,11 @@ export default function PhotoSignTool({
       ? { ...customSpec, desc: `${customSpec.minKB}–${customSpec.maxKB} KB • ${customSpec.width}×${customSpec.height} px` }
       : basePreset.sign;
 
-  const runPhotoProcess = async (canvas, pSpec, useDate, dStr) => {
+  const runPhotoProcess = async (canvas, pSpec, useDate, dStr, framed = photoFramed) => {
     if (!canvas) return;
     setBusy(true);
     try {
-      const res = await processExamPhoto(canvas, pSpec, { addDate: useDate, dateText: dStr });
+      const res = await processExamPhoto(canvas, pSpec, { addDate: useDate, dateText: dStr, alreadyFramed: framed });
       setPhotoResult((prev) => {
         if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
         return res;
@@ -55,11 +83,11 @@ export default function PhotoSignTool({
     }
   };
 
-  const runSignProcess = async (canvas, sSpec, whiten) => {
+  const runSignProcess = async (canvas, sSpec, whiten, framed = signFramed) => {
     if (!canvas) return;
     setBusy(true);
     try {
-      const res = await processExamSignature(canvas, sSpec, { cleanBg: whiten });
+      const res = await processExamSignature(canvas, sSpec, { cleanBg: whiten, alreadyFramed: framed });
       setSignResult((prev) => {
         if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
         return res;
@@ -69,12 +97,15 @@ export default function PhotoSignTool({
     }
   };
 
-  // Auto-load image files from shared Customer Tray without unnecessary OCR
   useEffect(() => {
     const imgFiles = (customerFiles || []).filter((f) => !f.isPdf);
     if (!imgFiles.length) {
+      setPhotoRawCanvas(null);
+      setSignRawCanvas(null);
       setPhotoSrcCanvas(null);
       setSignSrcCanvas(null);
+      setPhotoFramed(false);
+      setSignFramed(false);
       setPhotoResult(null);
       setSignResult(null);
       return;
@@ -84,18 +115,23 @@ export default function PhotoSignTool({
     (async () => {
       const c0 = await loadImageFileToCanvas(imgFiles[0].file, 2000);
       if (cancelled) return;
-      // Wide landscape image without portrait second file -> treat as signature if aspect > 1.35
-      if (imgFiles.length === 1 && c0.width > c0.height * 1.35) {
+      if (imgFiles.length === 1 && c0.width > c0.height * 1.45) {
+        setSignRawCanvas(c0);
         setSignSrcCanvas(c0);
-        await runSignProcess(c0, effectiveSignSpec, cleanSignBg);
+        setSignFramed(false);
+        await runSignProcess(c0, effectiveSignSpec, cleanSignBg, false);
       } else {
+        setPhotoRawCanvas(c0);
         setPhotoSrcCanvas(c0);
-        await runPhotoProcess(c0, effectivePhotoSpec, addDate, dateText);
+        setPhotoFramed(false);
+        await runPhotoProcess(c0, effectivePhotoSpec, addDate, dateText, false);
         if (imgFiles.length >= 2) {
           const c1 = await loadImageFileToCanvas(imgFiles[1].file, 2000);
           if (cancelled) return;
+          setSignRawCanvas(c1);
           setSignSrcCanvas(c1);
-          await runSignProcess(c1, effectiveSignSpec, cleanSignBg);
+          setSignFramed(false);
+          await runSignProcess(c1, effectiveSignSpec, cleanSignBg, false);
         }
       }
     })();
@@ -126,15 +162,34 @@ export default function PhotoSignTool({
   const handleManualPhoto = async (file) => {
     if (!file) return;
     const canvas = await loadImageFileToCanvas(file, 2000);
+    setPhotoRawCanvas(canvas);
     setPhotoSrcCanvas(canvas);
-    runPhotoProcess(canvas, effectivePhotoSpec, addDate, dateText);
+    setPhotoFramed(false);
+    runPhotoProcess(canvas, effectivePhotoSpec, addDate, dateText, false);
   };
 
   const handleManualSign = async (file) => {
     if (!file) return;
     const canvas = await loadImageFileToCanvas(file, 2000);
+    setSignRawCanvas(canvas);
     setSignSrcCanvas(canvas);
-    runSignProcess(canvas, effectiveSignSpec, cleanSignBg);
+    setSignFramed(false);
+    runSignProcess(canvas, effectiveSignSpec, cleanSignBg, false);
+  };
+
+  const handleCropApply = (flatCanvas) => {
+    const mode = cropMode;
+    setCropMode(null);
+    if (!flatCanvas || !mode) return;
+    if (mode === 'photo') {
+      setPhotoSrcCanvas(flatCanvas);
+      setPhotoFramed(true);
+      runPhotoProcess(flatCanvas, effectivePhotoSpec, addDate, dateText, true);
+    } else {
+      setSignSrcCanvas(flatCanvas);
+      setSignFramed(true);
+      runSignProcess(flatCanvas, effectiveSignSpec, cleanSignBg, true);
+    }
   };
 
   const downloadBlob = (url, filename) => {
@@ -241,13 +296,24 @@ export default function PhotoSignTool({
               <span className="text-[10px] font-bold text-[#64748B]">{effectivePhotoSpec.desc}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => photoInputRef.current?.click()}
-              className="w-full py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
-            >
-              {t.uploadPhoto}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => photoInputRef.current?.click()}
+                className="flex-1 py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
+              >
+                {t.uploadPhoto}
+              </button>
+              {(photoRawCanvas || photoSrcCanvas) && (
+                <button
+                  type="button"
+                  onClick={() => setCropMode('photo')}
+                  className="px-3 py-2.5 rounded-2xl bg-[#FFEDD5] hover:bg-[#FED7AA] text-[#9A3412] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Scissors className="w-3.5 h-3.5" /> {t.cropBtn || 'Crop'}
+                </button>
+              )}
+            </div>
             <input
               ref={photoInputRef}
               type="file"
@@ -301,13 +367,24 @@ export default function PhotoSignTool({
               <span className="text-[10px] font-bold text-[#64748B]">{effectiveSignSpec.desc}</span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => signInputRef.current?.click()}
-              className="w-full py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
-            >
-              {t.uploadSign}
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => signInputRef.current?.click()}
+                className="flex-1 py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
+              >
+                {t.uploadSign}
+              </button>
+              {(signRawCanvas || signSrcCanvas) && (
+                <button
+                  type="button"
+                  onClick={() => setCropMode('sign')}
+                  className="px-3 py-2.5 rounded-2xl bg-[#FFEDD5] hover:bg-[#FED7AA] text-[#9A3412] text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Scissors className="w-3.5 h-3.5" /> {t.cropBtn || 'Crop'}
+                </button>
+              )}
+            </div>
             <input
               ref={signInputRef}
               type="file"
@@ -337,6 +414,27 @@ export default function PhotoSignTool({
           </div>
         </div>
       </div>
+
+      <CardCropModal
+        open={Boolean(cropMode)}
+        title={cropMode === 'photo' ? t.uploadPhoto : t.uploadSign}
+        sourceCanvas={cropMode === 'photo' ? photoRawCanvas || photoSrcCanvas : signRawCanvas || signSrcCanvas}
+        initialCorners={
+          cropMode === 'photo'
+            ? makeCenteredPortraitQuad(photoRawCanvas || photoSrcCanvas, effectivePhotoSpec.width / effectivePhotoSpec.height)
+            : null
+        }
+        fixedAspect={cropMode === 'photo' ? effectivePhotoSpec.width / effectivePhotoSpec.height : null}
+        targetWidth={
+          cropMode === 'photo'
+            ? Math.max(effectivePhotoSpec.width * 2, 800)
+            : Math.max(effectiveSignSpec.width * 2, 1000)
+        }
+        showEAadhaarShortcuts={false}
+        t={t}
+        onCancel={() => setCropMode(null)}
+        onApply={handleCropApply}
+      />
     </div>
   );
 }
@@ -357,7 +455,7 @@ function ImageResultBlock({ result, busy, label, onDownload }) {
       >
         {ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
         <span>
-          {result.width}×{result.height}px • {result.sizeKB} KB
+          {result.width}×{result.height}px • {result.dpi || 200} DPI • {result.sizeKB} KB
         </span>
       </div>
 

@@ -178,6 +178,13 @@ export function PdfCandyIcon({ className = 'w-12 h-12' }) {
  * Exam Preset Mini Emblem Badges (SSC, UPSC, Police, RRB, Passport)
  */
 export function ExamEmblem({ id }) {
+  if (id === 'pan_uti' || id === 'pan_nsdl') {
+    return (
+      <span className="w-7 h-7 rounded-lg bg-[#E0F2FE] text-[#0369A1] flex items-center justify-center shrink-0 font-black text-[9px] border border-[#7DD3FC]">
+        PAN
+      </span>
+    );
+  }
   if (id === 'ssc') {
     return (
       <span className="w-7 h-7 rounded-lg bg-[#DBEAFE] text-[#1D4ED8] flex items-center justify-center shrink-0 font-black text-[10px] border border-[#93C5FD]">
@@ -192,7 +199,21 @@ export function ExamEmblem({ id }) {
       </span>
     );
   }
-  if (id === 'police') {
+  if (id === 'ibps') {
+    return (
+      <span className="w-7 h-7 rounded-lg bg-[#D1FAE5] text-[#047857] flex items-center justify-center shrink-0 font-black text-[9px] border border-[#6EE7B7]">
+        IBPS
+      </span>
+    );
+  }
+  if (id === 'neet') {
+    return (
+      <span className="w-7 h-7 rounded-lg bg-[#EDE9FE] text-[#6D28D9] flex items-center justify-center shrink-0 font-black text-[9px] border border-[#C4B5FD]">
+        NEET
+      </span>
+    );
+  }
+  if (id === 'mh_police' || id === 'police') {
     return (
       <span className="w-7 h-7 rounded-lg bg-[#FEF08A] text-[#854D0E] flex items-center justify-center shrink-0 border border-[#EAB308]">
         <svg viewBox="0 0 24 24" className="w-4 h-4 fill-current"><path d="M12 2l2.6 5.3 5.9.9-4.3 4.2 1 5.9L12 15.5l-5.2 2.8 1-5.9L3.5 8.2l5.9-.9z" /></svg>

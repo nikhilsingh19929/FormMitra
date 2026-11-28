@@ -161,18 +161,35 @@ function rotateCanvas(canvas, degrees) {
 }
 
 function scanRegionJsQr(canvas, sx, sy, sw, sh, highContrast = false) {
+  const rawW = Math.max(1, Math.floor(sw));
+  const rawH = Math.max(1, Math.floor(sh));
+  // Dense UIDAI Secure QRs need >=900px effective width to resolve tiny modules from handheld photos
+  const scale = rawW < 900 ? Math.min(2.2, 900 / rawW) : 1;
   const temp = document.createElement('canvas');
-  temp.width = Math.max(1, Math.floor(sw));
-  temp.height = Math.max(1, Math.floor(sh));
+  temp.width = Math.round(rawW * scale);
+  temp.height = Math.round(rawH * scale);
   const ctx = temp.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, temp.width, temp.height);
   const imgData = ctx.getImageData(0, 0, temp.width, temp.height);
 
   if (highContrast) {
+    // Adaptive illumination stretching (handles dim rooms & shadowed card backs!)
     const d = imgData.data;
+    const samples = [];
+    const step = Math.max(4, Math.floor(d.length / 4000) * 4);
+    for (let i = 0; i < d.length; i += step) {
+      samples.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    }
+    samples.sort((a, b) => a - b);
+    const low = samples[Math.floor(samples.length * 0.12)] ?? 40;
+    const high = samples[Math.floor(samples.length * 0.82)] ?? 185;
+    const mid = (low + high) / 2;
+
     for (let i = 0; i < d.length; i += 4) {
       const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-      const bw = lum > 130 ? 255 : 0;
+      const bw = lum >= mid ? 255 : 0;
       d[i] = d[i + 1] = d[i + 2] = bw;
     }
   }
@@ -185,7 +202,7 @@ function scanRegionJsQr(canvas, sx, sy, sw, sh, highContrast = false) {
 /**
  * Multi-layer QR detection:
  * 1. Hardware-accelerated Chrome BarcodeDetector (handles tilted/blurry phone camera QRs)
- * 2. Multi-region + contrast-enhanced jsQR fallback across 0°/90°/180°/270°
+ * 2. Multi-region (including middle card bands) + adaptive contrast jsQR fallback across 0°/90°/270°/180°
  */
 export async function extractAadhaarFromCanvases(canvases) {
   const hasNativeDetector = typeof window !== 'undefined' && 'BarcodeDetector' in window;
@@ -219,14 +236,21 @@ export async function extractAadhaarFromCanvases(canvases) {
       const regions = deg === 0
         ? [
             [0, 0, w, h, false],
-            [w * 0.45, h * 0.45, w * 0.55, h * 0.55, false],
-            [0, h * 0.45, w * 0.55, h * 0.55, false],
-            [w * 0.45, 0, w * 0.55, h * 0.55, false],
-            [0, 0, w * 0.55, h * 0.55, false],
             [0, 0, w, h, true],
+            // Middle-right & full middle band (where handheld vertical Aadhaar back QRs sit!)
+            [w * 0.35, h * 0.22, w * 0.65, h * 0.50, false],
+            [w * 0.35, h * 0.22, w * 0.65, h * 0.50, true],
+            [0, h * 0.22, w, h * 0.50, true],
+            // Corner quadrants
+            [w * 0.45, h * 0.45, w * 0.55, h * 0.55, false],
             [w * 0.45, h * 0.45, w * 0.55, h * 0.55, true],
+            [0, h * 0.45, w * 0.55, h * 0.55, true],
+            [w * 0.45, 0, w * 0.55, h * 0.55, true],
           ]
-        : [[0, 0, w, h, false]];
+        : [
+            [0, 0, w, h, false],
+            [0, 0, w, h, true],
+          ];
 
       for (const [sx, sy, sw, sh, contrast] of regions) {
         const code = scanRegionJsQr(canvas, sx, sy, sw, sh, contrast);
