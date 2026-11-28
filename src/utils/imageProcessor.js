@@ -2,32 +2,44 @@ export const EXAM_PRESETS = [
   {
     id: 'ssc',
     label: 'SSC (CGL / GD / CHSL)',
-    photo: { width: 350, height: 450, minKB: 20, maxKB: 50, desc: '20–50 KB • 3.5×4.5 cm' },
-    sign: { width: 400, height: 200, minKB: 10, maxKB: 20, desc: '10–20 KB • 4×2 cm' },
+    note: 'Note: Newer SSC OTR portals also require live webcam photo capture; saved signature guideline is ~6×2 cm (10–20 KB).',
+    photo: { width: 350, height: 450, minKB: 20, maxKB: 50, desc: '20–50 KB • 350×450 px' },
+    sign: { width: 600, height: 200, minKB: 10, maxKB: 20, desc: '10–20 KB • ~6×2 cm' },
   },
   {
     id: 'upsc',
     label: 'UPSC (OTR / CSE)',
+    note: 'Verify latest OTR notification pixel bounds before final upload.',
     photo: { width: 350, height: 350, minKB: 20, maxKB: 300, desc: '20–300 KB • 350×350 px' },
     sign: { width: 350, height: 350, minKB: 20, maxKB: 300, desc: '20–300 KB • 350×350 px' },
   },
   {
-    id: 'police',
-    label: 'Police Bharti (State)',
-    photo: { width: 200, height: 250, minKB: 5, maxKB: 20, desc: '5–20 KB • Compact' },
-    sign: { width: 200, height: 100, minKB: 5, maxKB: 20, desc: '5–20 KB • Compact' },
+    id: 'mh_police',
+    label: 'Maharashtra Police Bharti',
+    note: 'Check your unit advertisement for exact current KB caps.',
+    photo: { width: 200, height: 250, minKB: 5, maxKB: 20, desc: '5–20 KB • 200×250 px' },
+    sign: { width: 200, height: 100, minKB: 5, maxKB: 20, desc: '5–20 KB • 200×100 px' },
   },
   {
     id: 'rrb',
     label: 'Railway (RRB / NTPC)',
-    photo: { width: 350, height: 450, minKB: 30, maxKB: 70, desc: '30–70 KB • 3.5×4.5 cm' },
-    sign: { width: 400, height: 150, minKB: 30, maxKB: 70, desc: '30–70 KB • Wide' },
+    note: '30–70 KB JPG specs for standard RRB application portals.',
+    photo: { width: 350, height: 450, minKB: 30, maxKB: 70, desc: '30–70 KB • 350×450 px' },
+    sign: { width: 400, height: 150, minKB: 30, maxKB: 70, desc: '30–70 KB • 400×150 px' },
   },
   {
     id: 'passport',
-    label: 'Passport / Visa',
-    photo: { width: 630, height: 810, minKB: 20, maxKB: 300, desc: '20–300 KB • High Res' },
-    sign: { width: 400, height: 200, minKB: 10, maxKB: 100, desc: '10–100 KB • 4×2 cm' },
+    label: 'Passport Seva (India)',
+    note: 'Passport Seva accepts clean white-background square/portrait JPGs.',
+    photo: { width: 630, height: 810, minKB: 20, maxKB: 300, desc: '20–300 KB • 630×810 px' },
+    sign: { width: 400, height: 200, minKB: 10, maxKB: 100, desc: '10–100 KB • 400×200 px' },
+  },
+  {
+    id: 'custom',
+    label: 'Custom / Fix Rejected Upload',
+    note: 'Enter exact Width, Height, Min KB & Max KB shown in the portal error message.',
+    photo: { width: 350, height: 450, minKB: 20, maxKB: 50, desc: 'Custom Dimensions & KB' },
+    sign: { width: 400, height: 200, minKB: 10, maxKB: 50, desc: 'Custom Dimensions & KB' },
   },
 ];
 
@@ -37,9 +49,6 @@ function canvasToBlob(canvas, quality) {
   });
 }
 
-/**
- * Center-crops source canvas to match target aspect ratio without stretching.
- */
 function drawCover(sourceCanvas, targetWidth, targetHeight) {
   const out = document.createElement('canvas');
   out.width = targetWidth;
@@ -66,9 +75,6 @@ function drawCover(sourceCanvas, targetWidth, targetHeight) {
   return out;
 }
 
-/**
- * Fits source canvas cleanly inside target dimensions with white padding (ideal for signatures).
- */
 function drawContain(sourceCanvas, targetWidth, targetHeight) {
   const out = document.createElement('canvas');
   out.width = targetWidth;
@@ -89,9 +95,6 @@ function drawContain(sourceCanvas, targetWidth, targetHeight) {
   return out;
 }
 
-/**
- * Cleans paper shadows/yellowing on signature photos using adaptive luminance contrast.
- */
 export function whitenSignatureCanvas(canvas) {
   const out = document.createElement('canvas');
   out.width = canvas.width;
@@ -102,9 +105,6 @@ export function whitenSignatureCanvas(canvas) {
   const imgData = ctx.getImageData(0, 0, out.width, out.height);
   const d = imgData.data;
 
-  // Estimate average paper brightness (sample top-80% brightest pixels)
-  let totalLum = 0;
-  let sampleCount = 0;
   const step = Math.max(4, Math.floor(d.length / 4000) * 4);
   const lums = [];
   for (let i = 0; i < d.length; i += step) {
@@ -117,28 +117,18 @@ export function whitenSignatureCanvas(canvas) {
   for (let i = 0; i < d.length; i += 4) {
     const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     if (lum >= cutoff) {
-      d[i] = 255;
-      d[i + 1] = 255;
-      d[i + 2] = 255;
+      d[i] = d[i + 1] = d[i + 2] = 255;
     } else {
-      // Darken ink cleanly while preserving anti-aliasing near threshold
       const factor = Math.max(0, (lum - cutoff * 0.45) / (cutoff * 0.55));
       const ink = Math.round(factor * 70);
-      d[i] = ink;
-      d[i + 1] = ink;
-      d[i + 2] = ink;
+      d[i] = d[i + 1] = d[i + 2] = ink;
     }
-    totalLum += lum;
-    sampleCount++;
   }
 
   ctx.putImageData(imgData, 0, 0);
   return out;
 }
 
-/**
- * Stamps a crisp white footer with DOP date on passport photos (used for SSC/RRB).
- */
 export function stampDateOnCanvas(canvas, dateText) {
   const out = document.createElement('canvas');
   out.width = canvas.width;
@@ -159,7 +149,7 @@ export function stampDateOnCanvas(canvas, dateText) {
 
   const fontSize = Math.max(12, Math.round(barHeight * 0.52));
   ctx.fillStyle = '#0F172A';
-  ctx.font = `700 ${fontSize}px Inter, Arial, sans-serif`;
+  ctx.font = `700 ${fontSize}px system-ui, Arial, sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(`DOP: ${dateText}`, canvas.width / 2, canvas.height - barHeight / 2 + 1);
@@ -167,72 +157,119 @@ export function stampDateOnCanvas(canvas, dateText) {
 }
 
 /**
- * Compresses canvas to JPEG landing strictly within [minKB, maxKB] via binary search.
+ * Compresses canvas to JPEG aiming strictly within [minKB, maxKB] without silently lying about final dimensions.
  */
 async function compressToRange(canvas, minKB, maxKB) {
   let low = 0.08;
-  let high = 0.98;
-  let bestBlob = await canvasToBlob(canvas, 0.85);
+  let high = 1.0;
+  let bestBlob = await canvasToBlob(canvas, 0.92);
 
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 9; i++) {
     const mid = (low + high) / 2;
     const blob = await canvasToBlob(canvas, mid);
     const kb = blob.size / 1024;
     bestBlob = blob;
 
-    if (kb >= minKB && kb <= maxKB) {
-      break;
-    }
-    if (kb > maxKB) {
-      high = mid;
-    } else {
-      low = mid;
-    }
+    if (kb >= minKB && kb <= maxKB) break;
+    if (kb > maxKB) high = mid;
+    else low = mid;
   }
 
-  // If still above maxKB at lowest quality, downscale slightly until under maxKB
+  // If even quality=1.0 is below minKB, keep max quality blob (don't fake size; validation will flag it!)
+  // If still above maxKB at lowest quality, downscale dimensions and report TRUE final width/height
+  let finalWidth = canvas.width;
+  let finalHeight = canvas.height;
   let working = canvas;
   let guard = 0;
+
   while (bestBlob.size / 1024 > maxKB && guard < 4) {
     guard++;
     const shrunk = document.createElement('canvas');
-    shrunk.width = Math.max(100, Math.round(working.width * 0.85));
-    shrunk.height = Math.max(60, Math.round(working.height * 0.85));
+    shrunk.width = Math.max(80, Math.round(working.width * 0.85));
+    shrunk.height = Math.max(50, Math.round(working.height * 0.85));
     shrunk.getContext('2d').drawImage(working, 0, 0, shrunk.width, shrunk.height);
+    if (working !== canvas) {
+      working.width = 0;
+      working.height = 0;
+    }
     working = shrunk;
+    finalWidth = shrunk.width;
+    finalHeight = shrunk.height;
     bestBlob = await canvasToBlob(working, 0.55);
   }
 
-  return bestBlob;
+  if (working !== canvas) {
+    working.width = 0;
+    working.height = 0;
+  }
+
+  return { blob: bestBlob, finalWidth, finalHeight };
+}
+
+function validateOutput(blob, actualW, actualH, spec) {
+  const kb = blob.size / 1024;
+  const issues = [];
+
+  if (blob.type !== 'image/jpeg') {
+    issues.push('Output is not JPEG format.');
+  }
+  if (actualW !== spec.width || actualH !== spec.height) {
+    issues.push(`Dimensions adjusted to ${actualW}×${actualH}px (preset requires ${spec.width}×${spec.height}px).`);
+  }
+  if (kb < spec.minKB) {
+    issues.push(`File is ${kb.toFixed(1)} KB — below the ${spec.minKB} KB minimum. Upload a sharper/more detailed photo.`);
+  }
+  if (kb > spec.maxKB) {
+    issues.push(`File is ${kb.toFixed(1)} KB — exceeds ${spec.maxKB} KB maximum.`);
+  }
+
+  return { passed: issues.length === 0, issues };
 }
 
 export async function processExamPhoto(sourceCanvas, spec, options = {}) {
   let processed = drawCover(sourceCanvas, spec.width, spec.height);
   if (options.addDate && options.dateText) {
-    processed = stampDateOnCanvas(processed, options.dateText);
+    const stamped = stampDateOnCanvas(processed, options.dateText);
+    processed.width = 0;
+    processed.height = 0;
+    processed = stamped;
   }
-  const blob = await compressToRange(processed, spec.minKB, spec.maxKB);
+  const { blob, finalWidth, finalHeight } = await compressToRange(processed, spec.minKB, spec.maxKB);
+  processed.width = 0;
+  processed.height = 0;
+
   return {
     blob,
     sizeKB: (blob.size / 1024).toFixed(1),
-    width: processed.width,
-    height: processed.height,
+    width: finalWidth,
+    height: finalHeight,
     previewUrl: URL.createObjectURL(blob),
+    validation: validateOutput(blob, finalWidth, finalHeight, spec),
   };
 }
 
 export async function processExamSignature(sourceCanvas, spec, options = {}) {
   let working = sourceCanvas;
+  let createdTemp = false;
   if (options.cleanBg) {
-    working = whitenSignatureCanvas(working);
+    working = whitenSignatureCanvas(sourceCanvas);
+    createdTemp = true;
   }
   const fitted = drawContain(working, spec.width, spec.height);
-  const blob = await compressToRange(fitted, spec.minKB, spec.maxKB);
+  if (createdTemp) {
+    working.width = 0;
+    working.height = 0;
+  }
+  const { blob, finalWidth, finalHeight } = await compressToRange(fitted, spec.minKB, spec.maxKB);
+  fitted.width = 0;
+  fitted.height = 0;
+
   return {
     blob,
     sizeKB: (blob.size / 1024).toFixed(1),
-    width: fitted.width,
-    height: fitted.height,
+    width: finalWidth,
+    height: finalHeight,
     previewUrl: URL.createObjectURL(blob),
+    validation: validateOutput(blob, finalWidth, finalHeight, spec),
   };
 }

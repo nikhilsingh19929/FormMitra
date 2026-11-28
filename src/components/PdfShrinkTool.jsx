@@ -1,85 +1,100 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { FileDown, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
-import { renderPdfToCanvases, loadImageFileToCanvas } from '../utils/pdfRenderer';
-import { shrinkCanvasesToPdf } from '../utils/pdfShrinker';
+import { FileDown, Download, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { shrinkFilesToPdf } from '../utils/pdfShrinker';
 import { PdfCandyIcon } from './AppIcons';
 
 const SIZE_OPTIONS = [100, 200, 500];
 
-export default function PdfShrinkTool({ t, initialCanvases }) {
-  const [targetKB, setTargetKB] = useState(200);
-  const [filesInfo, setFilesInfo] = useState('');
-  const [canvases, setCanvases] = useState([]);
+export default function PdfShrinkTool({
+  t,
+  customerFiles,
+  triggerKey,
+  targetKB,
+  setTargetKB,
+  onNeedPassword,
+}) {
+  const [localFiles, setLocalFiles] = useState([]);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
-
+  const abortRef = useRef(0);
   const inputRef = useRef(null);
 
-  useEffect(() => {
-    if (!initialCanvases?.length) return;
-    setCanvases(initialCanvases);
-    setFilesInfo(`${initialCanvases.length} page(s) loaded`);
-    setBusy(true);
-    shrinkCanvasesToPdf(initialCanvases, targetKB)
-      .then(setResult)
-      .finally(() => setBusy(false));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCanvases]);
+  const activeItems = localFiles.length > 0 ? localFiles : customerFiles;
 
-  const handleFiles = async (fileList) => {
-    const files = Array.from(fileList || []);
-    if (!files.length) return;
+  const runShrink = async (items, kb) => {
+    if (!items?.length) return;
+    const myRun = ++abortRef.current;
     setBusy(true);
     setError('');
-    setResult(null);
+    setProgress({ done: 0, total: 0 });
 
     try {
-      const collected = [];
-      for (const file of files) {
-        if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-          const res = await renderPdfToCanvases(file, '', 2.0, 12);
-          if (res.needsPassword) {
-            setError('Password-protected PDFs cannot be shrunk directly. Unlock first.');
-            continue;
-          }
-          collected.push(...res.canvases);
-        } else if (file.type.startsWith('image/')) {
-          const c = await loadImageFileToCanvas(file, 2200);
-          collected.push(c);
-        }
+      const res = await shrinkFilesToPdf(items, kb, {
+        onProgress: (done, total) => {
+          if (abortRef.current === myRun) setProgress({ done, total });
+        },
+        shouldAbort: () => abortRef.current !== myRun,
+      });
+
+      if (abortRef.current !== myRun) return;
+
+      if (res.needsPassword) {
+        const matched = customerFiles.find((c) => c.file === res.lockedFile);
+        onNeedPassword?.(matched?.id || 'local', res.lockedFile.name, res.incorrect);
+        return;
       }
 
-      if (collected.length > 0) {
-        setCanvases(collected);
-        setFilesInfo(`${files.length} file(s) • ${collected.length} page(s) ready`);
-        const shrunk = await shrinkCanvasesToPdf(collected, targetKB);
-        setResult(shrunk);
-      }
+      setResult((prev) => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return res;
+      });
     } catch (err) {
-      setError(err.message || 'Failed to read documents.');
+      if (err?.message !== 'ABORTED' && abortRef.current === myRun) {
+        setError(err.message || 'Could not shrink PDF.');
+      }
     } finally {
-      setBusy(false);
+      if (abortRef.current === myRun) setBusy(false);
     }
   };
 
-  const reRun = async (kb) => {
+  useEffect(() => {
+    if (!customerFiles?.length) {
+      setLocalFiles([]);
+      setResult(null);
+      return;
+    }
+    runShrink(customerFiles, targetKB);
+    return () => {
+      abortRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [triggerKey, customerFiles.length]);
+
+  const handleLocalUpload = (filesList) => {
+    const arr = Array.from(filesList || []).map((f, idx) => ({
+      id: `local-${Date.now()}-${idx}`,
+      file: f,
+      name: f.name,
+      password: '',
+    }));
+    if (!arr.length) return;
+    setLocalFiles(arr);
+    runShrink(arr, targetKB);
+  };
+
+  const handleSizePick = (kb) => {
     setTargetKB(kb);
-    if (!canvases.length) return;
-    setBusy(true);
-    try {
-      const shrunk = await shrinkCanvasesToPdf(canvases, kb);
-      setResult(shrunk);
-    } finally {
-      setBusy(false);
+    if (activeItems?.length) {
+      runShrink(activeItems, kb);
     }
   };
 
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
-      {/* Glossy Coral Header Strip */}
       <div className="bg-gradient-to-r from-[#FFE4E6]/80 to-[#FFF1F2] border-b border-[#FECDD3]/60 px-4 py-3 flex items-center gap-3">
-        <PdfCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
+        <PdfCandyIcon className="w-10 h-10 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.pdfTitle}
@@ -89,7 +104,6 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
       </div>
 
       <div className="p-3.5 sm:p-4 space-y-3.5">
-        {/* Step 1: Target Size Pills */}
         <div>
           <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#E11D48] mb-1.5">
             {t.targetSize}
@@ -99,7 +113,7 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
               <button
                 key={kb}
                 type="button"
-                onClick={() => reRun(kb)}
+                onClick={() => handleSizePick(kb)}
                 className={`py-2.5 px-2 rounded-2xl text-xs sm:text-sm font-extrabold cursor-pointer active:scale-95 transition-all ${
                   targetKB === kb
                     ? 'bg-[#E11D48] text-white shadow-[0_4px_12px_rgba(225,29,72,0.3)]'
@@ -112,11 +126,10 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
           </div>
         </div>
 
-        {/* Step 2: Upload */}
         <button
           type="button"
           onClick={() => inputRef.current?.click()}
-          className="w-full border-2 border-dashed border-[#FDA4AF] hover:border-[#E11D48] bg-[#F8FAFC] hover:bg-[#FFF1F2] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.98]"
+          className="w-full border-2 border-dashed border-[#FDA4AF] hover:border-[#E11D48] bg-[#F8FAFC] hover:bg-[#FFF1F2] rounded-2xl p-4 text-center cursor-pointer transition-all"
         >
           <input
             ref={inputRef}
@@ -125,17 +138,27 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
             multiple
             className="hidden"
             onChange={(e) => {
-              handleFiles(e.target.files);
+              handleLocalUpload(e.target.files);
               e.target.value = '';
             }}
           />
-          <div className="w-10 h-10 rounded-2xl bg-[#FFE4E6] text-[#E11D48] flex items-center justify-center mx-auto mb-2">
-            <FileDown className="w-5 h-5" />
-          </div>
-          <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
-            {busy ? t.processing : t.uploadPdfOrImg}
-          </p>
-          {filesInfo && <p className="text-xs text-[#059669] font-extrabold mt-1">{filesInfo}</p>}
+          {busy ? (
+            <div className="flex flex-col items-center gap-1.5 py-1">
+              <Loader2 className="w-6 h-6 text-[#E11D48] animate-spin" />
+              <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
+                {progress.total > 0
+                  ? `Streaming page ${progress.done} of ${progress.total}...`
+                  : t.processing}
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="w-10 h-10 rounded-2xl bg-[#FFE4E6] text-[#E11D48] flex items-center justify-center mx-auto mb-1.5">
+                <FileDown className="w-5 h-5" />
+              </div>
+              <p className="text-xs sm:text-sm font-bold text-[#0F172A]">{t.uploadPdfOrImg}</p>
+            </>
+          )}
         </button>
 
         {error && (
@@ -144,7 +167,6 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
           </div>
         )}
 
-        {/* Step 3: Readability Preview & Save */}
         {result && (
           <div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -161,13 +183,13 @@ export default function PdfShrinkTool({ t, initialCanvases }) {
                 ) : (
                   <AlertTriangle className="w-4 h-4" />
                 )}
-                {result.sizeKB} KB ({result.pageCount} page{result.pageCount > 1 ? 's' : ''})
+                {result.includedPages} of {result.totalPages} pages included • {result.sizeKB} KB
               </span>
             </div>
 
             {!result.hitTarget && (
               <p className="text-xs text-[#92400E] font-semibold bg-[#FFFBEB] border border-[#FDE68A] rounded-xl p-2">
-                Kept at {result.sizeKB} KB so text stays readable. Check preview below before uploading.
+                Kept at {result.sizeKB} KB so all {result.totalPages} pages remain readable. Check preview below before uploading.
               </p>
             )}
 

@@ -1,11 +1,18 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Camera, PenTool, Download } from 'lucide-react';
+import { Camera, PenTool, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { EXAM_PRESETS, processExamPhoto, processExamSignature } from '../utils/imageProcessor';
 import { PhotoCandyIcon, ExamEmblem } from './AppIcons';
 
-export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
-  const [selectedPresetId, setSelectedPresetId] = useState('ssc');
+export default function PhotoSignTool({
+  t,
+  customerFiles,
+  triggerKey,
+  selectedPresetId,
+  setSelectedPresetId,
+  customSpec,
+  setCustomSpec,
+}) {
   const [addDate, setAddDate] = useState(false);
   const [dateText, setDateText] = useState(() => {
     const d = new Date();
@@ -24,28 +31,25 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
   const photoInputRef = useRef(null);
   const signInputRef = useRef(null);
 
-  const preset = EXAM_PRESETS.find((p) => p.id === selectedPresetId) || EXAM_PRESETS[0];
-
-  // Auto-load image handed off by Home Smart Auto-Detect!
-  useEffect(() => {
-    if (!initialCanvases?.length) return;
-    const c0 = initialCanvases[0];
-    if (initialSubType === 'sign') {
-      setSignSrcCanvas(c0);
-      runSignProcess(c0, preset.sign, cleanSignBg);
-    } else {
-      setPhotoSrcCanvas(c0);
-      runPhotoProcess(c0, preset.photo, addDate, dateText);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCanvases, initialSubType]);
+  const basePreset = EXAM_PRESETS.find((p) => p.id === selectedPresetId) || EXAM_PRESETS[0];
+  const effectivePhotoSpec =
+    selectedPresetId === 'custom'
+      ? { ...customSpec, desc: `${customSpec.minKB}–${customSpec.maxKB} KB • ${customSpec.width}×${customSpec.height} px` }
+      : basePreset.photo;
+  const effectiveSignSpec =
+    selectedPresetId === 'custom'
+      ? { ...customSpec, desc: `${customSpec.minKB}–${customSpec.maxKB} KB • ${customSpec.width}×${customSpec.height} px` }
+      : basePreset.sign;
 
   const runPhotoProcess = async (canvas, pSpec, useDate, dStr) => {
     if (!canvas) return;
     setBusy(true);
     try {
       const res = await processExamPhoto(canvas, pSpec, { addDate: useDate, dateText: dStr });
-      setPhotoResult(res);
+      setPhotoResult((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return res;
+      });
     } finally {
       setBusy(false);
     }
@@ -56,31 +60,81 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
     setBusy(true);
     try {
       const res = await processExamSignature(canvas, sSpec, { cleanBg: whiten });
-      setSignResult(res);
+      setSignResult((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return res;
+      });
     } finally {
       setBusy(false);
     }
   };
 
+  // Auto-load image files from shared Customer Tray without unnecessary OCR
+  useEffect(() => {
+    const imgFiles = (customerFiles || []).filter((f) => !f.isPdf);
+    if (!imgFiles.length) {
+      setPhotoSrcCanvas(null);
+      setSignSrcCanvas(null);
+      setPhotoResult(null);
+      setSignResult(null);
+      return;
+    }
+
+    let cancelled = false;
+    (async () => {
+      const c0 = await loadImageFileToCanvas(imgFiles[0].file, 2000);
+      if (cancelled) return;
+      // Wide landscape image without portrait second file -> treat as signature if aspect > 1.35
+      if (imgFiles.length === 1 && c0.width > c0.height * 1.35) {
+        setSignSrcCanvas(c0);
+        await runSignProcess(c0, effectiveSignSpec, cleanSignBg);
+      } else {
+        setPhotoSrcCanvas(c0);
+        await runPhotoProcess(c0, effectivePhotoSpec, addDate, dateText);
+        if (imgFiles.length >= 2) {
+          const c1 = await loadImageFileToCanvas(imgFiles[1].file, 2000);
+          if (cancelled) return;
+          setSignSrcCanvas(c1);
+          await runSignProcess(c1, effectiveSignSpec, cleanSignBg);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [triggerKey, customerFiles.length]);
+
   const handlePresetChange = (id) => {
     setSelectedPresetId(id);
-    const next = EXAM_PRESETS.find((p) => p.id === id);
-    if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, next.photo, addDate, dateText);
-    if (signSrcCanvas) runSignProcess(signSrcCanvas, next.sign, cleanSignBg);
+    const nextBase = EXAM_PRESETS.find((p) => p.id === id);
+    const nextPhoto = id === 'custom' ? customSpec : nextBase.photo;
+    const nextSign = id === 'custom' ? customSpec : nextBase.sign;
+    if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, nextPhoto, addDate, dateText);
+    if (signSrcCanvas) runSignProcess(signSrcCanvas, nextSign, cleanSignBg);
   };
 
-  const handlePhotoUpload = async (file) => {
+  const handleCustomSpecChange = (field, val) => {
+    const num = Math.max(1, Number(val) || 1);
+    const updated = { ...customSpec, [field]: num };
+    setCustomSpec(updated);
+    if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, updated, addDate, dateText);
+    if (signSrcCanvas) runSignProcess(signSrcCanvas, updated, cleanSignBg);
+  };
+
+  const handleManualPhoto = async (file) => {
     if (!file) return;
     const canvas = await loadImageFileToCanvas(file, 2000);
     setPhotoSrcCanvas(canvas);
-    runPhotoProcess(canvas, preset.photo, addDate, dateText);
+    runPhotoProcess(canvas, effectivePhotoSpec, addDate, dateText);
   };
 
-  const handleSignUpload = async (file) => {
+  const handleManualSign = async (file) => {
     if (!file) return;
     const canvas = await loadImageFileToCanvas(file, 2000);
     setSignSrcCanvas(canvas);
-    runSignProcess(canvas, preset.sign, cleanSignBg);
+    runSignProcess(canvas, effectiveSignSpec, cleanSignBg);
   };
 
   const downloadBlob = (url, filename) => {
@@ -92,9 +146,8 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
 
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
-      {/* Glossy Tangerine Header Strip */}
       <div className="bg-gradient-to-r from-[#FFEDD5]/80 to-[#FFF7ED] border-b border-[#FED7AA]/60 px-4 py-3 flex items-center gap-3">
-        <PhotoCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
+        <PhotoCandyIcon className="w-10 h-10 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.photoTitle}
@@ -103,10 +156,9 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
         </div>
       </div>
 
-      <div className="p-3.5 sm:p-4 space-y-4">
-        {/* Step 1: Official-Styled Exam Emblem Pills */}
+      <div className="p-3.5 sm:p-4 space-y-3.5">
         <div>
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#EA580C] mb-2">
+          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#EA580C] mb-1.5">
             {t.selectExam}
           </div>
           <div className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-3 gap-2">
@@ -117,20 +169,16 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
                   key={p.id}
                   type="button"
                   onClick={() => handlePresetChange(p.id)}
-                  className={`p-2.5 rounded-2xl text-left transition-all cursor-pointer active:scale-95 flex items-center gap-2.5 ${
+                  className={`p-2 rounded-2xl text-left transition-all cursor-pointer active:scale-95 flex items-center gap-2 ${
                     active
-                      ? 'bg-[#EA580C] text-white shadow-[0_6px_16px_rgba(234,88,12,0.3)]'
+                      ? 'bg-[#EA580C] text-white shadow-[0_4px_12px_rgba(234,88,12,0.28)]'
                       : 'bg-[#F8FAFC] border border-[#E2E8F0] text-[#0F172A] hover:border-[#FB923C]'
                   }`}
                 >
                   <ExamEmblem id={p.id} />
                   <div className="min-w-0">
                     <div className="text-xs font-extrabold leading-tight truncate">{p.label}</div>
-                    <div
-                      className={`text-[10px] font-semibold mt-0.5 truncate ${
-                        active ? 'text-[#FFEDD5]' : 'text-[#64748B]'
-                      }`}
-                    >
+                    <div className={`text-[10px] font-semibold mt-0.5 truncate ${active ? 'text-[#FFEDD5]' : 'text-[#64748B]'}`}>
                       {p.photo.desc}
                     </div>
                   </div>
@@ -138,9 +186,51 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
               );
             })}
           </div>
+          <p className="text-[11px] font-medium text-[#64748B] mt-2 px-1">{basePreset.note}</p>
         </div>
 
-        {/* Step 2: Big Photo & Sign Cards */}
+        {/* Custom / Fix Rejected Upload Controls */}
+        {selectedPresetId === 'custom' && (
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 p-3 bg-[#FFF7ED] border border-[#FDBA74] rounded-2xl">
+            <label className="text-[11px] font-bold text-[#9A3412]">
+              Width (px)
+              <input
+                type="number"
+                value={customSpec.width}
+                onChange={(e) => handleCustomSpecChange('width', e.target.value)}
+                className="mt-1 w-full px-2.5 py-1.5 bg-white border border-[#FDBA74] rounded-lg text-xs font-bold text-[#0F172A]"
+              />
+            </label>
+            <label className="text-[11px] font-bold text-[#9A3412]">
+              Height (px)
+              <input
+                type="number"
+                value={customSpec.height}
+                onChange={(e) => handleCustomSpecChange('height', e.target.value)}
+                className="mt-1 w-full px-2.5 py-1.5 bg-white border border-[#FDBA74] rounded-lg text-xs font-bold text-[#0F172A]"
+              />
+            </label>
+            <label className="text-[11px] font-bold text-[#9A3412]">
+              Min KB
+              <input
+                type="number"
+                value={customSpec.minKB}
+                onChange={(e) => handleCustomSpecChange('minKB', e.target.value)}
+                className="mt-1 w-full px-2.5 py-1.5 bg-white border border-[#FDBA74] rounded-lg text-xs font-bold text-[#0F172A]"
+              />
+            </label>
+            <label className="text-[11px] font-bold text-[#9A3412]">
+              Max KB
+              <input
+                type="number"
+                value={customSpec.maxKB}
+                onChange={(e) => handleCustomSpecChange('maxKB', e.target.value)}
+                className="mt-1 w-full px-2.5 py-1.5 bg-white border border-[#FDBA74] rounded-lg text-xs font-bold text-[#0F172A]"
+              />
+            </label>
+          </div>
+        )}
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           {/* Photo Card */}
           <div className="border border-[#E2E8F0] rounded-2xl p-3.5 bg-[#F8FAFC] flex flex-col gap-2.5">
@@ -148,13 +238,13 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
               <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
                 <Camera className="w-4 h-4 text-[#EA580C]" /> Photo
               </span>
-              <span className="text-[10px] font-bold text-[#64748B]">{preset.photo.desc}</span>
+              <span className="text-[10px] font-bold text-[#64748B]">{effectivePhotoSpec.desc}</span>
             </div>
 
             <button
               type="button"
               onClick={() => photoInputRef.current?.click()}
-              className="w-full py-3 px-4 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] shadow-xs text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
+              className="w-full py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
             >
               {t.uploadPhoto}
             </button>
@@ -164,7 +254,7 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
               accept="image/*"
               className="hidden"
               onChange={(e) => {
-                handlePhotoUpload(e.target.files?.[0]);
+                handleManualPhoto(e.target.files?.[0]);
                 e.target.value = '';
               }}
             />
@@ -176,7 +266,7 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
                 onChange={(e) => {
                   const next = e.target.checked;
                   setAddDate(next);
-                  if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, preset.photo, next, dateText);
+                  if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, effectivePhotoSpec, next, dateText);
                 }}
                 className="w-4 h-4 accent-[#EA580C] rounded"
               />
@@ -192,33 +282,14 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
                   onChange={(e) => {
                     const val = e.target.value;
                     setDateText(val);
-                    if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, preset.photo, true, val);
+                    if (photoSrcCanvas) runPhotoProcess(photoSrcCanvas, effectivePhotoSpec, true, val);
                   }}
                   className="flex-1 px-3 py-1.5 text-xs font-bold bg-white border border-[#CBD5E1] rounded-xl"
                 />
               </div>
             )}
 
-            {photoResult && (
-              <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col items-center">
-                <img
-                  src={photoResult.previewUrl}
-                  alt="Formatted Exam Photo"
-                  className="h-32 w-auto border border-[#CBD5E1] rounded-xl bg-white object-contain"
-                />
-                <div className="text-xs font-extrabold text-[#059669] mt-1.5">
-                  ✓ {photoResult.width}×{photoResult.height}px • {photoResult.sizeKB} KB
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => downloadBlob(photoResult.previewUrl, `${selectedPresetId}-photo.jpg`)}
-                  className="mt-2 w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm"
-                >
-                  <Download className="w-4 h-4" /> {t.downloadPhoto}
-                </button>
-              </div>
-            )}
+            {photoResult && <ImageResultBlock result={photoResult} busy={busy} label={t.downloadPhoto} onDownload={() => downloadBlob(photoResult.previewUrl, `${selectedPresetId}-photo.jpg`)} />}
           </div>
 
           {/* Signature Card */}
@@ -227,13 +298,13 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
               <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
                 <PenTool className="w-4 h-4 text-[#EA580C]" /> Signature
               </span>
-              <span className="text-[10px] font-bold text-[#64748B]">{preset.sign.desc}</span>
+              <span className="text-[10px] font-bold text-[#64748B]">{effectiveSignSpec.desc}</span>
             </div>
 
             <button
               type="button"
               onClick={() => signInputRef.current?.click()}
-              className="w-full py-3 px-4 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] shadow-xs text-xs sm:text-sm font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
+              className="w-full py-2.5 px-3 rounded-2xl bg-white hover:bg-[#FFF7ED] border border-[#FDBA74] text-xs font-extrabold text-[#0F172A] cursor-pointer active:scale-95 transition-all"
             >
               {t.uploadSign}
             </button>
@@ -243,7 +314,7 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
               accept="image/*"
               className="hidden"
               onChange={(e) => {
-                handleSignUpload(e.target.files?.[0]);
+                handleManualSign(e.target.files?.[0]);
                 e.target.value = '';
               }}
             />
@@ -255,36 +326,59 @@ export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
                 onChange={(e) => {
                   const next = e.target.checked;
                   setCleanSignBg(next);
-                  if (signSrcCanvas) runSignProcess(signSrcCanvas, preset.sign, next);
+                  if (signSrcCanvas) runSignProcess(signSrcCanvas, effectiveSignSpec, next);
                 }}
                 className="w-4 h-4 accent-[#EA580C] rounded"
               />
               <span>{t.cleanSignBg}</span>
             </label>
 
-            {signResult && (
-              <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col items-center">
-                <img
-                  src={signResult.previewUrl}
-                  alt="Formatted Signature"
-                  className="h-24 w-full border border-[#CBD5E1] rounded-xl bg-white object-contain p-1.5"
-                />
-                <div className="text-xs font-extrabold text-[#059669] mt-1.5">
-                  ✓ {signResult.width}×{signResult.height}px • {signResult.sizeKB} KB
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => downloadBlob(signResult.previewUrl, `${selectedPresetId}-signature.jpg`)}
-                  className="mt-2 w-full py-2.5 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm"
-                >
-                  <Download className="w-4 h-4" /> {t.downloadSign}
-                </button>
-              </div>
-            )}
+            {signResult && <ImageResultBlock result={signResult} busy={busy} label={t.downloadSign} onDownload={() => downloadBlob(signResult.previewUrl, `${selectedPresetId}-signature.jpg`)} />}
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ImageResultBlock({ result, busy, label, onDownload }) {
+  const ok = result.validation?.passed;
+  return (
+    <div className="pt-2.5 border-t border-[#E2E8F0] flex flex-col items-center">
+      <img
+        src={result.previewUrl}
+        alt="Formatted Preview"
+        className="max-h-28 w-auto border border-[#CBD5E1] rounded-xl bg-white object-contain p-1"
+      />
+      <div
+        className={`mt-2 text-xs font-extrabold inline-flex items-center gap-1 ${
+          ok ? 'text-[#059669]' : 'text-[#B45309]'
+        }`}
+      >
+        {ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
+        <span>
+          {result.width}×{result.height}px • {result.sizeKB} KB
+        </span>
+      </div>
+
+      {!ok && result.validation?.issues?.length > 0 && (
+        <div className="mt-1.5 w-full bg-[#FFFBEB] border border-[#FCD34D] rounded-xl p-2 text-[11px] font-semibold text-[#92400E] space-y-0.5">
+          {result.validation.issues.map((iss, idx) => (
+            <div key={idx}>• {iss}</div>
+          ))}
+        </div>
+      )}
+
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onDownload}
+        className={`mt-2 w-full py-2.5 px-4 rounded-2xl text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm ${
+          ok ? 'bg-gradient-to-r from-[#10B981] to-[#059669]' : 'bg-[#D97706] hover:bg-[#B45309]'
+        }`}
+      >
+        <Download className="w-4 h-4" /> {label}
+      </button>
     </div>
   );
 }

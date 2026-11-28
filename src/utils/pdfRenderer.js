@@ -1,51 +1,71 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.mjs?url';
 
-// Bundled locally via Vite so it satisfies Chrome Extension CSP (zero external CDN calls)
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
 
 /**
- * Renders pages of a PDF File/ArrayBuffer into HTMLCanvasElements.
- * Supports password-protected e-Aadhaar PDFs.
+ * Opens a PDF safely without rendering pages yet.
+ * Handles password-protected PDFs uniformly across all tools.
  */
-export async function renderPdfToCanvases(file, password = '', scale = 2.5, maxPages = 10) {
+export async function openPdfDocument(file, password = '') {
   const arrayBuffer = await file.arrayBuffer();
   const loadingTask = pdfjsLib.getDocument({
     data: new Uint8Array(arrayBuffer),
     password: password || undefined,
   });
 
-  let pdf;
   try {
-    pdf = await loadingTask.promise;
+    const pdf = await loadingTask.promise;
+    return { needsPassword: false, pdf, totalPages: pdf.numPages };
   } catch (err) {
     if (err?.name === 'PasswordException') {
-      return { needsPassword: true, incorrect: err.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD };
+      return {
+        needsPassword: true,
+        incorrect: err.code === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD,
+      };
     }
     throw err;
   }
+}
 
-  const canvases = [];
-  const totalPages = Math.min(pdf.numPages, maxPages);
+/**
+ * Renders ONE single page from an open PDFDocumentProxy into an HTMLCanvasElement.
+ */
+export async function renderSinglePdfPage(pdf, pageNum, scale = 2.0) {
+  const page = await pdf.getPage(pageNum);
+  const viewport = page.getViewport({ scale });
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.floor(viewport.width);
+  canvas.height = Math.floor(viewport.height);
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  await page.render({ canvasContext: ctx, viewport }).promise;
+  return canvas;
+}
 
-  for (let i = 1; i <= totalPages; i++) {
-    const page = await pdf.getPage(i);
-    const viewport = page.getViewport({ scale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.floor(viewport.width);
-    canvas.height = Math.floor(viewport.height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    await page.render({ canvasContext: ctx, viewport }).promise;
-    canvases.push(canvas);
+/**
+ * Renders pages of a PDF up to an explicit caller limit (default: ALL pages, never silent truncation).
+ */
+export async function renderPdfToCanvases(file, password = '', scale = 2.5, limitPages = null) {
+  const opened = await openPdfDocument(file, password);
+  if (opened.needsPassword) {
+    return opened;
   }
 
-  return { needsPassword: false, canvases, totalPages: pdf.numPages };
+  const { pdf, totalPages } = opened;
+  const count = limitPages ? Math.min(totalPages, limitPages) : totalPages;
+  const canvases = [];
+
+  for (let i = 1; i <= count; i++) {
+    canvases.push(await renderSinglePdfPage(pdf, i, scale));
+  }
+
+  return { needsPassword: false, canvases, totalPages, includedPages: canvases.length };
 }
 
 /**
  * Loads an Image File into an HTMLCanvasElement.
  */
-export function loadImageFileToCanvas(file, maxDimension = 3000) {
+export function loadImageFileToCanvas(file, maxDimension = 2600) {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -64,9 +84,9 @@ export function loadImageFileToCanvas(file, maxDimension = 3000) {
       URL.revokeObjectURL(url);
       resolve(canvas);
     };
-    img.onerror = (e) => {
+    img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error('Failed to load image'));
+      reject(new Error(`Failed to load image: ${file.name}`));
     };
     img.src = url;
   });

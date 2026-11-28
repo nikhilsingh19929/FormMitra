@@ -1,10 +1,12 @@
 /**
- * FormMitra Semantic Form Filler (Runs only when operator clicks "1-Click Fill Open Portal")
- * Strictly scopes labels per-input (prevents cross-column table leakage) and supports radio buttons + selects + Aadhaar UID.
+ * FormMitra Semantic Form Filler (Strict Matching, Preserve Existing Values, & Undo Support)
+ * Never overwrites already-filled boxes unless replaceExisting is true.
+ * Never touches passwords, OTPs, CAPTCHAs, billing/mother/school fields.
  */
 (function () {
   if (window.__formMitraInjected) return;
   window.__formMitraInjected = true;
+  window.__formMitraUndoStack = [];
 
   function getDirectElementLabel(el) {
     const parts = [];
@@ -19,7 +21,6 @@
       parts.push(el.previousElementSibling.innerText);
     }
 
-    // Table cell scoping: check own <td> text or immediate previous <td>/<th> label cell
     const td = el.closest('td');
     if (td) {
       const inputsInTd = td.querySelectorAll('input:not([type="hidden"]), select, textarea');
@@ -33,10 +34,11 @@
         }
       }
     } else {
-      // Div/flex scoping: only inherit parent text if parent wraps a single field
       const group = el.closest('.form-group, .field, .input-group, div');
       if (group) {
-        const inputsInGroup = group.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), select, textarea');
+        const inputsInGroup = group.querySelectorAll(
+          'input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), select, textarea'
+        );
         if (inputsInGroup.length === 1 && group.innerText.trim().length < 90) {
           parts.push(group.innerText);
         }
@@ -51,11 +53,12 @@
   }
 
   function setNativeValue(el, value) {
-    const proto = el.tagName === 'TEXTAREA'
-      ? window.HTMLTextAreaElement.prototype
-      : el.tagName === 'SELECT'
-        ? window.HTMLSelectElement.prototype
-        : window.HTMLInputElement.prototype;
+    const proto =
+      el.tagName === 'TEXTAREA'
+        ? window.HTMLTextAreaElement.prototype
+        : el.tagName === 'SELECT'
+          ? window.HTMLSelectElement.prototype
+          : window.HTMLInputElement.prototype;
 
     const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
     if (descriptor && descriptor.set) {
@@ -83,10 +86,10 @@
     return false;
   }
 
-  function flashHighlight(el) {
+  function flashHighlight(el, color = '#ECFDF5') {
     const target = el.type === 'radio' ? el.closest('label') || el.parentElement || el : el;
     const prevBg = target.style.backgroundColor;
-    target.style.backgroundColor = '#ECFDF5';
+    target.style.backgroundColor = color;
     target.style.transition = 'background-color 0.4s ease';
     setTimeout(() => {
       target.style.backgroundColor = prevBg;
@@ -94,11 +97,38 @@
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === 'FORMMITRA_UNDO') {
+      const lastBatch = window.__formMitraUndoStack.pop();
+      if (!lastBatch || !lastBatch.length) {
+        sendResponse({ ok: false, undoneCount: 0 });
+        return;
+      }
+      let undoneCount = 0;
+      lastBatch.forEach((item) => {
+        if (!item.el || !document.contains(item.el)) return;
+        if (item.type === 'radio') {
+          item.el.checked = item.prevChecked;
+          item.el.dispatchEvent(new Event('change', { bubbles: true }));
+        } else {
+          setNativeValue(item.el, item.prevValue);
+        }
+        flashHighlight(item.el, '#FEF3C7');
+        undoneCount++;
+      });
+      sendResponse({ ok: true, undoneCount });
+      return;
+    }
+
     if (msg?.type !== 'FORMMITRA_FILL' || !msg.payload) return;
 
     const d = msg.payload;
+    const replaceExisting = Boolean(msg.replaceExisting);
     const inputs = document.querySelectorAll('input, textarea, select');
+
     let filledCount = 0;
+    let preservedCount = 0;
+    const batchUndo = [];
+    const filledRadioGroups = new Set();
 
     inputs.forEach((el) => {
       if (el.disabled || el.readOnly) return;
@@ -109,16 +139,30 @@
 
       const label = getDirectElementLabel(el);
 
-      // Security & anti-spam exclusions
-      if (/(captcha|otp|cvv|card|password|security\s*code|verification\s*code)/i.test(label)) {
+      // Security & non-applicant exclusions (must stop early, never fall through!)
+      if (/\b(captcha|otp|cvv|card|password|security\s*code|verification\s*code|billing|company|firm|organization|school|college|exam|bank|nominee|emergency|mother|mata)\b/i.test(label)) {
         return;
       }
 
-      // Handle Radio Buttons (Gender)
+      // Radio Buttons (Gender — strict word boundary on \bling\b!)
       if (type === 'radio') {
         const nameAndGroup = ((el.name || '') + ' ' + label).toLowerCase();
-        if (/(gender|sex|ling)/i.test(nameAndGroup) && d.gender) {
-          const gTarget = d.gender.toLowerCase(); // 'male' | 'female' | 'transgender'
+        if (/\b(gender|sex|ling)\b/i.test(nameAndGroup) && d.gender) {
+          const groupKey = el.name || nameAndGroup;
+          if (filledRadioGroups.has(groupKey)) return;
+
+          if (!replaceExisting && el.name) {
+            const existingChecked = document.querySelector(
+              `input[type="radio"][name="${CSS.escape(el.name)}"]:checked`
+            );
+            if (existingChecked) {
+              preservedCount++;
+              filledRadioGroups.add(groupKey);
+              return;
+            }
+          }
+
+          const gTarget = d.gender.toLowerCase();
           const radioVal = (el.value || '').toLowerCase().trim();
           const radioLbl = (el.closest('label')?.innerText || '').toLowerCase().trim();
 
@@ -127,53 +171,78 @@
             radioVal === gTarget ||
             (gTarget === 'male' && (radioVal === 'm' || /\bmale\b/.test(radioLbl))) ||
             (gTarget === 'female' && (radioVal === 'f' || /\bfemale\b/.test(radioLbl))) ||
-            (gTarget === 'transgender' && (radioVal === 't' || radioVal === 'o' || /transgender/.test(radioLbl)));
+            (gTarget === 'transgender' && (radioVal === 't' || radioVal === 'o' || /\btransgender\b/.test(radioLbl)));
 
           if (isMatch) {
+            batchUndo.push({ el, type: 'radio', prevChecked: el.checked });
             el.checked = true;
             el.dispatchEvent(new Event('change', { bubbles: true }));
             el.dispatchEvent(new Event('click', { bubbles: true }));
             flashHighlight(el);
             filledCount++;
+            filledRadioGroups.add(groupKey);
           }
         }
         return;
       }
 
+      // Preserve non-empty fields unless operator explicitly chose replaceExisting
+      const currentVal = (el.value || '').trim();
+      const isUnselectedSelect = el.tagName === 'SELECT' && (!currentVal || el.selectedIndex === 0 && !currentVal);
+      if (!replaceExisting && currentVal.length > 0 && !isUnselectedSelect) {
+        preservedCount++;
+        return;
+      }
+
       let valueToFill = '';
 
-      if (/(father|pita|guardian)/i.test(label) && d.fatherName) {
+      // Relation fields MUST match & terminate cleanly even when value is missing (prevents falling back to Applicant Name!)
+      if (/\b(father|pita|guardian|parent)\b/i.test(label)) {
+        if (!d.fatherName) return;
         valueToFill = d.fatherName;
-      } else if (/(husband|spouse|pati)/i.test(label) && d.husbandName) {
+      } else if (/\b(husband|spouse|pati|wife)\b/i.test(label)) {
+        if (!d.husbandName) return;
         valueToFill = d.husbandName;
-      } else if (/(mother|mata)/i.test(label)) {
-        // Do not overwrite mother's name with applicant or father's name
-        return;
-      } else if (/(aadhaar|aadhar|\buid\b)/i.test(label) && d.aadhaarNumber) {
+      } else if (/\b(aadhaar|aadhar|uid)\b/i.test(label)) {
+        if (!d.aadhaarNumber) return;
         valueToFill = d.aadhaarNumber.replace(/\s+/g, '');
-      } else if (/(pin\s*code|pincode|postal|zip)/i.test(label) && d.pincode) {
+      } else if (/\b(pincode|pin\s*code|postal|zip)\b/i.test(label)) {
+        if (!d.pincode) return;
         valueToFill = d.pincode;
-      } else if (/(dob|date of birth|birth\s*date|janm)/i.test(label) && d.dob) {
+      } else if (/\b(dob|date\s*of\s*birth|birth\s*date|janm)\b/i.test(label)) {
+        if (!d.dob) return;
         if (type === 'date' && /^\d{2}-\d{2}-\d{4}$/.test(d.dob)) {
           const [dd, mm, yyyy] = d.dob.split('-');
           valueToFill = `${yyyy}-${mm}-${dd}`;
         } else {
           valueToFill = d.dob;
         }
-      } else if (/(gender|sex|ling)/i.test(label) && d.gender) {
+      } else if (/\b(gender|sex|ling)\b/i.test(label)) {
+        if (!d.gender) return;
         valueToFill = d.gender;
-      } else if (/(district|jila|zila)/i.test(label) && d.district) {
+      } else if (/\b(district|jila|zila)\b/i.test(label)) {
+        if (!d.district) return;
         valueToFill = d.district;
-      } else if (/(state|rajya)/i.test(label) && d.state) {
+      } else if (/\b(state|rajya)\b/i.test(label)) {
+        if (!d.state) return;
         valueToFill = d.state;
-      } else if (/(address|pata|street|house|locality)/i.test(label) && d.fullAddress) {
+      } else if (/\b(address\s*line\s*2|addr\s*2|address2|landmark)\b/i.test(label)) {
+        // Line 2 gets landmark/locality only, never duplicate fullAddress from Line 1!
+        valueToFill = d.landmark || d.locality || '';
+        if (!valueToFill) return;
+      } else if (/\b(address\s*line\s*3|addr\s*3|address3)\b/i.test(label)) {
+        return;
+      } else if (/\b(address|address\s*line\s*1|addr\s*1|address1|pata|street|house)\b/i.test(label)) {
+        if (!d.fullAddress) return;
         valueToFill = d.fullAddress;
-      } else if (/(candidate|applicant|full\s*name|your\s*name|\bname\b|naam)/i.test(label) && !/(school|college|exam|bank)/i.test(label) && d.name) {
+      } else if (/\b(candidate|applicant|full\s*name|your\s*name|name|naam)\b/i.test(label)) {
+        if (!d.name) return;
         valueToFill = d.name;
       }
 
       if (!valueToFill) return;
 
+      const prevValue = el.value;
       let success = false;
       if (el.tagName === 'SELECT') {
         success = matchSelectOption(el, valueToFill);
@@ -183,11 +252,22 @@
       }
 
       if (success) {
+        batchUndo.push({ el, type: el.tagName.toLowerCase(), prevValue });
         filledCount++;
         flashHighlight(el);
       }
     });
 
-    sendResponse({ ok: true, filledCount });
+    if (batchUndo.length > 0) {
+      window.__formMitraUndoStack.push(batchUndo);
+    }
+
+    sendResponse({
+      ok: filledCount > 0,
+      filledCount,
+      preservedCount,
+      canUndo: window.__formMitraUndoStack.length > 0,
+      reason: filledCount === 0 ? 'no_matching_fields' : undefined,
+    });
   });
 })();

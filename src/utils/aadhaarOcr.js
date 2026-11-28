@@ -10,13 +10,34 @@ const INDIAN_STATES = [
   'Puducherry', 'Dadra and Nagar Haveli', 'Daman and Diu', 'Lakshadweep',
 ];
 
-/**
- * Enhances B&W Xerox scans and dim camera photos:
- * Upscales, converts to grayscale, stretches contrast between dark toner & gray paper,
- * and cleans speckle noise for maximum OCR readability.
- */
+// Persistent warm singleton OCR worker across repeated customer scans
+let warmWorkerPromise = null;
+let currentProgressCb = null;
+
+async function getWarmWorker() {
+  if (!warmWorkerPromise) {
+    const isExt = typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
+    const base = isExt ? chrome.runtime.getURL('tesseract/') : '/tesseract/';
+
+    warmWorkerPromise = createWorker('eng', 1, {
+      workerPath: `${base}worker.min.js`,
+      corePath: `${base}tesseract-core-lstm.wasm.js`,
+      workerBlobURL: false,
+      logger: (m) => {
+        if (m.status === 'recognizing text' && currentProgressCb) {
+          currentProgressCb(Math.round((m.progress || 0) * 100));
+        }
+      },
+    }).catch((err) => {
+      warmWorkerPromise = null;
+      throw err;
+    });
+  }
+  return warmWorkerPromise;
+}
+
 export function preprocessForXeroxOcr(sourceCanvas) {
-  const minWidth = 1600;
+  const minWidth = 1500;
   const scale = sourceCanvas.width < minWidth ? minWidth / sourceCanvas.width : 1;
   const out = document.createElement('canvas');
   out.width = Math.round(sourceCanvas.width * scale);
@@ -32,7 +53,6 @@ export function preprocessForXeroxOcr(sourceCanvas) {
   const imgData = ctx.getImageData(0, 0, out.width, out.height);
   const d = imgData.data;
 
-  // Sample luminance histogram for adaptive Xerox contrast stretch
   const lums = [];
   const step = Math.max(4, Math.floor(d.length / 8000) * 4);
   for (let i = 0; i < d.length; i += step) {
@@ -46,7 +66,7 @@ export function preprocessForXeroxOcr(sourceCanvas) {
   for (let i = 0; i < d.length; i += 4) {
     const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
     let norm = ((lum - blackPoint) / range) * 255;
-    if (norm > 215) norm = 255; // clean grey photocopy paper to pure white
+    if (norm > 215) norm = 255;
     if (norm < 0) norm = 0;
     d[i] = d[i + 1] = d[i + 2] = norm;
   }
@@ -55,9 +75,6 @@ export function preprocessForXeroxOcr(sourceCanvas) {
   return out;
 }
 
-/**
- * Parses raw OCR text from Aadhaar Front/Back/Combined Xerox or Camera Photo.
- */
 export function parseAadhaarOcrText(rawText) {
   const lines = rawText
     .split(/\r?\n/)
@@ -66,14 +83,12 @@ export function parseAadhaarOcrText(rawText) {
 
   const joined = lines.join('\n');
 
-  // 1. Aadhaar 12-digit number (skip 16-digit VID)
   let aadhaarNumber = '';
   const uidMatch = joined.match(/(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/);
   if (uidMatch) {
     aadhaarNumber = uidMatch[1].replace(/\D/g, '').replace(/(\d{4})(?=\d)/g, '$1 ');
   }
 
-  // 2. Date of Birth / Year of Birth
   let dob = '';
   let dobLineIdx = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -92,7 +107,6 @@ export function parseAadhaarOcrText(rawText) {
     }
   }
 
-  // 3. Gender
   let gender = '';
   const genderM = joined.match(/\b(FEMALE|MALE|TRANSGENDER)\b/i);
   if (genderM) {
@@ -100,7 +114,6 @@ export function parseAadhaarOcrText(rawText) {
     gender = g === 'MALE' ? 'Male' : g === 'FEMALE' ? 'Female' : 'Transgender';
   }
 
-  // 4. Name (cleanest English name line immediately before DOB, ignoring Govt headers)
   let name = '';
   const ignorePattern = /(government|india|unique|identification|authority|aadhaar|mera|pehchan|enroll|download|vid|address|male|female|birth)/i;
   if (dobLineIdx > 0) {
@@ -117,7 +130,6 @@ export function parseAadhaarOcrText(rawText) {
       }
     }
   }
-  // Secondary name fallback if DOB wasn't detected cleanly
   if (!name) {
     for (const l of lines) {
       const candidate = l.replace(/[^A-Za-z\s\.]/g, '').trim();
@@ -134,7 +146,6 @@ export function parseAadhaarOcrText(rawText) {
     }
   }
 
-  // 5. Care Of (C/O, S/O, D/O, W/O — tolerating Xerox '0' misreads like C0, S0)
   let careOf = '';
   let careOfRaw = '';
   const coMatch = joined.match(/(?:^|\n|\s)((?:C|S|D|W)\s*[\/\\]?\s*[O0]\s*[:\-]?\s*[A-Za-z][A-Za-z\s\.]{2,42})/i);
@@ -143,12 +154,10 @@ export function parseAadhaarOcrText(rawText) {
     careOf = careOfRaw.replace(/^(C|S|D|W)\s*[\/\\]?\s*[O0]\s*[:\-]?\s*/i, '').trim();
   }
 
-  // 6. Pincode (6-digit starting 1-8)
   let pincode = '';
   const pinMatch = joined.match(/\b([1-8]\d{5})\b/);
   if (pinMatch) pincode = pinMatch[1];
 
-  // 7. State
   let state = '';
   for (const st of INDIAN_STATES) {
     if (new RegExp(`\\b${st}\\b`, 'i').test(joined)) {
@@ -157,7 +166,6 @@ export function parseAadhaarOcrText(rawText) {
     }
   }
 
-  // 8. Address block (from "Address" or C/O line down to Pincode)
   let fullAddress = '';
   const addrStartIdx = lines.findIndex((l) =>
     /address\s*:|^(?:C|S|D|W)\s*[\/\\]?\s*[O0]\b/i.test(l)
@@ -176,7 +184,6 @@ export function parseAadhaarOcrText(rawText) {
     fullAddress = addrLines.join(', ').replace(/,\s*,/g, ', ').trim();
   }
 
-  // Extract district from comma parts before State if possible
   let district = '';
   if (fullAddress && state) {
     const parts = fullAddress.split(',').map((s) => s.trim());
@@ -205,32 +212,21 @@ export function parseAadhaarOcrText(rawText) {
 }
 
 /**
- * Runs local WASM Tesseract OCR across one or more canvases (using local worker/core in extension mode).
+ * Runs OCR using the persistent warm singleton worker across canvases.
  */
-export async function extractAadhaarViaOcr(canvases, onProgress) {
-  const isExt = typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
-  const base = isExt ? chrome.runtime.getURL('tesseract/') : '/tesseract/';
+export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
+  currentProgressCb = onProgress || null;
+  const worker = await getWarmWorker();
 
-  const worker = await createWorker('eng', 1, {
-    workerPath: `${base}worker.min.js`,
-    corePath: `${base}tesseract-core-lstm.wasm.js`,
-    workerBlobURL: false,
-    logger: (m) => {
-      if (m.status === 'recognizing text' && onProgress) {
-        onProgress(Math.round((m.progress || 0) * 100));
-      }
-    },
-  });
-
-  try {
-    let combinedText = '';
-    for (const canvas of canvases) {
-      const enhanced = preprocessForXeroxOcr(canvas);
-      const { data } = await worker.recognize(enhanced);
-      combinedText += '\n' + (data?.text || '');
-    }
-    return parseAadhaarOcrText(combinedText);
-  } finally {
-    await worker.terminate();
+  let combinedText = '';
+  for (const canvas of canvases) {
+    if (shouldAbort?.()) throw new Error('ABORTED');
+    const enhanced = preprocessForXeroxOcr(canvas);
+    const { data } = await worker.recognize(enhanced);
+    enhanced.width = 0;
+    enhanced.height = 0;
+    combinedText += '\n' + (data?.text || '');
   }
+  currentProgressCb = null;
+  return parseAadhaarOcrText(combinedText);
 }

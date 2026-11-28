@@ -1,10 +1,10 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Printer, Upload, Download } from 'lucide-react';
-import { loadImageFileToCanvas, renderPdfToCanvases } from '../utils/pdfRenderer';
+import { Printer, Upload, Download, ArrowLeftRight } from 'lucide-react';
+import { loadImageFileToCanvas, openPdfDocument, renderSinglePdfPage } from '../utils/pdfRenderer';
 import { buildPvcPrintSheet } from '../utils/pvcSheet';
 import { PvcCandyIcon } from './AppIcons';
 
-export default function PvcPrintTool({ t, initialCanvases }) {
+export default function PvcPrintTool({ t, customerFiles, triggerKey, onNeedPassword }) {
   const [frontCanvas, setFrontCanvas] = useState(null);
   const [backCanvas, setBackCanvas] = useState(null);
   const [frontPreview, setFrontPreview] = useState('');
@@ -16,32 +16,63 @@ export default function PvcPrintTool({ t, initialCanvases }) {
   const frontRef = useRef(null);
   const backRef = useRef(null);
 
+  const loadEntryToCanvas = async (entry) => {
+    const file = entry.file || entry;
+    if (entry.isPdf || file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      const opened = await openPdfDocument(file, entry.password || '');
+      if (opened.needsPassword) {
+        onNeedPassword?.(entry.id, file.name, opened.incorrect);
+        return null;
+      }
+      return await renderSinglePdfPage(opened.pdf, 1, 2.5);
+    }
+    return await loadImageFileToCanvas(file, 2000);
+  };
+
   useEffect(() => {
-    if (!initialCanvases?.length) return;
-    const f = initialCanvases[0];
-    const b = initialCanvases[1] || null;
-    setFrontCanvas(f);
-    setFrontPreview(f.toDataURL('image/jpeg', 0.75));
-    if (b) {
-      setBackCanvas(b);
-      setBackPreview(b.toDataURL('image/jpeg', 0.75));
+    if (!customerFiles?.length) {
+      setFrontCanvas(null);
+      setBackCanvas(null);
+      setFrontPreview('');
+      setBackPreview('');
+      setPdfOut(null);
+      return;
     }
-    buildPvcPrintSheet(f, b, enhance).then(setPdfOut);
+
+    let cancelled = false;
+    (async () => {
+      const c0 = await loadEntryToCanvas(customerFiles[0]);
+      if (cancelled || !c0) return;
+      const c1 = customerFiles[1] ? await loadEntryToCanvas(customerFiles[1]) : null;
+      if (cancelled) return;
+
+      setFrontCanvas(c0);
+      setFrontPreview(c0.toDataURL('image/jpeg', 0.75));
+      if (c1) {
+        setBackCanvas(c1);
+        setBackPreview(c1.toDataURL('image/jpeg', 0.75));
+      } else {
+        setBackCanvas(null);
+        setBackPreview('');
+      }
+      const res = await buildPvcPrintSheet(c0, c1, enhance);
+      if (!cancelled) setPdfOut(res);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialCanvases]);
+  }, [triggerKey, customerFiles.length]);
 
-  const loadSide = async (file, side) => {
+  const loadManualSide = async (file, side) => {
     if (!file) return;
-    let canvas;
-    if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-      const res = await renderPdfToCanvases(file, '', 2.5, 1);
-      if (res.needsPassword || !res.canvases?.length) return;
-      canvas = res.canvases[0];
-    } else {
-      canvas = await loadImageFileToCanvas(file, 2000);
-    }
-
+    const canvas = await loadEntryToCanvas({ file, password: '' });
+    if (!canvas) return;
     const preview = canvas.toDataURL('image/jpeg', 0.75);
+    const nextFront = side === 'front' ? canvas : frontCanvas;
+    const nextBack = side === 'back' ? canvas : backCanvas;
+
     if (side === 'front') {
       setFrontCanvas(canvas);
       setFrontPreview(preview);
@@ -49,7 +80,23 @@ export default function PvcPrintTool({ t, initialCanvases }) {
       setBackCanvas(canvas);
       setBackPreview(preview);
     }
-    setPdfOut(null);
+    const res = await buildPvcPrintSheet(nextFront, nextBack, enhance);
+    setPdfOut(res);
+  };
+
+  const handleSwap = async () => {
+    const fC = backCanvas;
+    const bC = frontCanvas;
+    const fP = backPreview;
+    const bP = frontPreview;
+    setFrontCanvas(fC);
+    setBackCanvas(bC);
+    setFrontPreview(fP);
+    setBackPreview(bP);
+    if (fC || bC) {
+      const res = await buildPvcPrintSheet(fC, bC, enhance);
+      setPdfOut(res);
+    }
   };
 
   const handleBuild = async () => {
@@ -65,15 +112,27 @@ export default function PvcPrintTool({ t, initialCanvases }) {
 
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
-      {/* Glossy Mint Header Strip */}
-      <div className="bg-gradient-to-r from-[#D1FAE5]/80 to-[#ECFDF5] border-b border-[#A7F3D0]/60 px-4 py-3 flex items-center gap-3">
-        <PvcCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
-        <div className="min-w-0">
-          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
-            {t.pvcTitle}
-          </h2>
-          <p className="text-[11px] font-medium text-[#047857] mt-0.5 leading-snug">{t.pvcSub}</p>
+      <div className="bg-gradient-to-r from-[#D1FAE5]/80 to-[#ECFDF5] border-b border-[#A7F3D0]/60 px-4 py-3 flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <PvcCandyIcon className="w-10 h-10 shrink-0 drop-shadow-xs" />
+          <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
+              {t.pvcTitle}
+            </h2>
+            <p className="text-[11px] font-medium text-[#047857] mt-0.5 leading-snug">{t.pvcSub}</p>
+          </div>
         </div>
+
+        {(frontCanvas || backCanvas) && (
+          <button
+            type="button"
+            onClick={handleSwap}
+            className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-white border border-[#6EE7B7] text-[#047857] text-[11px] font-bold cursor-pointer"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span className="hidden xs:inline">{t.swapSides}</span>
+          </button>
+        )}
       </div>
 
       <div className="p-3.5 sm:p-4 space-y-3.5">
@@ -81,7 +140,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
           <button
             type="button"
             onClick={() => frontRef.current?.click()}
-            className="border-2 border-dashed border-[#6EE7B7] hover:border-[#059669] bg-[#F8FAFC] hover:bg-[#ECFDF5] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.98]"
+            className="border-2 border-dashed border-[#6EE7B7] hover:border-[#059669] bg-[#F8FAFC] hover:bg-[#ECFDF5] rounded-2xl p-3.5 text-center cursor-pointer transition-all"
           >
             <input
               ref={frontRef}
@@ -89,7 +148,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
               accept="image/*,.pdf"
               className="hidden"
               onChange={(e) => {
-                loadSide(e.target.files?.[0], 'front');
+                loadManualSide(e.target.files?.[0], 'front');
                 e.target.value = '';
               }}
             />
@@ -100,7 +159,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
                 <div className="w-10 h-10 rounded-2xl bg-[#D1FAE5] text-[#059669] flex items-center justify-center mx-auto mb-1.5">
                   <Upload className="w-5 h-5" />
                 </div>
-                <span className="text-xs sm:text-sm font-extrabold text-[#0F172A]">{t.uploadFront}</span>
+                <span className="text-xs font-extrabold text-[#0F172A]">{t.uploadFront}</span>
               </div>
             )}
           </button>
@@ -108,7 +167,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
           <button
             type="button"
             onClick={() => backRef.current?.click()}
-            className="border-2 border-dashed border-[#6EE7B7] hover:border-[#059669] bg-[#F8FAFC] hover:bg-[#ECFDF5] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.98]"
+            className="border-2 border-dashed border-[#6EE7B7] hover:border-[#059669] bg-[#F8FAFC] hover:bg-[#ECFDF5] rounded-2xl p-3.5 text-center cursor-pointer transition-all"
           >
             <input
               ref={backRef}
@@ -116,7 +175,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
               accept="image/*,.pdf"
               className="hidden"
               onChange={(e) => {
-                loadSide(e.target.files?.[0], 'back');
+                loadManualSide(e.target.files?.[0], 'back');
                 e.target.value = '';
               }}
             />
@@ -127,7 +186,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
                 <div className="w-10 h-10 rounded-2xl bg-[#D1FAE5] text-[#059669] flex items-center justify-center mx-auto mb-1.5">
                   <Upload className="w-5 h-5" />
                 </div>
-                <span className="text-xs sm:text-sm font-extrabold text-[#0F172A]">{t.uploadBack}</span>
+                <span className="text-xs font-extrabold text-[#0F172A]">{t.uploadBack}</span>
               </div>
             )}
           </button>
@@ -138,20 +197,21 @@ export default function PvcPrintTool({ t, initialCanvases }) {
             type="checkbox"
             checked={enhance}
             onChange={(e) => {
-              setEnhance(e.target.checked);
-              setPdfOut(null);
+              const next = e.target.checked;
+              setEnhance(next);
+              if (frontCanvas || backCanvas) buildPvcPrintSheet(frontCanvas, backCanvas, next).then(setPdfOut);
             }}
             className="w-4 h-4 accent-[#059669] rounded"
           />
           <span>{t.enhanceScan}</span>
         </label>
 
-        <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+        <div className="flex flex-col sm:flex-row gap-2.5">
           <button
             type="button"
             disabled={(!frontCanvas && !backCanvas) || busy}
             onClick={handleBuild}
-            className="flex-1 py-3 px-4 rounded-2xl bg-[#0F172A] hover:bg-[#1E293B] disabled:bg-[#CBD5E1] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer active:scale-95 transition-all shadow-sm"
+            className="flex-1 py-3 px-4 rounded-2xl bg-[#0F172A] hover:bg-[#1E293B] disabled:bg-[#CBD5E1] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
           >
             <Printer className="w-4 h-4" />
             <span>{busy ? t.processing : t.generatePrintPdf}</span>
@@ -161,7 +221,7 @@ export default function PvcPrintTool({ t, initialCanvases }) {
             <a
               href={pdfOut.url}
               download="id-card-a4-print.pdf"
-              className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
+              className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-sm"
             >
               <Download className="w-4 h-4" />
               <span>
