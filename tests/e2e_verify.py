@@ -268,10 +268,17 @@ def main():
             ext_page = desk_ctx.new_page()
             ext_page.set_content("""
                 <form>
-                  <label for="f_name">Candidate Full Name</label><input id="f_name" />
+                  <label for="f_name">Name as per PAN</label><input id="f_name" />
                   <label for="f_father">Father Name</label><input id="f_father" />
                   <label for="f_pan">PAN Card Number</label><input id="f_pan" />
                   <label for="f_pass">Passport Number</label><input id="f_pass" />
+                  <label for="f_dob">Date of Birth (DD/MM/YYYY)</label><input id="f_dob" />
+                  <label for="f_day">Birth Day</label>
+                  <select id="f_day"><option value="">--</option><option value="10">10</option></select>
+                  <label for="f_month">Birth Month</label>
+                  <select id="f_month"><option value="">--</option><option value="01">Jan</option></select>
+                  <label for="f_year">Birth Year</label>
+                  <select id="f_year"><option value="">--</option><option value="1964">1964</option></select>
                   <label for="f_bill">Billing Name</label><input id="f_bill" />
                   <label for="f_mother">Mother Name</label><input id="f_mother" />
                   <input type="radio" name="gender" value="Male" /> Male
@@ -287,7 +294,14 @@ def main():
                 let res = null;
                 window.__chromeListeners[0]({
                     type: 'FORMMITRA_FILL',
-                    payload: { name: 'GEETADEVI SINGH', fatherName: 'VIRENDRA SINGH', panNumber: 'BOCPS7137B', passportNumber: 'Z4567890', gender: 'Female' },
+                    payload: {
+                        name: 'GEETADEVI SINGH',
+                        fatherName: 'VIRENDRA SINGH',
+                        dob: '10-01-1964',
+                        panNumber: 'BOCPS7137B',
+                        passportNumber: 'Z4567890',
+                        gender: 'Female'
+                    },
                     replaceExisting: false
                 }, {}, (r) => { res = r; });
                 return {
@@ -296,16 +310,22 @@ def main():
                     father: document.getElementById('f_father').value,
                     pan: document.getElementById('f_pan').value,
                     pass: document.getElementById('f_pass').value,
+                    dob: document.getElementById('f_dob').value,
+                    day: document.getElementById('f_day').value,
+                    month: document.getElementById('f_month').value,
+                    year: document.getElementById('f_year').value,
                     bill: document.getElementById('f_bill').value,
                     mother: document.getElementById('f_mother').value,
                 };
             }""")
-            assert resp["name"] == "GEETADEVI SINGH"
+            assert resp["name"] == "GEETADEVI SINGH", f"'Name as per PAN' failed: {resp}"
             assert resp["father"] == "VIRENDRA SINGH"
             assert resp["pan"] == "BOCPS7137B", f"PAN Card Number was skipped or wrong: {resp}"
             assert resp["pass"] == "Z4567890"
+            assert resp["dob"] == "10/01/1964", f"Slash DOB failed: {resp}"
+            assert resp["day"] == "10" and resp["month"] == "01" and resp["year"] == "1964", f"Split DOB dropdowns failed: {resp}"
             assert resp["bill"] == "" and resp["mother"] == ""
-            results["passed"].append("Extension content.js strict PAN/Passport/Gender/Billing checks")
+            results["passed"].append("Extension content.js Name-as-per-PAN, Slash DOB, Split Selects & Billing checks")
 
             desk_ctx.close()
             browser.close()

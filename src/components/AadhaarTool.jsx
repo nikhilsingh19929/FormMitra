@@ -17,6 +17,7 @@ export default function AadhaarTool({
   const [copiedKey, setCopiedKey] = useState('');
   const [copiedAll, setCopiedAll] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(false);
+  const [forceShowCrop, setForceShowCrop] = useState(false);
 
   const { data, coRole, fillStatus, canUndo } = aadhaarState;
   const docType = data?.docType || 'aadhaar';
@@ -266,14 +267,25 @@ export default function AadhaarTool({
                     </button>
                   ))}
                 </div>
-                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#047857]">
-                  {data.format}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#ECFDF5] text-[#047857]">
+                    {data.format}
+                  </span>
+                  {data.cropPreviewUrl && !hasUncertain && (
+                    <button
+                      type="button"
+                      onClick={() => setForceShowCrop((v) => !v)}
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] cursor-pointer"
+                    >
+                      {forceShowCrop ? t.hideCropBtn : t.showCropBtn}
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
-            {/* Cropped Card Preview when uncertain/unknown so operator can see card while editing */}
-            {data.cropPreviewUrl && (docType === 'unknown' || hasUncertain) && (
+            {/* Cropped Card Preview when uncertain/unknown OR manually toggled so operator can visually check */}
+            {data.cropPreviewUrl && (docType === 'unknown' || hasUncertain || forceShowCrop) && (
               <div className="p-2.5 bg-[#F8FAFC] border border-[#CBD5E1] rounded-2xl space-y-1.5">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
                   {t.cropPreviewLabel}

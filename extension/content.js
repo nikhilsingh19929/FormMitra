@@ -197,6 +197,9 @@
       let valueToFill = '';
 
       // Relation & document ID fields MUST match & terminate cleanly even when value is missing (prevents falling back to Applicant Name!)
+      // Guard: "Name as per PAN / Passport" has "name" in label -> never insert ID number into a Name field!
+      const isNamePrompt = /\b(name|naam)\b/i.test(label) && !/\b(number|no)\b/i.test(label);
+
       if (/\b(father|pita|guardian|parent)\b/i.test(label)) {
         if (!d.fatherName) return;
         valueToFill = d.fatherName;
@@ -206,10 +209,10 @@
       } else if (/\b(mother|mata)\b/i.test(label)) {
         if (!d.motherName) return;
         valueToFill = d.motherName;
-      } else if (/\b(pan\s*number|pan\s*no|permanent\s*account|\bpan\b)\b/i.test(label)) {
+      } else if (!isNamePrompt && /\b(pan\s*number|pan\s*no|permanent\s*account|\bpan\b)\b/i.test(label)) {
         if (!d.panNumber) return;
         valueToFill = d.panNumber;
-      } else if (/\b(passport\s*number|passport\s*no)\b/i.test(label)) {
+      } else if (!isNamePrompt && /\b(passport\s*number|passport\s*no)\b/i.test(label)) {
         if (!d.passportNumber) return;
         valueToFill = d.passportNumber;
       } else if (/\b(expiry|valid\s*till|date\s*of\s*expiry)\b/i.test(label)) {
@@ -217,6 +220,8 @@
         if (type === 'date' && /^\d{2}-\d{2}-\d{4}$/.test(d.passportExpiry)) {
           const [dd, mm, yyyy] = d.passportExpiry.split('-');
           valueToFill = `${yyyy}-${mm}-${dd}`;
+        } else if (/\/|\bdd\s*\/\s*mm\b/i.test(label)) {
+          valueToFill = d.passportExpiry.replace(/-/g, '/');
         } else {
           valueToFill = d.passportExpiry;
         }
@@ -226,17 +231,51 @@
       } else if (/\b(given\s*name|first\s*name)\b/i.test(label)) {
         if (!d.givenName) return;
         valueToFill = d.givenName;
-      } else if (/\b(aadhaar|aadhar|uid)\b/i.test(label)) {
+      } else if (!isNamePrompt && /\b(aadhaar|aadhar|uid)\b/i.test(label)) {
         if (!d.aadhaarNumber) return;
         valueToFill = d.aadhaarNumber.replace(/\s+/g, '');
       } else if (/\b(pincode|pin\s*code|postal|zip)\b/i.test(label)) {
         if (!d.pincode) return;
         valueToFill = d.pincode;
+      } else if (el.tagName === 'SELECT' && /\b(birth\s*day|dob\s*day|\bday\b)\b/i.test(label) && !/month|year/i.test(label)) {
+        if (!d.dob || !/^\d{2}-\d{2}-\d{4}$/.test(d.dob)) return;
+        const ddNum = String(Number(d.dob.split('-')[0]));
+        const ddPad = d.dob.split('-')[0];
+        if (matchSelectOption(el, ddPad) || matchSelectOption(el, ddNum)) {
+          batchUndo.push({ el, type: 'select', prevValue: el.value });
+          filledCount++;
+          flashHighlight(el);
+        }
+        return;
+      } else if (el.tagName === 'SELECT' && /\b(birth\s*month|dob\s*month|\bmonth\b)\b/i.test(label) && !/day|year/i.test(label)) {
+        if (!d.dob || !/^\d{2}-\d{2}-\d{4}$/.test(d.dob)) return;
+        const mmNum = Number(d.dob.split('-')[1]);
+        const mmPad = d.dob.split('-')[1];
+        const months = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+        const mFull = months[mmNum - 1] || '';
+        const mShort = mFull.slice(0, 3);
+        if (matchSelectOption(el, mmPad) || matchSelectOption(el, String(mmNum)) || (mFull && matchSelectOption(el, mFull)) || (mShort && matchSelectOption(el, mShort))) {
+          batchUndo.push({ el, type: 'select', prevValue: el.value });
+          filledCount++;
+          flashHighlight(el);
+        }
+        return;
+      } else if (el.tagName === 'SELECT' && /\b(birth\s*year|dob\s*year|\byear\b)\b/i.test(label) && !/day|month/i.test(label)) {
+        if (!d.dob || !/^\d{2}-\d{2}-\d{4}$/.test(d.dob)) return;
+        const yyyy = d.dob.split('-')[2];
+        if (matchSelectOption(el, yyyy)) {
+          batchUndo.push({ el, type: 'select', prevValue: el.value });
+          filledCount++;
+          flashHighlight(el);
+        }
+        return;
       } else if (/\b(dob|date\s*of\s*birth|birth\s*date|janm)\b/i.test(label)) {
         if (!d.dob) return;
         if (type === 'date' && /^\d{2}-\d{2}-\d{4}$/.test(d.dob)) {
           const [dd, mm, yyyy] = d.dob.split('-');
           valueToFill = `${yyyy}-${mm}-${dd}`;
+        } else if (/\/|\bdd\s*\/\s*mm\b/i.test(label)) {
+          valueToFill = d.dob.replace(/-/g, '/');
         } else {
           valueToFill = d.dob;
         }

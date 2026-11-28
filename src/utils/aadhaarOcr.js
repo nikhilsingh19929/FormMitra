@@ -115,11 +115,19 @@ export function isolateAndDeskewCard(sourceCanvas) {
     const padC = 1;
     const padR = 1;
     const c0 = Math.max(0, minC - padC);
-    const c1 = Math.min(cols, maxC + 1 + padC);
+    let c1 = Math.min(cols, maxC + 1 + padC + 1); // Extra 1-col right buffer protects against hologram glare clip
     const r0 = Math.max(0, minR - padR);
     const r1 = Math.min(rows, maxR + 1 + padR);
+
+    // Ensure aspect covers landscape card width extending rightward from left card edge (without pulling in left clutter)
+    const bandH = ((r1 - r0) / rows) * sh;
+    const minCardCols = Math.ceil((Math.min(sw, bandH * 1.62) / sw) * cols);
+    if (c1 - c0 < minCardCols) {
+      c1 = Math.min(cols, c0 + minCardCols);
+    }
+
     const areaFrac = ((c1 - c0) * (r1 - r0)) / (cols * rows);
-    if (areaFrac >= 0.14 && areaFrac <= 0.86) {
+    if (areaFrac >= 0.14 && areaFrac <= 0.88) {
       cropX = Math.round((c0 / cols) * sw);
       cropY = Math.round((r0 / rows) * sh);
       cropW = Math.round(((c1 - c0) / cols) * sw);
@@ -313,6 +321,18 @@ function normalizePanToken(raw) {
   return /^[A-Z]{5}\d{4}[A-Z]$/.test(fixed) ? fixed : '';
 }
 
+function tryRepair11CharPan(raw) {
+  const token = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (token.length !== 11) return '';
+  // Try dropping a doubled/border-noise char (start i=0, doubled end-1 i=9, or end i=10, e.g. BOCPS71378B -> BOCPS7137B)
+  for (const dropIdx of [9, 10, 0]) {
+    const cand10 = token.slice(0, dropIdx) + token.slice(dropIdx + 1);
+    const norm = normalizePanToken(cand10);
+    if (norm) return norm;
+  }
+  return '';
+}
+
 function icaoCharValue(ch) {
   if (ch === '<') return 0;
   if (ch >= '0' && ch <= '9') return ch.charCodeAt(0) - 48;
@@ -349,6 +369,15 @@ function normalizeMrzChars(line) {
   return line.toUpperCase().replace(/[^A-Z0-9<]/g, '');
 }
 
+function cleanTrailingNoiseToken(nameStr) {
+  const s = (nameStr || '').trim();
+  if (!s) return '';
+  // Remove stray 1-char vertical/hologram border noise at end after a >=3-letter surname (e.g. "SINGH I" -> "SINGH")
+  const m = s.match(/^(.*\b[A-Za-z]{3,})\s+([IlJ1|\/])$/);
+  if (m) return m[1].trim();
+  return s;
+}
+
 function findLineConfidence(value, ocrLines) {
   if (!value || !Array.isArray(ocrLines) || !ocrLines.length) return null;
   const normVal = value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -358,7 +387,23 @@ function findLineConfidence(value, ocrLines) {
     const normLn = (ln.text || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
     if (!normLn) continue;
     if (normLn.includes(normVal) || (normVal.length >= 6 && normVal.includes(normLn))) {
-      best = best == null ? ln.confidence : Math.max(best, ln.confidence);
+      let effConf = typeof ln.confidence === 'number' ? ln.confidence : 0;
+      if (Array.isArray(ln.words) && ln.words.length) {
+        const valWords = value.toUpperCase().split(/\s+/).filter((w) => w.length >= 2);
+        let minWordConf = Infinity;
+        for (const wObj of ln.words) {
+          const wt = (wObj.text || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+          if (wt.length >= 2 && (valWords.some((vw) => vw.includes(wt) || wt.includes(vw)))) {
+            if (typeof wObj.confidence === 'number') {
+              minWordConf = Math.min(minWordConf, wObj.confidence);
+            }
+          }
+        }
+        if (minWordConf !== Infinity && minWordConf < 65) {
+          effConf = Math.min(effConf, minWordConf);
+        }
+      }
+      best = best == null ? effConf : Math.max(best, effConf);
     }
   }
   return best;
@@ -458,13 +503,33 @@ function parsePanCardText(lines, joined, ocrLines = []) {
   if (exactPan) {
     panNumber = exactPan[1];
   } else {
+    // Handle space-split OCR like "BOCPS 7137B" or single-char O/0/B/8 confusion
+    const spacedPan = joined.match(/\b([A-Z]{4,5})\s+(\d{3,4}[A-Z]?)\b/);
+    if (spacedPan) {
+      const cand = normalizePanToken(spacedPan[1] + spacedPan[2]);
+      if (cand) {
+        panNumber = cand;
+        panNormalized = true;
+      }
+    }
+  }
+  if (!panNumber) {
     for (const l of lines) {
-      for (const tok of l.split(/\s+/)) {
-        const cand = normalizePanToken(tok);
+      const toks = l.split(/\s+/);
+      for (let k = 0; k < toks.length; k++) {
+        const cand = normalizePanToken(toks[k]) || tryRepair11CharPan(toks[k]);
         if (cand) {
           panNumber = cand;
           panNormalized = true;
           break;
+        }
+        if (k + 1 < toks.length && /\d{2}/.test(toks[k + 1])) {
+          const pair = normalizePanToken(toks[k] + toks[k + 1]);
+          if (pair) {
+            panNumber = pair;
+            panNormalized = true;
+            break;
+          }
         }
       }
       if (panNumber) break;
@@ -512,13 +577,15 @@ function parsePanCardText(lines, joined, ocrLines = []) {
       }
     }
     if (candidates.length >= 2) {
-      if (!name) name = candidates[candidates.length - 2];
-      if (!fatherName) fatherName = candidates[candidates.length - 1];
+      if (!name) name = cleanTrailingNoiseToken(candidates[candidates.length - 2]);
+      if (!fatherName) fatherName = cleanTrailingNoiseToken(candidates[candidates.length - 1]);
     } else if (candidates.length === 1 && !name) {
-      name = candidates[0];
+      name = cleanTrailingNoiseToken(candidates[0]);
       nameIsFallback = dobLineIdx === -1;
     }
   }
+  name = cleanTrailingNoiseToken(name);
+  fatherName = cleanTrailingNoiseToken(fatherName);
 
   const out = {
     docType: 'pan',
@@ -810,7 +877,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
         !ignorePattern.test(candidate) &&
         /[A-Za-z]{2,}/.test(candidate)
       ) {
-        name = candidate;
+        name = cleanTrailingNoiseToken(candidate);
         break;
       }
     }
@@ -926,17 +993,25 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort) {
       isolated.canvas.width = 0;
       isolated.canvas.height = 0;
     }
-    const { data } = await worker.recognize(enhanced);
+    const { data } = await worker.recognize(enhanced, {}, { text: true, blocks: true });
     enhanced.width = 0;
     enhanced.height = 0;
 
     combinedText += '\n' + (data?.text || '');
-    if (Array.isArray(data?.lines)) {
-      for (const ln of data.lines) {
-        allLines.push({
-          text: (ln.text || '').trim(),
-          confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
-        });
+    if (Array.isArray(data?.blocks)) {
+      for (const blk of data.blocks) {
+        for (const para of blk.paragraphs || []) {
+          for (const ln of para.lines || []) {
+            allLines.push({
+              text: (ln.text || '').trim(),
+              confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
+              words: (ln.words || []).map((w) => ({
+                text: (w.text || '').trim(),
+                confidence: typeof w.confidence === 'number' ? w.confidence : 0,
+              })),
+            });
+          }
+        }
       }
     }
   }

@@ -97,6 +97,50 @@ test('Low OCR confidence (<72%) marks clean-looking name as check, never verifie
   assert.equal(res.fieldStatus.panNumber, 'verified');
 });
 
+test('Hologram trailing "I" strips cleanly and single low-confidence word ("KALC") flags check', () => {
+  const res = parseAadhaarOcrText(
+    'INCOME TAX DEPARTMENT\nGEETADEVI SITARAM SINGH I\nVIRENDRA PRATAP KALC\n10/01/1964\nBOCPS7137B',
+    {
+      ocrLines: [
+        {
+          text: 'GEETADEVI SITARAM SINGH I',
+          confidence: 88,
+          words: [
+            { text: 'GEETADEVI', confidence: 91 },
+            { text: 'SITARAM', confidence: 90 },
+            { text: 'SINGH', confidence: 89 },
+            { text: 'I', confidence: 40 },
+          ],
+        },
+        {
+          text: 'VIRENDRA PRATAP KALC',
+          confidence: 82, // High line average!
+          words: [
+            { text: 'VIRENDRA', confidence: 94 },
+            { text: 'PRATAP', confidence: 92 },
+            { text: 'KALC', confidence: 46 }, // Glare-clipped low-confidence word!
+          ],
+        },
+        { text: '10/01/1964', confidence: 91, words: [] },
+        { text: 'BOCPS7137B', confidence: 94, words: [] },
+      ],
+    }
+  );
+  assert.equal(res.docType, 'pan');
+  assert.equal(res.name, 'GEETADEVI SITARAM SINGH');
+  assert.equal(res.fieldStatus.name, 'verified');
+  assert.equal(res.fieldStatus.fatherName, 'check');
+});
+
+test('PAN 11-char doubled terminal glyph ("BOCPS71378B") repairs to BOCPS7137B with check status', () => {
+  const res = parseAadhaarOcrText(
+    'INCOME TAX DEPARTMENT\nGEETADEVI SITARAM SINGH\nVIRENDRA PRATAP KALOO SINGH\n10/01/1964\nPermanent Account Number\nBOCPS71378B'
+  );
+  assert.equal(res.docType, 'pan');
+  assert.equal(res.panNumber, 'BOCPS7137B');
+  assert.equal(res.fieldStatus.panNumber, 'check');
+});
+
 test('PAN Card 2.0 labeled layout extracts explicitly', () => {
   const ocrText = `
     INCOME TAX DEPARTMENT
