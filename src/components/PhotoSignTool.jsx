@@ -1,10 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Camera, PenTool, Download } from 'lucide-react';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { EXAM_PRESETS, processExamPhoto, processExamSignature } from '../utils/imageProcessor';
 import { PhotoCandyIcon, ExamEmblem } from './AppIcons';
 
-export default function PhotoSignTool({ t }) {
+export default function PhotoSignTool({ t, initialCanvases, initialSubType }) {
   const [selectedPresetId, setSelectedPresetId] = useState('ssc');
   const [addDate, setAddDate] = useState(false);
   const [dateText, setDateText] = useState(() => {
@@ -25,6 +25,20 @@ export default function PhotoSignTool({ t }) {
   const signInputRef = useRef(null);
 
   const preset = EXAM_PRESETS.find((p) => p.id === selectedPresetId) || EXAM_PRESETS[0];
+
+  // Auto-load image handed off by Home Smart Auto-Detect!
+  useEffect(() => {
+    if (!initialCanvases?.length) return;
+    const c0 = initialCanvases[0];
+    if (initialSubType === 'sign') {
+      setSignSrcCanvas(c0);
+      runSignProcess(c0, preset.sign, cleanSignBg);
+    } else {
+      setPhotoSrcCanvas(c0);
+      runPhotoProcess(c0, preset.photo, addDate, dateText);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCanvases, initialSubType]);
 
   const runPhotoProcess = async (canvas, pSpec, useDate, dStr) => {
     if (!canvas) return;

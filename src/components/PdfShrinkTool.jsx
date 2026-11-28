@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { FileDown, Download, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { renderPdfToCanvases, loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { shrinkCanvasesToPdf } from '../utils/pdfShrinker';
@@ -6,7 +6,7 @@ import { PdfCandyIcon } from './AppIcons';
 
 const SIZE_OPTIONS = [100, 200, 500];
 
-export default function PdfShrinkTool({ t }) {
+export default function PdfShrinkTool({ t, initialCanvases }) {
   const [targetKB, setTargetKB] = useState(200);
   const [filesInfo, setFilesInfo] = useState('');
   const [canvases, setCanvases] = useState([]);
@@ -15,6 +15,17 @@ export default function PdfShrinkTool({ t }) {
   const [error, setError] = useState('');
 
   const inputRef = useRef(null);
+
+  useEffect(() => {
+    if (!initialCanvases?.length) return;
+    setCanvases(initialCanvases);
+    setFilesInfo(`${initialCanvases.length} page(s) loaded`);
+    setBusy(true);
+    shrinkCanvasesToPdf(initialCanvases, targetKB)
+      .then(setResult)
+      .finally(() => setBusy(false));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCanvases]);
 
   const handleFiles = async (fileList) => {
     const files = Array.from(fileList || []);

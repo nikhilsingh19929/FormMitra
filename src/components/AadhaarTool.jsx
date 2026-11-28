@@ -1,23 +1,20 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Upload, Copy, Check, Lock, Zap, AlertCircle, Camera, X } from 'lucide-react';
-import { renderPdfToCanvases, loadImageFileToCanvas } from '../utils/pdfRenderer';
-import { extractAadhaarFromCanvases } from '../utils/aadhaarQr';
-import { extractAadhaarViaOcr } from '../utils/aadhaarOcr';
+import { Upload, Copy, Check, Zap, Camera, X } from 'lucide-react';
 import { fillActiveChromeTab } from '../utils/tabAutofill';
 import { AadhaarCandyIcon } from './AppIcons';
 
-export default function AadhaarTool({ t, isExtension, sessionData, setSessionData, onInstallExt }) {
+export default function AadhaarTool({
+  t,
+  isExtension,
+  sessionData,
+  setSessionData,
+  onRunFiles,
+  isBusy,
+  onInstallExt,
+}) {
   const [mode, setMode] = useState('single');
   const [autoFillOnScan, setAutoFillOnScan] = useState(true);
-  const [statusText, setStatusText] = useState('');
-  const [ocrProgress, setOcrProgress] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const [needsPassword, setNeedsPassword] = useState(false);
-  const [password, setPassword] = useState('');
-  const [pendingFile, setPendingFile] = useState(null);
   const [copiedKey, setCopiedKey] = useState('');
-  const [fillStatus, setFillStatus] = useState('');
 
   const [frontFile, setFrontFile] = useState(null);
   const [backFile, setBackFile] = useState(null);
@@ -33,6 +30,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
   const data = sessionData.aadhaar;
   const coRole = sessionData.coRole || 'father';
+  const fillStatus = sessionData.fillStatus || '';
 
   useEffect(() => () => stopCameraStream(), []);
 
@@ -45,7 +43,6 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
   const openCamera = async (target) => {
     setCameraTarget(target);
-    setError('');
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
@@ -56,7 +53,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
         if (videoRef.current) videoRef.current.srcObject = stream;
       }, 60);
     } catch {
-      setError('Camera blocked or not available. Tap the upload box instead.');
+      alert('Camera blocked or not available. Use file upload instead.');
     }
   };
 
@@ -73,28 +70,10 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
     canvas.toBlob((blob) => {
       if (!blob) return;
       const file = new File([blob], `camera-${cameraTarget}.jpg`, { type: 'image/jpeg' });
-      if (cameraTarget === 'single') runPipeline([file]);
+      if (cameraTarget === 'single') onRunFiles([file], '', autoFillOnScan);
       else if (cameraTarget === 'front') setFrontFile(file);
       else if (cameraTarget === 'back') setBackFile(file);
     }, 'image/jpeg', 0.92);
-  };
-
-  const filesToCanvases = async (files, pwd = '') => {
-    const allCanvases = [];
-    for (const file of files) {
-      if (!file) continue;
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-        const res = await renderPdfToCanvases(file, pwd, 3.0, 2);
-        if (res.needsPassword) {
-          return { needsPassword: true, incorrect: res.incorrect, pending: file };
-        }
-        allCanvases.push(...res.canvases);
-      } else {
-        const c = await loadImageFileToCanvas(file, 2600);
-        allCanvases.push(c);
-      }
-    }
-    return { needsPassword: false, canvases: allCanvases };
   };
 
   const triggerFill = async (docData, role) => {
@@ -108,86 +87,11 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
       husbandName: role === 'husband' ? docData.careOf : '',
     };
     const resp = await fillActiveChromeTab(payload);
-    if (resp.ok) {
-      setFillStatus(`${t.fillDone} (${resp.filledCount} fields)`);
-    } else if (resp.reason === 'invalid_tab') {
-      setFillStatus('Switch to a form website tab first (not a Chrome settings page).');
-    } else {
-      setFillStatus('No matching input boxes found on this page — use Copy buttons below.');
-    }
-  };
-
-  const runPipeline = async (files, pwd = '') => {
-    const validFiles = files.filter(Boolean);
-    if (!validFiles.length) return;
-
-    setLoading(true);
-    setError('');
-    setFillStatus('');
-    setOcrProgress(0);
-    setStatusText(t.aadhaarScanning);
-
-    try {
-      const loaded = await filesToCanvases(validFiles, pwd);
-      if (loaded.needsPassword) {
-        setPendingFile(loaded.pending);
-        setNeedsPassword(true);
-        setLoading(false);
-        if (loaded.incorrect) {
-          setError('Wrong password. Format: FIRST4NAME + BIRTHYEAR (e.g. RAVI1995)');
-        }
-        return;
-      }
-
-      setNeedsPassword(false);
-      setPendingFile(null);
-
-      let extracted = await extractAadhaarFromCanvases(loaded.canvases);
-      if (!extracted) {
-        setStatusText(t.aadhaarOcrRunning);
-        extracted = await extractAadhaarViaOcr(loaded.canvases, (pct) => setOcrProgress(pct));
-      }
-
-      const hasUsefulData =
-        extracted &&
-        (extracted.name || extracted.dob || extracted.fullAddress || extracted.aadhaarNumber || extracted.pincode);
-
-      if (!hasUsefulData) {
-        setError(t.aadhaarNotFound);
-        setSessionData((prev) => ({
-          ...prev,
-          aadhaar: {
-            format: 'Manual Entry',
-            sourceType: 'manual',
-            name: '',
-            dob: '',
-            gender: '',
-            careOf: '',
-            pincode: '',
-            district: '',
-            state: '',
-            fullAddress: '',
-          },
-        }));
-      } else {
-        const detectedRole = extracted.careOfRaw?.toUpperCase().startsWith('W/O') ? 'husband' : 'father';
-        setSessionData((prev) => ({
-          ...prev,
-          aadhaar: extracted,
-          coRole: detectedRole,
-        }));
-
-        if (isExtension && autoFillOnScan) {
-          await triggerFill(extracted, detectedRole);
-        }
-      }
-    } catch (err) {
-      setError(err.message || 'Could not process document.');
-    } finally {
-      setLoading(false);
-      setStatusText('');
-      setOcrProgress(0);
-    }
+    let msg = '';
+    if (resp.ok) msg = `${t.fillDone} (${resp.filledCount} fields)`;
+    else if (resp.reason === 'invalid_tab') msg = 'Switch to a form website tab first.';
+    else msg = 'No matching input boxes found on this page — use Copy buttons below.';
+    setSessionData((prev) => ({ ...prev, fillStatus: msg }));
   };
 
   const updateField = (key, value) => {
@@ -206,9 +110,9 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
 
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
-      {/* Glossy Candy Header Strip */}
+      {/* Header Strip */}
       <div className="bg-gradient-to-r from-[#E0F2FE]/80 to-[#EFF6FF] border-b border-[#BAE6FD]/60 px-4 py-3 flex items-center gap-3">
-        <AadhaarCandyIcon className="w-11 h-11 shrink-0 drop-shadow-xs" />
+        <AadhaarCandyIcon className="w-10 h-10 shrink-0 drop-shadow-xs" />
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight truncate">
             {t.aadhaarTitle}
@@ -218,43 +122,38 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
       </div>
 
       <div className="p-3.5 sm:p-4 space-y-3.5">
-        {/* Step 1: Apple Pill Switchers */}
-        <div>
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-1.5">
-            {t.step1Pick}
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            <button
-              type="button"
-              onClick={() => setMode('single')}
-              className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
-                mode === 'single'
-                  ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
-                  : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
-              }`}
-            >
-              {t.aadhaarModeSingle}
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('dual')}
-              className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
-                mode === 'dual'
-                  ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
-                  : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
-              }`}
-            >
-              {t.aadhaarModeDual}
-            </button>
-            <button
-              type="button"
-              onClick={() => openCamera(mode === 'single' ? 'single' : 'front')}
-              className="py-2 px-2 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all truncate"
-            >
-              <Camera className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">Camera</span>
-            </button>
-          </div>
+        {/* Upload Mode Switchers */}
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => setMode('single')}
+            className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
+              mode === 'single'
+                ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
+                : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
+            }`}
+          >
+            {t.aadhaarModeSingle}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('dual')}
+            className={`py-2 px-2 rounded-2xl text-[11px] sm:text-xs font-bold cursor-pointer transition-all active:scale-95 truncate ${
+              mode === 'dual'
+                ? 'bg-[#0284C7] text-white shadow-[0_4px_12px_rgba(2,132,199,0.3)]'
+                : 'bg-[#F1F5F9] text-[#334155] hover:bg-[#E2E8F0]'
+            }`}
+          >
+            {t.aadhaarModeDual}
+          </button>
+          <button
+            type="button"
+            onClick={() => openCamera(mode === 'single' ? 'single' : 'front')}
+            className="py-2 px-2 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-[11px] sm:text-xs font-bold inline-flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all truncate"
+          >
+            <Camera className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Camera</span>
+          </button>
         </div>
 
         {/* Auto-Fill Toggle (Extension Only) */}
@@ -273,153 +172,111 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
           </label>
         )}
 
-        {/* Step 2: Upload Card */}
-        <div>
-          <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#0284C7] mb-1.5">
-            {t.step2Drop}
-          </div>
+        {/* Dropzone */}
+        {mode === 'single' ? (
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => fileRef.current?.click()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              const f = e.dataTransfer.files?.[0];
+              if (f) onRunFiles([f], '', autoFillOnScan);
+            }}
+            className="w-full border-2 border-dashed border-[#7DD3FC] hover:border-[#0284C7] bg-[#F8FAFC] hover:bg-[#F0F9FF] disabled:opacity-60 rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.99]"
+          >
+            <input
+              ref={fileRef}
+              type="file"
+              accept="image/*,.pdf"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onRunFiles([f], '', autoFillOnScan);
+                e.target.value = '';
+              }}
+            />
+            <div className="w-10 h-10 rounded-2xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center mx-auto mb-1.5">
+              <Upload className="w-5 h-5" />
+            </div>
+            <p className="text-xs sm:text-sm font-bold text-[#0F172A]">{t.aadhaarDrop}</p>
+            <p className="text-[11px] font-medium text-[#64748B] mt-0.5">
+              QR • PDF • Phone Photo • B&W Xerox
+            </p>
+          </button>
+        ) : (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0F172A]">Front Side</span>
+                  <button
+                    type="button"
+                    onClick={() => openCamera('front')}
+                    className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" /> Camera
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => frontRef.current?.click()}
+                  className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
+                >
+                  {frontFile ? `✓ ${frontFile.name}` : t.aadhaarFrontBtn}
+                </button>
+                <input
+                  ref={frontRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={(e) => setFrontFile(e.target.files?.[0] || null)}
+                />
+              </div>
 
-          {mode === 'single' ? (
+              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0F172A]">Back Side</span>
+                  <button
+                    type="button"
+                    onClick={() => openCamera('back')}
+                    className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" /> Camera
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => backRef.current?.click()}
+                  className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
+                >
+                  {backFile ? `✓ ${backFile.name}` : t.aadhaarBackBtn}
+                </button>
+                <input
+                  ref={backRef}
+                  type="file"
+                  accept="image/*,.pdf"
+                  className="hidden"
+                  onChange={(e) => setBackFile(e.target.files?.[0] || null)}
+                />
+              </div>
+            </div>
+
             <button
               type="button"
-              onClick={() => fileRef.current?.click()}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                const f = e.dataTransfer.files?.[0];
-                if (f) runPipeline([f]);
-              }}
-              className="w-full border-2 border-dashed border-[#7DD3FC] hover:border-[#0284C7] bg-[#F8FAFC] hover:bg-[#F0F9FF] rounded-2xl p-4 text-center cursor-pointer transition-all active:scale-[0.99]"
+              disabled={(!frontFile && !backFile) || isBusy}
+              onClick={() => onRunFiles([frontFile, backFile], '', autoFillOnScan)}
+              className="w-full py-3 px-4 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] disabled:bg-[#CBD5E1] text-white text-sm font-extrabold cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_rgba(2,132,199,0.28)]"
             >
-              <input
-                ref={fileRef}
-                type="file"
-                accept="image/*,.pdf"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) runPipeline([f]);
-                  e.target.value = '';
-                }}
-              />
-              <div className="w-10 h-10 rounded-2xl bg-[#E0F2FE] text-[#0284C7] flex items-center justify-center mx-auto mb-2">
-                <Upload className="w-5 h-5" />
-              </div>
-              <p className="text-xs sm:text-sm font-bold text-[#0F172A]">
-                {loading ? statusText : t.aadhaarDrop}
-              </p>
-              <p className="text-[11px] font-medium text-[#64748B] mt-1">
-                {loading && ocrProgress > 0 ? `${ocrProgress}% complete` : 'QR • PDF • Phone Photo • B&W Xerox'}
-              </p>
+              {t.aadhaarRunDual}
             </button>
-          ) : (
-            <div className="space-y-2.5">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-[#0F172A]">Front Side</span>
-                    <button
-                      type="button"
-                      onClick={() => openCamera('front')}
-                      className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" /> Camera
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => frontRef.current?.click()}
-                    className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
-                  >
-                    {frontFile ? `✓ ${frontFile.name}` : t.aadhaarFrontBtn}
-                  </button>
-                  <input
-                    ref={frontRef}
-                    type="file"
-                    accept="image/*,.pdf"
-                    className="hidden"
-                    onChange={(e) => setFrontFile(e.target.files?.[0] || null)}
-                  />
-                </div>
-
-                <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-[#0F172A]">Back Side</span>
-                    <button
-                      type="button"
-                      onClick={() => openCamera('back')}
-                      className="text-xs font-bold text-[#0284C7] inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Camera className="w-3.5 h-3.5" /> Camera
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => backRef.current?.click()}
-                    className="py-2.5 px-3 rounded-xl bg-white border border-[#CBD5E1] text-xs font-bold text-[#0F172A] truncate cursor-pointer shadow-2xs"
-                  >
-                    {backFile ? `✓ ${backFile.name}` : t.aadhaarBackBtn}
-                  </button>
-                  <input
-                    ref={backRef}
-                    type="file"
-                    accept="image/*,.pdf"
-                    className="hidden"
-                    onChange={(e) => setBackFile(e.target.files?.[0] || null)}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="button"
-                disabled={(!frontFile && !backFile) || loading}
-                onClick={() => runPipeline([frontFile, backFile])}
-                className="w-full py-3 px-4 rounded-2xl bg-[#0284C7] hover:bg-[#0369A1] disabled:bg-[#CBD5E1] text-white text-sm font-extrabold cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_rgba(2,132,199,0.28)] disabled:shadow-none"
-              >
-                {loading ? `${statusText} ${ocrProgress > 0 ? ocrProgress + '%' : ''}` : t.aadhaarRunDual}
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Password Prompt */}
-        {needsPassword && (
-          <div className="p-3.5 bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl">
-            <div className="flex items-start gap-2 text-xs text-[#92400E] font-bold">
-              <Lock className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{t.aadhaarPassPrompt}</span>
-            </div>
-            <div className="mt-2.5 flex gap-2">
-              <input
-                type="text"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="e.g. RAVI1995"
-                className="flex-1 px-3 py-2 text-sm font-bold bg-white border border-[#D97706] rounded-xl focus:outline-none uppercase"
-              />
-              <button
-                type="button"
-                onClick={() => runPipeline([pendingFile], password.trim())}
-                className="px-4 py-2 bg-[#D97706] hover:bg-[#B45309] text-white text-xs sm:text-sm font-bold rounded-xl cursor-pointer"
-              >
-                {t.aadhaarUnlock}
-              </button>
-            </div>
           </div>
         )}
 
-        {/* Error */}
-        {error && (
-          <div className="p-3 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl flex items-start gap-2 text-xs font-semibold text-[#BE123C]">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        {/* Step 3: Top-Pinned 1-Click Fill + Clean Review Fields */}
+        {/* Top-Pinned Fill Button + Review Fields */}
         {data && (
           <div className="pt-3 border-t border-black/[0.06] space-y-3">
-            {/* TOP-PINNED 1-CLICK FILL BUTTON (ZERO SCROLLING NEEDED!) */}
             <div>
               <button
                 type="button"
@@ -476,9 +333,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   type="button"
                   onClick={() => setSessionData((p) => ({ ...p, coRole: 'father' }))}
                   className={`py-1.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${
-                    coRole === 'father'
-                      ? 'bg-[#0284C7] text-white'
-                      : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
+                    coRole === 'father' ? 'bg-[#0284C7] text-white' : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
                   }`}
                 >
                   {t.useAsFather}
@@ -487,9 +342,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
                   type="button"
                   onClick={() => setSessionData((p) => ({ ...p, coRole: 'husband' }))}
                   className={`py-1.5 px-3 rounded-xl text-xs font-bold cursor-pointer transition-all ${
-                    coRole === 'husband'
-                      ? 'bg-[#0284C7] text-white'
-                      : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
+                    coRole === 'husband' ? 'bg-[#0284C7] text-white' : 'bg-white text-[#1E293B] border border-[#CBD5E1]'
                   }`}
                 >
                   {t.useAsHusband}
@@ -507,7 +360,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
         )}
       </div>
 
-      {/* Live Camera Snap Modal */}
+      {/* Camera Modal */}
       {cameraOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-lg w-full p-4 space-y-3 shadow-2xl">
@@ -528,7 +381,7 @@ export default function AadhaarTool({ t, isExtension, sessionData, setSessionDat
             <button
               type="button"
               onClick={snapCameraPhoto}
-              className="w-full py-3.5 px-4 rounded-2xl bg-[#0284C7] text-white text-sm font-extrabold cursor-pointer active:scale-95 transition-transform"
+              className="w-full py-3.5 px-4 rounded-2xl bg-[#0284C7] text-white text-sm font-extrabold cursor-pointer"
             >
               Capture & Read Now
             </button>

@@ -1,10 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Printer, Upload, Download } from 'lucide-react';
 import { loadImageFileToCanvas, renderPdfToCanvases } from '../utils/pdfRenderer';
 import { buildPvcPrintSheet } from '../utils/pvcSheet';
 import { PvcCandyIcon } from './AppIcons';
 
-export default function PvcPrintTool({ t }) {
+export default function PvcPrintTool({ t, initialCanvases }) {
   const [frontCanvas, setFrontCanvas] = useState(null);
   const [backCanvas, setBackCanvas] = useState(null);
   const [frontPreview, setFrontPreview] = useState('');
@@ -15,6 +15,20 @@ export default function PvcPrintTool({ t }) {
 
   const frontRef = useRef(null);
   const backRef = useRef(null);
+
+  useEffect(() => {
+    if (!initialCanvases?.length) return;
+    const f = initialCanvases[0];
+    const b = initialCanvases[1] || null;
+    setFrontCanvas(f);
+    setFrontPreview(f.toDataURL('image/jpeg', 0.75));
+    if (b) {
+      setBackCanvas(b);
+      setBackPreview(b.toDataURL('image/jpeg', 0.75));
+    }
+    buildPvcPrintSheet(f, b, enhance).then(setPdfOut);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialCanvases]);
 
   const loadSide = async (file, side) => {
     if (!file) return;
