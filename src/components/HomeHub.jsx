@@ -6,6 +6,7 @@ import {
   PvcCandyIcon,
   PdfCandyIcon,
   ScannerCandyIcon,
+  NoteExcelCandyIcon,
 } from './AppIcons';
 
 export default function WorkspaceTop({
@@ -78,6 +79,14 @@ export default function WorkspaceTop({
       IconComp: ScannerCandyIcon,
       activeBorder: 'ring-2 ring-[#10B981] bg-[#ECFDF5]',
       badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
+    },
+    {
+      id: 'note_excel',
+      title: t.cardNoteExcelTitle || 'Note → Excel',
+      badge: t.cardNoteExcelBadge || 'XLS/DOC',
+      IconComp: NoteExcelCandyIcon,
+      activeBorder: 'ring-2 ring-[#7C3AED] bg-[#F5F3FF]',
+      badgeStyle: 'bg-[#EDE9FE] text-[#6D28D9]',
     },
   ];
 
@@ -201,7 +210,7 @@ export default function WorkspaceTop({
       </div>
 
       {/* Quick Action Switcher (Always visible so operator never leaves workspace!) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {actions.map((act) => {
           const IconComp = act.IconComp;
           const isActive = activeTool === act.id;

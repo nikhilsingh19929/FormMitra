@@ -275,7 +275,15 @@ export function preprocessForXeroxOcr(sourceCanvas) {
 
   const lum = new Float32Array(w * h);
   for (let idx = 0, p = 0; idx < lum.length; idx++, p += 4) {
-    lum[idx] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+    const r = d[p];
+    const g = d[p + 1];
+    const b = d[p + 2];
+    const stdLum = 0.299 * r + 0.587 * g + 0.114 * b;
+    // Neutralize bright orange/yellow & green highlights/headers while keeping dark ink, blue headers & brown photo boxes untouched
+    const sat = Math.max(r, g, b) - Math.min(r, g, b);
+    const isOrangeHighlighter = sat > 55 && r >= 195 && r > b + 35;
+    const isGreenHighlighter = g >= 135 && g > r + 15 && g > b + 25;
+    lum[idx] = isOrangeHighlighter || isGreenHighlighter ? Math.max(stdLum, Math.max(r, g) * 0.92) : stdLum;
   }
 
   // 1/4-scale local paper-white envelope (separable 2D max radius 3 -> ~28px full-res window + box smooth)

@@ -4,8 +4,10 @@
  */
 
 const DB_NAME = 'FormMitraScanDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'batches';
+const OCR_CACHE_STORE = 'ocrCache';
+const TRAY_STORE = 'trayState';
 const CHANNEL_NAME = 'formmitra-scanner-sync';
 const MAX_STORED_BATCHES = 5;
 
@@ -20,6 +22,12 @@ function openScanDb() {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(OCR_CACHE_STORE)) {
+        db.createObjectStore(OCR_CACHE_STORE, { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains(TRAY_STORE)) {
+        db.createObjectStore(TRAY_STORE, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -244,4 +252,98 @@ export async function fileToBatchPageEntry(file, index = 0) {
     kind: 'document-page',
     source: 'local',
   };
+}
+
+/**
+ * Caches OCR results per image/page key in IndexedDB so switching tiles or re-exporting never repeats OCR.
+ */
+export async function saveCachedOcrResult(cacheKey, ocrResult) {
+  if (!cacheKey || !ocrResult) return;
+  try {
+    const db = await openScanDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(OCR_CACHE_STORE, 'readwrite');
+      tx.objectStore(OCR_CACHE_STORE).put({ key: cacheKey, ocrResult, savedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore cache write failures
+  }
+}
+
+export async function getCachedOcrResult(cacheKey) {
+  if (!cacheKey) return null;
+  try {
+    const db = await openScanDb();
+    const res = await new Promise((resolve) => {
+      const tx = db.transaction(OCR_CACHE_STORE, 'readonly');
+      const req = tx.objectStore(OCR_CACHE_STORE).get(cacheKey);
+      req.onsuccess = () => resolve(req.result?.ocrResult || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    return res;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Persists Customer Files tray in IndexedDB so Android Chrome tab kills never lose loaded photos.
+ */
+export async function saveTrayFilesToDb(entries = []) {
+  try {
+    const serialized = [];
+    for (const e of entries) {
+      if (!e?.file || typeof e.file.arrayBuffer !== 'function') continue;
+      const bytes = await e.file.arrayBuffer();
+      serialized.push({
+        id: e.id,
+        name: e.name || e.file.name,
+        mimeType: e.file.type || 'image/jpeg',
+        isPdf: Boolean(e.isPdf),
+        password: e.password || '',
+        bytes,
+      });
+    }
+    const db = await openScanDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readwrite');
+      tx.objectStore(TRAY_STORE).put({ id: 'current_tray', items: serialized, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function loadTrayFilesFromDb() {
+  try {
+    const db = await openScanDb();
+    const rec = await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readonly');
+      const req = tx.objectStore(TRAY_STORE).get('current_tray');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    if (!rec?.items?.length) return [];
+    return rec.items.map((item) => {
+      const file = new File([item.bytes], item.name, { type: item.mimeType || 'image/jpeg' });
+      return {
+        id: item.id,
+        file,
+        name: item.name,
+        isPdf: Boolean(item.isPdf),
+        previewUrl: item.isPdf ? '' : URL.createObjectURL(file),
+        password: item.password || '',
+      };
+    });
+  } catch {
+    return [];
+  }
 }

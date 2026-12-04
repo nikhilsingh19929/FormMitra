@@ -204,6 +204,32 @@ export function ScannerCandyIcon({ className = 'w-12 h-12' }) {
 }
 
 /**
+ * Glossy Apple-like Squircle for Note / Bill to Excel & Table Export
+ */
+export function NoteExcelCandyIcon({ className = 'w-12 h-12' }) {
+  return (
+    <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="neBg" x1="0" y1="0" x2="0.6" y2="1">
+          <stop offset="0%" stopColor="#8B5CF6" />
+          <stop offset="100%" stopColor="#6D28D9" />
+        </linearGradient>
+        <linearGradient id="neTop" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
+          <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#neBg)" />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#neTop)" />
+      <rect x="13" y="14" width="38" height="36" rx="6" fill="#FFFFFF" />
+      <path d="M13 25h38M13 34h38M13 42h38M28 14v36" stroke="#DDD6FE" strokeWidth="2.2" />
+      <rect x="17" y="18" width="8" height="4" rx="1.5" fill="#7C3AED" />
+      <rect x="32" y="18" width="14" height="4" rx="1.5" fill="#10B981" />
+    </svg>
+  );
+}
+
+/**
  * Exam Preset Mini Emblem Badges (SSC, UPSC, Police, RRB, Passport)
  */
 export function ExamEmblem({ id }) {

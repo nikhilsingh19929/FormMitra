@@ -32,6 +32,8 @@ import {
   subscribeBatchSync,
   decodeImageBytesToCanvas,
   fileToBatchPageEntry,
+  getCachedOcrResult,
+  saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
 import {
   exportPagesToPdf,
@@ -553,6 +555,21 @@ export default function ScannerTool({
   const handleRunActiveOcr = async () => {
     if (!activePage) return;
     setErrorMsg('');
+    const cacheKey = `scan:${activePage.id}:${activePage.rotationDeg || 0}:${activePage.scanMode || 'magic-color'}:${ocrLang}:${JSON.stringify(activePage.corners || [])}`;
+    if (activePage.ocrResult?.text) {
+      setOcrPreviewText(activePage.ocrResult.text);
+      return;
+    }
+    const cached = await getCachedOcrResult(cacheKey);
+    if (cached?.text) {
+      setOcrPreviewText(cached.text);
+      await persistBatchUpdate((curr) => ({
+        ...curr,
+        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, ocrResult: cached } : p)),
+      }));
+      return;
+    }
+
     setBusyMsg('Upscaling ~2x & running local OCR…');
     const rotated = await getRotatedCanvasForPage(activePage);
     if (!rotated) return;
@@ -561,6 +578,11 @@ export default function ScannerTool({
     try {
       const res = await recognizeCanvasWithWordBoxes(processed, { ocrLang, upscale: true });
       setOcrPreviewText(res.text || '(No text detected)');
+      await saveCachedOcrResult(cacheKey, res);
+      await persistBatchUpdate((curr) => ({
+        ...curr,
+        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, ocrResult: res } : p)),
+      }));
     } catch (err) {
       setErrorMsg(err?.message || 'OCR failed');
     } finally {

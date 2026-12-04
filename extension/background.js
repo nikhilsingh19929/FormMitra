@@ -3,7 +3,7 @@ chrome.sidePanel
   .catch((error) => console.error(error));
 
 const DB_NAME = 'FormMitraScanDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAME = 'batches';
 
 // Temporary staging buffer while chunks for a batch arrive from whatsappContent.js
@@ -16,6 +16,12 @@ function openScanDb() {
       const db = req.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains('ocrCache')) {
+        db.createObjectStore('ocrCache', { keyPath: 'key' });
+      }
+      if (!db.objectStoreNames.contains('trayState')) {
+        db.createObjectStore('trayState', { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);

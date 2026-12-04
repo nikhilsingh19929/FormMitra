@@ -8,9 +8,16 @@ import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
 import PdfShrinkTool from './components/PdfShrinkTool';
 import ScannerTool from './components/ScannerTool';
+import NoteExcelTool from './components/NoteExcelTool';
 import ProModal from './components/ProModal';
 import CardCropModal from './components/CardCropModal';
-import { getActiveBatchMeta, subscribeBatchSync } from './utils/whatsappBatchStore';
+import {
+  getActiveBatchMeta,
+  getLatestBatch,
+  subscribeBatchSync,
+  saveTrayFilesToDb,
+  loadTrayFilesFromDb,
+} from './utils/whatsappBatchStore';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
@@ -134,6 +141,12 @@ export default function App() {
     readPref('fm_custom_spec', { width: 350, height: 450, minKB: 20, maxKB: 50 })
   );
   const [pdfTargetKB, setPdfTargetKB] = useState(() => readPref('fm_pdf_kb', 200));
+  const [noteTriggerKey, setNoteTriggerKey] = useState(0);
+  const [torchOn, setTorchOn] = useState(false);
+  const [hasTorch, setHasTorch] = useState(false);
+  const [cameraZoom, setCameraZoom] = useState(1);
+  const [zoomRange, setZoomRange] = useState(null);
+  const imageCaptureRef = useRef(null);
 
   const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_reading', false));
   const [formFields, setFormFields] = useState(null);
@@ -186,22 +199,60 @@ export default function App() {
     document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
   }, [isExtension, lang]);
 
-  // Switch automatically to Scanner when a fresh WhatsApp Web batch arrives
+  // Sync WhatsApp batches into Customer Files tray AND Scanner, and restore tray on Android reload
   useEffect(() => {
     let alive = true;
-    getActiveBatchMeta().then((meta) => {
-      if (!alive || !meta?.batchId) return;
-      const isRecent = Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
-      if (meta.source === 'whatsapp' && isRecent) {
-        setActiveTool('scanner');
+    const syncWhatsAppBatchToTray = async () => {
+      try {
+        const batch = await getLatestBatch();
+        if (!alive || !batch?.pages?.length) return;
+        const files = batch.pages
+          .filter((p) => p?.bytes)
+          .map((p, idx) => {
+            const isPdf = Boolean(p.isPdf || p.mimeType === 'application/pdf');
+            const f = new File([p.bytes], p.name || `whatsapp-${idx + 1}.jpg`, {
+              type: p.mimeType || (isPdf ? 'application/pdf' : 'image/jpeg'),
+            });
+            return {
+              id: p.id || `wa-${Date.now()}-${idx}`,
+              file: f,
+              name: f.name,
+              isPdf,
+              previewUrl: isPdf ? '' : URL.createObjectURL(f),
+              password: '',
+            };
+          });
+        if (files.length) setCustomerFiles(files);
+      } catch {
+        // Ignore
       }
+    };
+
+    getActiveBatchMeta().then((meta) => {
+      if (!alive) return;
+      if (meta?.batchId) {
+        const isRecent = Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
+        if (meta.source === 'whatsapp' && isRecent) {
+          setActiveTool('scanner');
+          syncWhatsAppBatchToTray();
+          return;
+        }
+      }
+      loadTrayFilesFromDb().then((saved) => {
+        if (alive && saved.length) {
+          setCustomerFiles((prev) => (prev.length ? prev : saved));
+        }
+      });
     });
+
     if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('shared') === '1') {
       setActiveTool('scanner');
+      syncWhatsAppBatchToTray();
     }
     const unsub = subscribeBatchSync((ev) => {
       if (ev?.type === 'BATCH_UPDATED' && ev.sender === 'whatsapp') {
         setActiveTool('scanner');
+        syncWhatsAppBatchToTray();
       }
     });
     return () => {
@@ -209,6 +260,10 @@ export default function App() {
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    saveTrayFilesToDb(customerFiles);
+  }, [customerFiles]);
 
   // Auto-sync side panel matched fields whenever user switches tabs or navigates portal steps
   useEffect(() => {
@@ -296,6 +351,10 @@ export default function App() {
   useEffect(() => () => stopCamera(), []);
 
   const stopCamera = () => {
+    imageCaptureRef.current = null;
+    setTorchOn(false);
+    setHasTorch(false);
+    setZoomRange(null);
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((tr) => tr.stop());
       streamRef.current = null;
@@ -309,6 +368,22 @@ export default function App() {
         video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
       streamRef.current = stream;
+      const track = stream.getVideoTracks?.()[0];
+      if (track) {
+        if (typeof window !== 'undefined' && 'ImageCapture' in window) {
+          try {
+            imageCaptureRef.current = new window.ImageCapture(track);
+          } catch {
+            imageCaptureRef.current = null;
+          }
+        }
+        const caps = track.getCapabilities?.() || {};
+        setHasTorch(Boolean(caps.torch));
+        if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
+          setZoomRange({ min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.2 });
+          setCameraZoom(caps.zoom.min);
+        }
+      }
       setCameraOpen(true);
       setTimeout(() => {
         if (videoRef.current) videoRef.current.srcObject = stream;
@@ -322,7 +397,45 @@ export default function App() {
     }
   };
 
-  const snapCamera = () => {
+  const toggleTorch = async () => {
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (!track?.applyConstraints) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      // Torch unsupported on this device
+    }
+  };
+
+  const changeCameraZoom = async (val) => {
+    const z = Number(val);
+    setCameraZoom(z);
+    const track = streamRef.current?.getVideoTracks?.()[0];
+    if (!track?.applyConstraints) return;
+    try {
+      await track.applyConstraints({ advanced: [{ zoom: z }] });
+    } catch {
+      // Ignore zoom constraint failure
+    }
+  };
+
+  const snapCamera = async () => {
+    if (imageCaptureRef.current?.takePhoto) {
+      try {
+        const photoBlob = await imageCaptureRef.current.takePhoto();
+        stopCamera();
+        setCameraOpen(false);
+        if (photoBlob) {
+          const file = new File([photoBlob], `camera-${Date.now()}.jpg`, { type: photoBlob.type || 'image/jpeg' });
+          handleIncomingFiles([file]);
+          return;
+        }
+      } catch {
+        // Fallback to video frame capture below
+      }
+    }
     const video = videoRef.current;
     if (!video) return;
     const canvas = document.createElement('canvas');
@@ -547,6 +660,8 @@ export default function App() {
         setPvcTriggerKey((k) => k + 1);
       } else if (toolId === 'pdf') {
         setPdfTriggerKey((k) => k + 1);
+      } else if (toolId === 'note_excel') {
+        setNoteTriggerKey((k) => k + 1);
       }
     }
   };
@@ -560,6 +675,8 @@ export default function App() {
       setPvcTriggerKey((k) => k + 1);
     } else if (toolId === 'pdf') {
       setPdfTriggerKey((k) => k + 1);
+    } else if (toolId === 'note_excel') {
+      setNoteTriggerKey((k) => k + 1);
     }
   };
 
@@ -1369,6 +1486,13 @@ export default function App() {
             onSendToTool={handleSendScannedToTool}
           />
         )}
+        {activeTool === 'note_excel' && (
+          <NoteExcelTool
+            t={t}
+            customerFiles={customerFiles}
+            triggerKey={noteTriggerKey}
+          />
+        )}
 
         {/* Bottom Extension / Pro / WhatsApp Bar */}
         <div className="space-y-2.5 pt-1">
@@ -1446,6 +1570,35 @@ export default function App() {
               </button>
             </div>
             <video ref={videoRef} autoPlay playsInline className="w-full rounded-2xl bg-black max-h-80 object-cover" />
+            {(hasTorch || zoomRange) && (
+              <div className="flex items-center justify-between gap-3 px-1">
+                {hasTorch && (
+                  <button
+                    type="button"
+                    onClick={toggleTorch}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                      torchOn ? 'bg-[#F59E0B] text-white' : 'bg-[#F1F5F9] text-[#0F172A]'
+                    }`}
+                  >
+                    {torchOn ? 'Torch On' : 'Torch'}
+                  </button>
+                )}
+                {zoomRange && (
+                  <label className="flex items-center gap-2 text-xs font-bold text-[#334155] flex-1">
+                    <span>Zoom</span>
+                    <input
+                      type="range"
+                      min={zoomRange.min}
+                      max={zoomRange.max}
+                      step={zoomRange.step}
+                      value={cameraZoom}
+                      onChange={(e) => changeCameraZoom(e.target.value)}
+                      className="flex-1 accent-[#2563EB]"
+                    />
+                  </label>
+                )}
+              </div>
+            )}
             <button
               type="button"
               onClick={snapCamera}
