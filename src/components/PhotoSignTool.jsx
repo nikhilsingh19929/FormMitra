@@ -34,6 +34,7 @@ export default function PhotoSignTool({
   setSelectedPresetId,
   customSpec,
   setCustomSpec,
+  onPreparedFiles,
 }) {
   const [addDate, setAddDate] = useState(false);
   const [dateText, setDateText] = useState(() => {
@@ -69,6 +70,22 @@ export default function PhotoSignTool({
       ? { ...customSpec, desc: `${customSpec.minKB}–${customSpec.maxKB} KB • ${customSpec.width}×${customSpec.height} px` }
       : basePreset.sign;
 
+  const emitPreparedFile = (kind, res) => {
+    if (!onPreparedFiles || !res?.blob) return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      if (typeof reader.result === 'string') {
+        onPreparedFiles(kind, {
+          name: kind === 'signature' ? `signature-${res.width}x${res.height}.jpg` : `photo-${res.width}x${res.height}.jpg`,
+          mimeType: 'image/jpeg',
+          sizeKB: res.sizeKB,
+          dataUrl: reader.result,
+        });
+      }
+    };
+    reader.readAsDataURL(res.blob);
+  };
+
   const runPhotoProcess = async (canvas, pSpec, useDate, dStr, framed = photoFramed) => {
     if (!canvas) return;
     setBusy(true);
@@ -78,6 +95,7 @@ export default function PhotoSignTool({
         if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
         return res;
       });
+      emitPreparedFile('photo', res);
     } finally {
       setBusy(false);
     }
@@ -92,6 +110,7 @@ export default function PhotoSignTool({
         if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
         return res;
       });
+      emitPreparedFile('signature', res);
     } finally {
       setBusy(false);
     }

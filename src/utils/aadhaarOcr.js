@@ -1,6 +1,7 @@
 import { createWorker } from 'tesseract.js';
 import { prepareDocument, prepareDocumentAsync } from './docPrep.js';
 import { lookupIndianPincode, resolveDistrictWithPincode } from './indianPincode.js';
+import { partitionHouseholdDocs } from '../core/customerPacket.js';
 
 const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -12,16 +13,17 @@ const INDIAN_STATES = [
   'Puducherry', 'Dadra and Nagar Haveli', 'Daman and Diu', 'Lakshadweep',
 ];
 
-// Persistent warm singleton OCR worker across repeated customer scans
-let warmWorkerPromise = null;
+// Persistent warm OCR worker(s) per language pack across repeated customer scans
+const warmWorkerPromises = new Map();
 let currentProgressCb = null;
 
-async function getWarmWorker() {
-  if (!warmWorkerPromise) {
+async function getWarmWorker(ocrLang = 'eng') {
+  const langKey = ocrLang === 'eng+hin' ? 'eng+hin' : 'eng';
+  if (!warmWorkerPromises.has(langKey)) {
     const isExt = typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
     const base = isExt ? chrome.runtime.getURL('tesseract/') : '/tesseract/';
 
-    warmWorkerPromise = createWorker('eng', 1, {
+    const p = createWorker(langKey, 1, {
       workerPath: `${base}worker.min.js`,
       corePath: `${base}tesseract-core-lstm.wasm.js`,
       langPath: base.replace(/\/$/, ''),
@@ -32,11 +34,12 @@ async function getWarmWorker() {
         }
       },
     }).catch((err) => {
-      warmWorkerPromise = null;
+      warmWorkerPromises.delete(langKey);
       throw err;
     });
+    warmWorkerPromises.set(langKey, p);
   }
-  return warmWorkerPromise;
+  return warmWorkerPromises.get(langKey);
 }
 
 /**
@@ -915,7 +918,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
 
   const lines = rawText
     .split(/\r?\n/)
-    .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
+    .map((l) => l.replace(/[^\x20-\x7E\u0900-\u097F]/g, ' ').replace(/\s+/g, ' ').trim())
     .filter((l) => l.length >= 2);
 
   const joined = lines.join('\n');
@@ -961,11 +964,11 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   // 3. Explicit Aadhaar Positive Verification (NO blind default if document isn't recognizable!)
   const hasAadhaarSignals =
     Boolean(forceDocType === 'aadhaar') ||
-    /(aadhaar|uidai|unique\s*identification|government\s*of\s*india|mera\s*aadhaar|vid\b)/i.test(joined) ||
+    /(aadhaar|uidai|unique\s*identification|government\s*of\s*india|mera\s*aadhaar|vid\b|आधार|भारत\s*सरकार|विशिष्ट\s*पहचान)/i.test(joined) ||
     /(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/.test(joined) ||
-    (/\bAddress\s*:/i.test(joined) && (/\b[1-8]\d{5}\b/.test(joined) || /\b1947\b/.test(joined))) ||
-    (/(?:\bDOB\b|D\.?O\.?B\.?|Birth|\d{2}\/\d{2}\/\d{4})/i.test(joined) &&
-      (/\b(MALE|FEMALE|TRANSGENDER)\b/i.test(joined) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
+    (/(\bAddress\s*:|पता\s*:)/i.test(joined) && (/\b[1-8]\d{5}\b/.test(joined) || /\b1947\b/.test(joined))) ||
+    (/(?:\bDOB\b|D\.?O\.?B\.?|Birth|जन्म|\d{2}\/\d{2}\/\d{4})/i.test(joined) &&
+      (/\b(MALE|FEMALE|TRANSGENDER)\b|पुरुष|महिला/i.test(joined) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
 
   if (!hasAadhaarSignals) {
     return {
@@ -1020,10 +1023,10 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   }
 
   let gender = '';
-  const genderM = joined.match(/\b(FEMALE|MALE|TRANSGENDER)\b/i);
+  const genderM = joined.match(/\b(FEMALE|MALE|TRANSGENDER)\b|महिला|पुरुष/i);
   if (genderM) {
-    const g = genderM[1].toUpperCase();
-    gender = g === 'MALE' ? 'Male' : g === 'FEMALE' ? 'Female' : 'Transgender';
+    const g = genderM[0].toUpperCase();
+    gender = (g === 'MALE' || g === 'पुरुष') ? 'Male' : (g === 'FEMALE' || g === 'महिला') ? 'Female' : 'Transgender';
   }
 
   let name = '';
@@ -1210,7 +1213,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
  */
 export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, options = {}) {
   currentProgressCb = onProgress || null;
-  const worker = await getWarmWorker();
+  const worker = await getWarmWorker(options?.ocrLang || 'eng');
 
   let combinedText = '';
   const allLines = [];
@@ -1437,14 +1440,37 @@ export function detectIdentityConflict(rawDocs = []) {
 }
 
 /**
+ * Splits a full name into `{ givenName, middleName, surname }` for portals (e.g. NSDL/Protean PAN)
+ * that expect separate First / Middle / Last Name boxes.
+ */
+export function splitPersonNameParts(fullName) {
+  const parts = String(fullName || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return { givenName: '', middleName: '', surname: '' };
+  if (parts.length === 1) return { givenName: parts[0], middleName: '', surname: '' };
+  if (parts.length === 2) return { givenName: parts[0], middleName: '', surname: parts[1] };
+  return {
+    givenName: parts[0],
+    middleName: parts.slice(1, -1).join(' '),
+    surname: parts[parts.length - 1],
+  };
+}
+
+/**
  * Cleanly combines separate per-page/per-file document extractions (e.g. Front photo + Back photo)
  * into a single unified record regardless of upload order, preferring QR/verified fields
  * and flagging identity conflicts rather than mixing different applicants silently.
  */
-export function mergeDocumentExtractions(rawDocs = []) {
-  const docs = (rawDocs || []).filter(Boolean);
-  if (docs.length === 0) return null;
-  if (docs.length === 1) return { ...docs[0], identityConflict: false, conflictReasons: [] };
+export function mergeDocumentExtractions(rawDocs = [], options = {}) {
+  const allDocs = (rawDocs || []).filter(Boolean);
+  if (allDocs.length === 0) return null;
+
+  const { roleAssignments = {}, textHints = {} } = options || {};
+  const { applicantDocs, familyFacts } = partitionHouseholdDocs(allDocs, roleAssignments);
+  const docs = applicantDocs.length > 0 ? applicantDocs : allDocs;
+
+  if (docs.length === 1 && !Object.keys(familyFacts).length && !Object.keys(textHints || {}).length) {
+    return { ...docs[0], identityConflict: false, conflictReasons: [] };
+  }
 
   const conflict = detectIdentityConflict(docs);
 
@@ -1565,6 +1591,29 @@ export function mergeDocumentExtractions(rawDocs = []) {
     merged.lowQualityWarning = true;
     for (const k of Object.keys(merged.fieldStatus)) {
       if (merged.fieldStatus[k] === 'verified') merged.fieldStatus[k] = 'check';
+    }
+  }
+
+  // Merge household role-derived facts (e.g. Father's Aadhaar explicitly marked role='father')
+  if (familyFacts.fatherName && !merged.fatherName) {
+    merged.fatherName = familyFacts.fatherName;
+    merged.fieldStatus.fatherName = familyFacts.fatherNameStatus || 'check';
+  }
+  if (familyFacts.motherName && !merged.motherName) {
+    merged.motherName = familyFacts.motherName;
+    merged.fieldStatus.motherName = familyFacts.motherNameStatus || 'check';
+  }
+  if (familyFacts.careOf && !merged.careOf) {
+    merged.careOf = familyFacts.careOf;
+    merged.careOfRaw = familyFacts.careOfRaw || '';
+    merged.fieldStatus.careOf = 'check';
+  }
+
+  // Apply pasted WhatsApp customer text hints only where verified document data is missing
+  for (const extraKey of ['mobile', 'email', 'category', 'qualification', 'income', 'fatherName', 'motherName', 'dob', 'pincode']) {
+    if (textHints?.[extraKey] && !merged[extraKey]) {
+      merged[extraKey] = textHints[extraKey];
+      merged.fieldStatus[extraKey] = 'check';
     }
   }
 

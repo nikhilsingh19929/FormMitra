@@ -11,12 +11,18 @@ import ProModal from './components/ProModal';
 import CardCropModal from './components/CardCropModal';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
-import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas } from './utils/pdfRenderer';
+import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
 import { extractAadhaarViaOcr, parseAadhaarOcrText, mergeDocumentExtractions } from './utils/aadhaarOcr';
-import { inspectActiveChromeTab, fillActiveChromeTab, undoActiveChromeTab } from './utils/tabAutofill';
-
+const loadTabAutofill = () => import('./utils/tabAutofill');
+import { resolveUnknownFormLabels, saveCachedSiteFieldMap } from './utils/nanoFieldMapper';
 import { readDocument, readVisionDocument } from './utils/documentReader';
+import { detectDualCardRegions } from './utils/docPrep';
+import {
+  parseWhatsAppTextPacket,
+  detectPortalWorkflow,
+  computeFormSchemaHash,
+} from './core/customerPacket';
 
 function readPref(key, fallback) {
   try {
@@ -47,6 +53,13 @@ export default function App() {
 
   const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_reading', false));
   const [formFields, setFormFields] = useState(null);
+  const [activePageMeta, setActivePageMeta] = useState(null);
+  const [learnedSiteMap, setLearnedSiteMap] = useState({});
+  const [perEntryDocs, setPerEntryDocs] = useState([]);
+  const [roleAssignments, setRoleAssignments] = useState({});
+  const [whatsAppText, setWhatsAppText] = useState('');
+  const [preparedAttachments, setPreparedAttachments] = useState({});
+  const [parkedCustomers, setParkedCustomers] = useState([]);
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
   const localFileCacheRef = useRef(new Map());
@@ -88,32 +101,88 @@ export default function App() {
     document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
   }, [isExtension, lang]);
 
+  // Auto-sync side panel matched fields whenever user switches tabs or navigates portal steps
+  useEffect(() => {
+    if (!isExtension || typeof chrome === 'undefined' || !chrome.tabs) return undefined;
+    let alive = true;
+    const syncActiveTab = async () => {
+      const { inspectActiveChromeTab } = await loadTabAutofill();
+      const ctx = await inspectActiveChromeTab();
+      if (!alive) return;
+      if (ctx?.ok) {
+        const schemaHash = computeFormSchemaHash(ctx.pageKey, ctx.fields);
+        const workflow = detectPortalWorkflow(ctx.pageKey);
+        const attachmentsNeeded = (ctx.fields || [])
+          .filter((f) => f.key === 'attachment' && f.attachmentHint)
+          .map((f) => f.attachmentHint);
+        setFormFields(ctx.fields);
+        setActivePageMeta({ pageKey: ctx.pageKey, schemaHash, workflow, attachmentsNeeded, unsupported: ctx.unsupported || [] });
+        if (ctx.pageKey) {
+          const mapped = await resolveUnknownFormLabels({
+            pageKey: ctx.pageKey,
+            schemaHash,
+            unmatched: ctx.unmatched || [],
+          });
+          if (alive) setLearnedSiteMap(mapped);
+        }
+      } else {
+        setFormFields(null);
+        setActivePageMeta(null);
+        setLearnedSiteMap({});
+      }
+    };
+    const onActivated = () => syncActiveTab();
+    const onUpdated = (_tabId, info) => {
+      if (info?.status === 'complete' || info?.url) syncActiveTab();
+    };
+    syncActiveTab();
+    chrome.tabs.onActivated?.addListener(onActivated);
+    chrome.tabs.onUpdated?.addListener(onUpdated);
+    window.addEventListener('focus', syncActiveTab);
+    return () => {
+      alive = false;
+      chrome.tabs.onActivated?.removeListener(onActivated);
+      chrome.tabs.onUpdated?.removeListener(onUpdated);
+      window.removeEventListener('focus', syncActiveTab);
+    };
+  }, [isExtension]);
+
   useEffect(() => writePref('fm_lang', lang), [lang]);
   useEffect(() => writePref('fm_tool', activeTool), [activeTool]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
   useEffect(() => writePref('fm_pdf_kb', pdfTargetKB), [pdfTargetKB]);
 
-  // Global Ctrl+V Paste listener for instant image pasting from WhatsApp Web
+  // Global Ctrl+V Paste listener for WhatsApp Web images AND WhatsApp customer text messages
   useEffect(() => {
     const onPaste = (e) => {
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
       const items = e.clipboardData?.items;
-      if (!items) return;
-      const pasted = [];
-      for (const it of items) {
-        if (it.kind === 'file') {
-          const f = it.getAsFile();
-          if (f) pasted.push(f);
+      const pastedFiles = [];
+      if (items) {
+        for (const it of items) {
+          if (it.kind === 'file') {
+            const f = it.getAsFile();
+            if (f) pastedFiles.push(f);
+          }
         }
       }
-      if (pasted.length) {
-        handleIncomingFiles(pasted);
+      if (pastedFiles.length) {
+        handleIncomingFiles(pastedFiles);
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain') || '';
+      if (text.trim().length >= 8) {
+        const parsed = parseWhatsAppTextPacket(text);
+        if (Object.keys(parsed).length > 0) {
+          handleWhatsAppTextChange(whatsAppText ? `${whatsAppText}\n${text.trim()}` : text.trim());
+        }
       }
     };
     window.addEventListener('paste', onPaste);
     return () => window.removeEventListener('paste', onPaste);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeTool, customerFiles]);
+  }, [activeTool, customerFiles, whatsAppText]);
 
   useEffect(() => () => stopCamera(), []);
 
@@ -207,6 +276,10 @@ export default function App() {
     croppedFilesRef.current.clear();
     setCroppedFileIds([]);
     setFormFields(null);
+    setPerEntryDocs([]);
+    setRoleAssignments({});
+    setWhatsAppText('');
+    setPreparedAttachments({});
     jobIdRef.current += 1; // Immediately cancel running work
     customerFiles.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -216,6 +289,104 @@ export default function App() {
     setPwdPrompt(null);
     setPwdInput('');
     setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+  };
+
+  const handleParkCurrent = () => {
+    if (!customerFiles.length && !aadhaarState.data && !whatsAppText.trim()) return;
+    const snap = {
+      id: `cust-${Date.now()}`,
+      label: aadhaarState.data?.name || customerFiles[0]?.name || 'Customer',
+      files: customerFiles,
+      aadhaarState,
+      perEntryDocs,
+      roleAssignments,
+      whatsAppText,
+      preparedAttachments,
+      activeTool,
+      croppedFileIds,
+      localCacheEntries: Array.from(localFileCacheRef.current.entries()),
+      croppedEntries: Array.from(croppedFilesRef.current.entries()),
+    };
+    setParkedCustomers((prev) => [snap, ...prev]);
+    visionAbortRef.current?.abort();
+    readerCacheRef.current.clear();
+    localFileCacheRef.current.clear();
+    croppedFilesRef.current.clear();
+    setCroppedFileIds([]);
+    setPerEntryDocs([]);
+    setRoleAssignments({});
+    setWhatsAppText('');
+    setPreparedAttachments({});
+    setCustomerFiles([]);
+    setJob({ active: false, stage: '', progress: 0, error: '' });
+    setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+  };
+
+  const handleResumeParked = (parkId) => {
+    const target = parkedCustomers.find((p) => p.id === parkId);
+    if (!target) return;
+    setParkedCustomers((prev) => prev.filter((p) => p.id !== parkId));
+    localFileCacheRef.current = new Map(target.localCacheEntries || []);
+    croppedFilesRef.current = new Map(target.croppedEntries || []);
+    setCustomerFiles(target.files || []);
+    setAadhaarState(target.aadhaarState || { data: null, coRole: '', fillStatus: '', canUndo: false });
+    setPerEntryDocs(target.perEntryDocs || []);
+    setRoleAssignments(target.roleAssignments || {});
+    setWhatsAppText(target.whatsAppText || '');
+    setPreparedAttachments(target.preparedAttachments || {});
+    setCroppedFileIds(target.croppedFileIds || []);
+    setActiveTool(target.activeTool || 'aadhaar');
+  };
+
+  const handleWhatsAppTextChange = (nextText) => {
+    setWhatsAppText(nextText);
+    const hints = parseWhatsAppTextPacket(nextText);
+    if (perEntryDocs.length > 0) {
+      const merged = mergeDocumentExtractions(perEntryDocs, { roleAssignments, textHints: hints });
+      if (merged) setAadhaarState((prev) => ({ ...prev, data: merged }));
+    } else if (Object.keys(hints).length > 0) {
+      setAadhaarState((prev) => ({
+        ...prev,
+        data: {
+          ...(prev.data || { docType: 'aadhaar', format: 'WhatsApp Note', sourceType: 'manual', fieldStatus: {} }),
+          ...hints,
+          fieldStatus: {
+            ...(prev.data?.fieldStatus || {}),
+            ...Object.fromEntries(Object.keys(hints).map((k) => [k, 'check'])),
+          },
+        },
+      }));
+    }
+  };
+
+  const handleAssignEntryRole = (entryId, role) => {
+    const nextRoles = { ...roleAssignments, [entryId]: role };
+    setRoleAssignments(nextRoles);
+    if (perEntryDocs.length > 0) {
+      const hints = parseWhatsAppTextPacket(whatsAppText);
+      const merged = mergeDocumentExtractions(perEntryDocs, { roleAssignments: nextRoles, textHints: hints });
+      if (merged) {
+        setAadhaarState((prev) => ({ ...prev, data: merged, fillStatus: '' }));
+      }
+    }
+  };
+
+  const handleTeachField = async (mode, label = '', key = '') => {
+    if (mode === 'pick') {
+      const { pickFieldToTeachActiveTab } = await loadTabAutofill();
+      const res = await pickFieldToTeachActiveTab();
+      return res?.ok ? res.label : '';
+    }
+    if (mode === 'save' && label && key && activePageMeta?.pageKey) {
+      const updated = saveCachedSiteFieldMap(
+        activePageMeta.pageKey,
+        { [label]: key },
+        localStorage,
+        activePageMeta.schemaHash || ''
+      );
+      setLearnedSiteMap(updated);
+    }
+    return '';
   };
 
   const cancelJob = () => {
@@ -264,31 +435,47 @@ export default function App() {
     setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
 
     try {
-      const context = isExtension ? await inspectActiveChromeTab() : null;
+      const context = isExtension ? await (await loadTabAutofill()).inspectActiveChromeTab() : null;
       if (jobIdRef.current !== myJobId) return;
       setFormFields(context?.ok ? context.fields : null);
+      if (context?.ok && context.pageKey) {
+        const schemaHash = computeFormSchemaHash(context.pageKey, context.fields);
+        resolveUnknownFormLabels({ pageKey: context.pageKey, schemaHash, unmatched: context.unmatched || [] }).then((mapped) => {
+          if (jobIdRef.current === myJobId) setLearnedSiteMap(mapped);
+        });
+      }
 
       const decodeEntryCanvases = async (entry) => {
         const effectiveFile = croppedFilesRef.current.get(entry.id) || entry.file;
         const usePdf = entry.isPdf && !croppedFilesRef.current.has(entry.id);
         const list = [];
+        let digitalText = '';
         if (usePdf) {
           const opened = await openPdfDocument(effectiveFile, entry.password || '');
           if (opened.needsPassword) {
-            return { needsPassword: true, incorrect: opened.incorrect, entry, canvases: [] };
+            return { needsPassword: true, incorrect: opened.incorrect, entry, canvases: [], digitalText: '' };
           }
           const pageCap = Math.min(opened.totalPages, 2);
+          digitalText = await extractDigitalPdfText(opened.pdf, pageCap);
           for (let p = 1; p <= pageCap; p++) {
             list.push(await renderSinglePdfPage(opened.pdf, p, 2.8));
           }
           await opened.pdf.destroy?.();
         } else {
-          list.push(await loadImageFileToCanvas(effectiveFile, 2400));
+          const rawImg = await loadImageFileToCanvas(effectiveFile, 2400);
+          const dualCards = !croppedFilesRef.current.has(entry.id) ? detectDualCardRegions(rawImg) : null;
+          if (dualCards?.length === 2) {
+            rawImg.width = 0;
+            rawImg.height = 0;
+            list.push(...dualCards);
+          } else {
+            list.push(rawImg);
+          }
         }
-        return { needsPassword: false, canvases: list };
+        return { needsPassword: false, canvases: list, digitalText };
       };
 
-      const runLocalRead = (pages) =>
+      const runLocalRead = (pages, ocrOpts = {}) =>
         readDocument(pages, {
           aiEnabled: false,
           signal: controller.signal,
@@ -298,7 +485,7 @@ export default function App() {
           },
           readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-          }, () => jobIdRef.current !== myJobId),
+          }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng', ...ocrOpts }),
           onStage: stage => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
           },
@@ -341,46 +528,69 @@ export default function App() {
             setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: rawCanvases.incorrect, retryAction: 'aadhaar' });
             return;
           }
-          // Run single shared prepareDocumentAsync(image, 'id-card') per page and cache cropped card for PVC/Export reuse
-          const preparedPages = [];
-          const sourceWidths = [];
-          let allPreparedCleanly = true;
-          for (const rc of rawCanvases.canvases) {
-            const prep = await prepareDocumentAsync(rc, 'id-card');
-            preparedPages.push(prep.canvas);
-            sourceWidths.push(prep.sourceWidth || rc.width);
-            if (!prep.wasCropped) allPreparedCleanly = false;
-            if (prep.wasCropped && prep.canvas !== rc) {
-              rc.width = 0;
-              rc.height = 0;
-              if (!croppedFilesRef.current.has(entry.id)) {
-                const blob = await new Promise((resolve) => prep.canvas.toBlob(resolve, 'image/jpeg', 0.94));
-                if (blob) {
-                  croppedFilesRef.current.set(entry.id, new File([blob], `prepared-${entry.id}.jpg`, { type: 'image/jpeg' }));
+
+          // Shortest Reliable Path: if digital PDF has clean extractable vector text, parse directly + QR without OCR distortion
+          let docRes = null;
+          if (rawCanvases.digitalText && rawCanvases.digitalText.length >= 60) {
+            const vectorParsed = parseAadhaarOcrText(rawCanvases.digitalText, {});
+            if (vectorParsed && vectorParsed.docType !== 'unknown' && (vectorParsed.name || vectorParsed.dob || vectorParsed.panNumber || vectorParsed.aadhaarNumber)) {
+              const qrRes = await extractAadhaarFromCanvases(rawCanvases.canvases);
+              docRes = qrRes
+                ? { ...vectorParsed, ...qrRes, docType: 'aadhaar', format: t.qrReadLabel }
+                : { ...vectorParsed, format: 'Digital PDF Text' };
+              rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+            }
+          }
+
+          if (!docRes) {
+            // Run single shared prepareDocumentAsync(image, 'id-card') per page and cache cropped card for PVC/Export reuse
+            const preparedPages = [];
+            const sourceWidths = [];
+            let allPreparedCleanly = true;
+            for (const rc of rawCanvases.canvases) {
+              const prep = await prepareDocumentAsync(rc, 'id-card');
+              preparedPages.push(prep.canvas);
+              sourceWidths.push(prep.sourceWidth || rc.width);
+              if (!prep.wasCropped) allPreparedCleanly = false;
+              if (prep.wasCropped && prep.canvas !== rc) {
+                rc.width = 0;
+                rc.height = 0;
+                if (!croppedFilesRef.current.has(entry.id)) {
+                  const blob = await new Promise((resolve) => prep.canvas.toBlob(resolve, 'image/jpeg', 0.94));
+                  if (blob) {
+                    croppedFilesRef.current.set(entry.id, new File([blob], `prepared-${entry.id}.jpg`, { type: 'image/jpeg' }));
+                  }
                 }
               }
             }
+            docRes = await readDocument(preparedPages, {
+              aiEnabled: false,
+              signal: controller.signal,
+              readQr: async (pg) => {
+                const qr = await extractAadhaarFromCanvases(pg);
+                return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
+              },
+              readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
+                if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
+              }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng', sourceWidths, alreadyPrepared: allPreparedCleanly }),
+              onStage: stage => {
+                if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
+              },
+            });
+            preparedPages.forEach((c) => { c.width = 0; c.height = 0; });
           }
-          const docRes = await readDocument(preparedPages, {
-            aiEnabled: false,
-            signal: controller.signal,
-            readQr: async (pg) => {
-              const qr = await extractAadhaarFromCanvases(pg);
-              return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
-            },
-            readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
-              if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-            }, () => jobIdRef.current !== myJobId, { sourceWidths, alreadyPrepared: allPreparedCleanly }),
-            onStage: stage => {
-              if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
-            },
-          });
-          preparedPages.forEach((c) => { c.width = 0; c.height = 0; });
           if (jobIdRef.current !== myJobId) return;
-          if (docRes) localFileCacheRef.current.set(entry.id, docRes);
-          perEntryDocs.push(docRes);
+          if (docRes) {
+            docRes = { ...docRes, entryId: entry.id, entryName: entry.name };
+            localFileCacheRef.current.set(entry.id, docRes);
+            perEntryDocs.push(docRes);
+          }
         }
-        extracted = mergeDocumentExtractions(perEntryDocs);
+        setPerEntryDocs(perEntryDocs.filter(Boolean));
+        extracted = mergeDocumentExtractions(perEntryDocs, {
+          roleAssignments,
+          textHints: parseWhatsAppTextPacket(whatsAppText),
+        });
       } else {
         const canvases = preCroppedCanvases ? [...preCroppedCanvases] : [];
         if (!preCroppedCanvases) {
@@ -412,7 +622,7 @@ export default function App() {
           },
           readLocal: (pages) => extractAadhaarViaOcr(pages, (pct) => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-          }, () => jobIdRef.current !== myJobId),
+          }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }),
           readVision: (pages) => readVisionDocument(pages, {
             endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
             signal: controller.signal, cache: readerCacheRef.current,
@@ -546,12 +756,12 @@ export default function App() {
   };
 
   const handleTriggerFill = async (replaceExisting, reviewedData) => {
-    if (!aadhaarState.data) return;
+    const d = reviewedData || aadhaarState.data;
+    if (!d || d.identityConflict) return;
     if (!isExtension) {
       setExtNotice(true);
       return;
     }
-    const d = reviewedData || aadhaarState.data;
     const fillJobId = jobIdRef.current;
     const fs = d.fieldStatus || {};
     let skippedCheckCount = 0;
@@ -567,8 +777,16 @@ export default function App() {
     const payload = {
       ...d,
       name: pickSafe('name', d.name),
+      givenName: pickSafe('givenName', d.givenName),
+      middleName: pickSafe('middleName', d.middleName),
+      surname: pickSafe('surname', d.surname),
       dob: pickSafe('dob', d.dob),
       gender: pickSafe('gender', d.gender),
+      mobile: pickSafe('mobile', d.mobile),
+      email: pickSafe('email', d.email),
+      category: pickSafe('category', d.category),
+      qualification: pickSafe('qualification', d.qualification),
+      income: pickSafe('income', d.income),
       pincode: pickSafe('pincode', d.pincode),
       panNumber: pickSafe('panNumber', d.panNumber),
       passportNumber: pickSafe('passportNumber', d.passportNumber),
@@ -579,19 +797,28 @@ export default function App() {
       fatherName: safeFather,
       husbandName: aadhaarState.coRole === 'husband' ? pickSafe('careOf', d.careOf) : '',
       motherName: pickSafe('motherName', d.motherName),
+      preparedFiles: preparedAttachments,
+      learnedMap: learnedSiteMap,
     };
+    const { fillActiveChromeTab } = await loadTabAutofill();
     const resp = await fillActiveChromeTab(payload, replaceExisting);
     if (jobIdRef.current !== fillJobId) return;
     let msg = '';
     if (resp.ok) {
-      const parts = [`${resp.filledCount} ${t.fillStatusDone}`];
+      const parts = [];
+      if (resp.filledCount > 0) parts.push(`${resp.filledCount} ${t.fillStatusDone}`);
+      if (resp.attachedCount > 0) parts.push(`${resp.attachedCount} ${t.fillStatusAttached}`);
       if (resp.preservedCount > 0) parts.push(`${resp.preservedCount} ${t.fillStatusPreserved}`);
+      if (resp.failedCount > 0) parts.push(`${resp.failedCount} ${t.fillStatusFailed}`);
+      if (resp.unsupportedCount > 0) parts.push(`${resp.unsupportedCount} ${t.fillStatusUnsupported}`);
       if (skippedCheckCount > 0) parts.push(`${skippedCheckCount} ${t.unverifiedSkipped}`);
       msg = parts.join(' • ');
     } else if (skippedCheckCount > 0) {
       msg = `${skippedCheckCount} ${t.unverifiedSkipped}`;
     } else if (resp.reason === 'invalid_tab') {
       msg = t.fillInvalidTab;
+    } else if (resp.reason === 'reload_tab') {
+      msg = t.fillReloadTab;
     } else {
       msg = t.fillNoMatch;
     }
@@ -599,6 +826,7 @@ export default function App() {
   };
 
   const handleUndoFill = async () => {
+    const { undoActiveChromeTab } = await loadTabAutofill();
     const resp = await undoActiveChromeTab();
     if (resp.ok) {
       setAadhaarState((prev) => ({
@@ -617,7 +845,17 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
-      <HeaderBar aiEnabled={aiEnabled} lang={lang} setLang={setLang} t={t} onClearAll={handleClearAll} />
+      <HeaderBar
+        aiEnabled={aiEnabled}
+        lang={lang}
+        setLang={setLang}
+        t={t}
+        onClearAll={handleClearAll}
+        canPark={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim())}
+        parkedList={parkedCustomers}
+        onParkCurrent={handleParkCurrent}
+        onResumeParked={handleResumeParked}
+      />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
         {/* Persistent Upload Bar, File Tray, & 4 Action Switchers */}
@@ -715,11 +953,20 @@ export default function App() {
         {activeTool === 'aadhaar' && (
           <AadhaarTool
             t={t}
+            lang={lang}
             formFields={formFields}
+            activePageMeta={activePageMeta}
             isExtension={isExtension}
             aadhaarState={aadhaarState}
             setAadhaarState={setAadhaarState}
             customerFiles={customerFiles}
+            perEntryDocs={perEntryDocs}
+            roleAssignments={roleAssignments}
+            onAssignEntryRole={handleAssignEntryRole}
+            whatsAppText={whatsAppText}
+            onWhatsAppTextChange={handleWhatsAppTextChange}
+            preparedAttachments={preparedAttachments}
+            onTeachField={handleTeachField}
             onRunAadhaar={() => runAadhaarPipeline(customerFiles, null, aiEnabled, true)}
             onAdjustCrop={handleOpenAadhaarCrop}
             onSwitchDocType={handleSwitchDocType}
@@ -737,6 +984,9 @@ export default function App() {
             setSelectedPresetId={setExamPreset}
             customSpec={customSpec}
             setCustomSpec={setCustomSpec}
+            onPreparedFiles={(kind, fileObj) =>
+              setPreparedAttachments((prev) => ({ ...prev, [kind]: fileObj }))
+            }
           />
         )}
         {activeTool === 'pvc' && (

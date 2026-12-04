@@ -575,3 +575,78 @@ export async function prepareDocumentAsync(sourceCanvas, kind = 'id-card', optio
     detector: detected.detector || 'heuristic-v1',
   });
 }
+
+/**
+ * Detects whether a single WhatsApp photo or A4 scan cleanly holds TWO separate ID cards
+ * (Front + Back stacked top/bottom or placed left/right) separated by a clear blank valley.
+ * Returns array of 2 crop canvases preserving original pixels, or null if single-card / ambiguous.
+ */
+export function detectDualCardRegions(sourceCanvas) {
+  if (typeof document === 'undefined' || !sourceCanvas?.width || !sourceCanvas?.height) return null;
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  // Require reasonable resolution & geometry for two cards on one page
+  if (sw < 500 || sh < 500) return null;
+
+  const scale = Math.min(1, 240 / Math.max(sw, sh));
+  const dw = Math.max(40, Math.round(sw * scale));
+  const dh = Math.max(40, Math.round(sh * scale));
+  const tmp = document.createElement('canvas');
+  tmp.width = dw;
+  tmp.height = dh;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(sourceCanvas, 0, 0, dw, dh);
+  const px = tctx.getImageData(0, 0, dw, dh).data;
+
+  const rowEnergy = new Float32Array(dh);
+  for (let y = 1; y < dh - 1; y++) {
+    let e = 0;
+    for (let x = 2; x < dw - 2; x++) {
+      const i = (y * dw + x) * 4;
+      const il = (y * dw + (x - 1)) * 4;
+      const iu = ((y - 1) * dw + x) * 4;
+      const dx = Math.abs(px[i] - px[il]) + Math.abs(px[i + 1] - px[il + 1]) + Math.abs(px[i + 2] - px[il + 2]);
+      const dy = Math.abs(px[i] - px[iu]) + Math.abs(px[i + 1] - px[iu + 1]) + Math.abs(px[i + 2] - px[iu + 2]);
+      if (dx + dy > 36) e++;
+    }
+    rowEnergy[y] = e / dw;
+  }
+
+  tmp.width = 0;
+  tmp.height = 0;
+
+  // Check stacked top/bottom cards (common portrait phone shot or A4 Xerox)
+  if (sh >= sw * 0.95) {
+    const startR = Math.floor(dh * 0.34);
+    const endR = Math.floor(dh * 0.66);
+    let bestValleyR = -1;
+    let bestValleyScore = Infinity;
+    for (let y = startR; y <= endR; y++) {
+      const band = (rowEnergy[y - 2] + rowEnergy[y - 1] + rowEnergy[y] + rowEnergy[y + 1] + rowEnergy[y + 2]) / 5;
+      if (band < bestValleyScore) {
+        bestValleyScore = band;
+        bestValleyR = y;
+      }
+    }
+    let topPeak = 0;
+    let botPeak = 0;
+    for (let y = Math.floor(dh * 0.1); y < bestValleyR - 4; y++) topPeak = Math.max(topPeak, rowEnergy[y]);
+    for (let y = bestValleyR + 4; y < Math.floor(dh * 0.9); y++) botPeak = Math.max(botPeak, rowEnergy[y]);
+
+    if (bestValleyR > 0 && topPeak > 0.18 && botPeak > 0.18 && bestValleyScore < Math.min(topPeak, botPeak) * 0.25) {
+      const splitY = Math.round((bestValleyR / dh) * sh);
+      if (splitY > sh * 0.25 && splitY < sh * 0.75) {
+        const pad = Math.round(sh * 0.02);
+        const makeSlice = (y0, y1) => {
+          const out = document.createElement('canvas');
+          out.width = sw;
+          out.height = Math.max(100, y1 - y0);
+          out.getContext('2d').drawImage(sourceCanvas, 0, y0, sw, out.height, 0, 0, sw, out.height);
+          return out;
+        };
+        return [makeSlice(0, Math.min(sh, splitY + pad)), makeSlice(Math.max(0, splitY - pad), sh)];
+      }
+    }
+  }
+  return null;
+}

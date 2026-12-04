@@ -1,4 +1,4 @@
-const FIELDS = ['name', 'givenName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality'];
+const FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality', 'mobile', 'email', 'category', 'qualification', 'income'];
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 1500) : '';
 
 export function normalizeDate(value) {
@@ -37,7 +37,7 @@ export function normalizeVisionReading(raw) {
 }
 
 export function confirmDisplayedFields(data) {
-  if (!data) return data;
+  if (!data || data.identityConflict) return data;
   const fieldStatus = { ...data.fieldStatus };
   for (const key of FIELDS) fieldStatus[key] = clean(data[key]) ? 'verified' : 'missing';
   return { ...data, fieldStatus };

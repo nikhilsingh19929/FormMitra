@@ -43,6 +43,42 @@ export async function renderSinglePdfPage(pdf, pageNum, scale = 2.0) {
 }
 
 /**
+ * Extracts spatial text lines directly from digital vector PDF pages before resorting to OCR.
+ * Preserves sharp original digital documents (e-Aadhaar, Ayushman PDF) without photocopy filters.
+ */
+export async function extractDigitalPdfText(pdf, maxPages = 2) {
+  if (!pdf) return '';
+  const total = Math.min(pdf.numPages || 1, maxPages);
+  const pageTexts = [];
+  for (let p = 1; p <= total; p++) {
+    try {
+      const page = await pdf.getPage(p);
+      const tc = await page.getTextContent();
+      const rows = new Map();
+      for (const item of tc?.items || []) {
+        const str = (item?.str || '').trim();
+        if (!str) continue;
+        const yBucket = Math.round((item.transform?.[5] || 0) / 6) * 6;
+        if (!rows.has(yBucket)) rows.set(yBucket, []);
+        rows.get(yBucket).push({ x: item.transform?.[4] || 0, str });
+      }
+      const sortedYs = Array.from(rows.keys()).sort((a, b) => b - a);
+      const lines = sortedYs.map((y) =>
+        rows
+          .get(y)
+          .sort((a, b) => a.x - b.x)
+          .map((c) => c.str)
+          .join(' ')
+      );
+      pageTexts.push(lines.join('\n'));
+    } catch {
+      // Ignore single page vector text failure
+    }
+  }
+  return pageTexts.join('\n').trim();
+}
+
+/**
  * Renders pages of a PDF up to an explicit caller limit (default: ALL pages, never silent truncation).
  */
 export async function renderPdfToCanvases(file, password = '', scale = 2.5, limitPages = null) {

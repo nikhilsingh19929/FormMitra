@@ -1,15 +1,26 @@
 import React, { useState } from 'react';
-import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors } from 'lucide-react';
+import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors, ExternalLink, Target, MessageSquare } from 'lucide-react';
 import { confirmDisplayedFields } from '../utils/documentReader';
+import { splitPersonNameParts } from '../utils/aadhaarOcr';
+import { HOUSEHOLD_ROLES, PORTAL_WORKFLOWS, buildMissingDocsWhatsAppReply } from '../core/customerPacket';
 import { AadhaarCandyIcon } from './AppIcons';
 
 export default function AadhaarTool({
   t,
+  lang = 'en',
   formFields,
+  activePageMeta = null,
   isExtension,
   aadhaarState,
   setAadhaarState,
   customerFiles,
+  perEntryDocs = [],
+  roleAssignments = {},
+  onAssignEntryRole,
+  whatsAppText = '',
+  onWhatsAppTextChange,
+  preparedAttachments = {},
+  onTeachField,
   onRunAadhaar,
   onAdjustCrop,
   onSwitchDocType,
@@ -19,8 +30,12 @@ export default function AadhaarTool({
 }) {
   const [copiedKey, setCopiedKey] = useState('');
   const [copiedAll, setCopiedAll] = useState(false);
+  const [copiedReply, setCopiedReply] = useState(false);
+  const [teachPendingLabel, setTeachPendingLabel] = useState('');
+  const [teachBusy, setTeachBusy] = useState(false);
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [forceShowCrop, setForceShowCrop] = useState(false);
+  const [showAllPortals, setShowAllPortals] = useState(false);
 
   const { data, coRole, fillStatus, canUndo } = aadhaarState;
   const docType = data?.docType || 'aadhaar';
@@ -79,7 +94,7 @@ export default function AadhaarTool({
   };
 
   const handleCopyAll = () => {
-    if (!data) return;
+    if (!data || data.identityConflict) return;
     const rows =
       docType === 'pan'
         ? [
@@ -102,7 +117,7 @@ export default function AadhaarTool({
               data.name && `${t.fieldFullName}: ${data.name}`,
               data.dob && `${t.fieldDob}: ${data.dob}`,
               data.gender && `${t.fieldGender}: ${data.gender}`,
-              data.careOf && `${coRole === 'husband' ? t.useAsHusband : t.useAsFather}: ${data.careOf}`,
+              data.careOf && `${coRole === 'husband' ? t.useAsHusband : coRole === 'father' ? t.useAsFather : 'C/O'}: ${data.careOf}`,
               data.fullAddress && `${t.fieldFullAddress}: ${data.fullAddress}`,
               data.district && `${t.fieldDistrict}: ${data.district}`,
               data.state && `${t.fieldState}: ${data.state}`,
@@ -170,6 +185,34 @@ export default function AadhaarTool({
                   <div className="font-bold">{data.conflictReasons.join(' · ')}</div>
                 )}
                 <div className="text-[11px] font-medium">{t.conflictAlertSub}</div>
+              </div>
+            )}
+
+            {/* Household Role Assignment when multiple people/entries appear in customer packet */}
+            {perEntryDocs.length >= 2 && (
+              <div className="p-2.5 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5 text-xs">
+                <div className="font-extrabold text-[#334155] text-[11px]">{t.householdRoleLabel}</div>
+                <div className="space-y-1">
+                  {perEntryDocs.map((entry) => {
+                    const roleVal = roleAssignments[entry.entryId] || 'applicant';
+                    return (
+                      <div key={entry.entryId} className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-[#E2E8F0]">
+                        <span className="truncate font-semibold text-[#0F172A] text-[11px]">
+                          {entry.entryName}{entry.name ? ` · ${entry.name}` : ''}
+                        </span>
+                        <select
+                          value={roleVal}
+                          onChange={(e) => onAssignEntryRole?.(entry.entryId, e.target.value)}
+                          className="text-[11px] font-bold bg-[#F1F5F9] border border-[#CBD5E1] rounded-lg px-2 py-0.5 text-[#0F172A] cursor-pointer"
+                        >
+                          {HOUSEHOLD_ROLES.map((r) => (
+                            <option key={r.id} value={r.id}>{lang === 'hi' ? r.hi : r.en}</option>
+                          ))}
+                        </select>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
             {/* Document Type Selector Banner (Prominent when Unknown, compact pill bar otherwise) */}
@@ -306,6 +349,16 @@ export default function AadhaarTool({
                   {renderField('gender', t.fieldGender, data.gender)}
                   {renderField('pincode', t.fieldPincode, data.pincode)}
                 </div>
+                {formFields?.some((f) => f.subKey === 'givenName' || f.subKey === 'middleName' || f.subKey === 'surname') && data.name && (() => {
+                  const suggested = splitPersonNameParts(data.name);
+                  return (
+                    <div className="grid grid-cols-3 gap-2">
+                      <StatusEditableField label={t.fieldGivenName} value={data.givenName ?? suggested.givenName} status={data.fieldStatus?.givenName || 'check'} onChange={(v) => updateField('givenName', v)} onCopy={() => handleCopy('givenName', data.givenName ?? suggested.givenName)} copied={copiedKey === 'givenName'} t={t} />
+                      <StatusEditableField label={t.fieldMiddleName} value={data.middleName ?? suggested.middleName} status={data.fieldStatus?.middleName || 'check'} onChange={(v) => updateField('middleName', v)} onCopy={() => handleCopy('middleName', data.middleName ?? suggested.middleName)} copied={copiedKey === 'middleName'} t={t} />
+                      <StatusEditableField label={t.fieldSurname} value={data.surname ?? suggested.surname} status={data.fieldStatus?.surname || 'check'} onChange={(v) => updateField('surname', v)} onCopy={() => handleCopy('surname', data.surname ?? suggested.surname)} copied={copiedKey === 'surname'} t={t} />
+                    </div>
+                  );
+                })()}
 
                 {renderField('fatherName', t.fieldFatherName, data.fatherName)}
                 {renderField('motherName', t.fieldMotherName, data.motherName)}
@@ -381,7 +434,105 @@ export default function AadhaarTool({
                   {renderField('district', t.fieldDistrict, data.district)}
                   {renderField('state', t.fieldState, data.state)}
                 </div>
+
+                {/* Extra Customer Packet Details (from WhatsApp message or portal demand) */}
+                {(data.mobile || data.email || data.category || data.qualification || data.income ||
+                  formFields?.some((f) => ['mobile', 'email', 'category', 'qualification', 'income'].includes(f.key))) && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {renderField('mobile', t.fieldMobile, data.mobile)}
+                    {renderField('email', t.fieldEmail, data.email)}
+                    {renderField('category', t.fieldCategory, data.category)}
+                    {renderField('qualification', t.fieldQualification, data.qualification)}
+                    {renderField('income', t.fieldIncome, data.income)}
+                  </div>
+                )}
               </>
+            )}
+
+            {/* Collapsible WhatsApp Customer Message Note */}
+            {onWhatsAppTextChange && (
+              <details className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs">
+                <summary className="cursor-pointer font-bold text-[#334155] flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5 text-[#059669]" />
+                  <span>{t.whatsappTextLabel}</span>
+                </summary>
+                <textarea
+                  rows={2}
+                  value={whatsAppText}
+                  onChange={(e) => onWhatsAppTextChange(e.target.value)}
+                  placeholder={t.whatsappTextPlaceholder}
+                  className="mt-2 w-full p-2 text-xs bg-white border border-[#CBD5E1] rounded-xl focus:outline-none focus:ring-2 focus:ring-[#38BDF8]"
+                />
+              </details>
+            )}
+
+            {/* Page-Driven Active Portal & Prepared Attachment Summary */}
+            {isExtension && activePageMeta?.workflow && (
+              <div className="p-2.5 rounded-2xl bg-[#F0F9FF] border border-[#BAE6FD] space-y-1.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold text-[#0369A1]">
+                    {t.activePortalLabel} {activePageMeta.workflow.label}
+                  </span>
+                  {onTeachField && (
+                    <button
+                      type="button"
+                      disabled={teachBusy}
+                      onClick={async () => {
+                        setTeachBusy(true);
+                        const label = await onTeachField('pick');
+                        setTeachBusy(false);
+                        if (label) setTeachPendingLabel(label);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-[#7DD3FC] text-[#0369A1] text-[10px] font-bold cursor-pointer hover:bg-[#E0F2FE]"
+                    >
+                      <Target className="w-3 h-3" />
+                      <span>{teachBusy ? t.teachPickingMsg : t.teachFieldBtn}</span>
+                    </button>
+                  )}
+                </div>
+
+                {teachPendingLabel && (
+                  <div className="flex flex-wrap items-center gap-1.5 bg-white p-2 rounded-xl border border-[#7DD3FC]">
+                    <span className="text-[11px] font-bold text-[#0F172A] truncate max-w-[160px]">
+                      &ldquo;{teachPendingLabel}&rdquo; → {t.teachPickKeyPrompt}
+                    </span>
+                    {['name', 'fatherName', 'motherName', 'dob', 'gender', 'mobile', 'email', 'category', 'qualification', 'income', 'fullAddress', 'district', 'state', 'pincode', 'panNumber', 'aadhaarNumber'].map((k) => (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => {
+                          onTeachField?.('save', teachPendingLabel, k);
+                          setTeachPendingLabel('');
+                        }}
+                        className="px-2 py-0.5 rounded-lg bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-[10px] font-bold cursor-pointer"
+                      >
+                        {k}
+                      </button>
+                    ))}
+                    <button type="button" onClick={() => setTeachPendingLabel('')} className="text-[10px] text-[#64748B] font-bold px-1 cursor-pointer">✕</button>
+                  </div>
+                )}
+
+                {activePageMeta.attachmentsNeeded?.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="font-bold text-[#334155]">{t.attachmentsNeededLabel}</span>
+                    {activePageMeta.attachmentsNeeded.map((hint, idx) => {
+                      const ready = Boolean(preparedAttachments?.[hint]);
+                      const labelText = hint === 'signature' ? t.attachSignature : hint === 'photo' ? t.attachPhoto : t.attachPdf;
+                      return (
+                        <span
+                          key={`${hint}-${idx}`}
+                          className={`px-2 py-0.5 rounded-full font-bold ${
+                            ready ? 'bg-[#D1FAE5] text-[#047857]' : 'bg-[#FEF3C7] text-[#92400E]'
+                          }`}
+                        >
+                          {ready ? '✓' : '!'} {labelText} ({ready ? t.readyTag : t.missingTag})
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
             )}
                 {/* Top All-in-One Confirm + Fill + Copy All + Undo Bar */}
             {docType !== 'unknown' && (
@@ -391,9 +542,24 @@ export default function AadhaarTool({
                   {isExtension ? (
                     <button
                       type="button"
-                      onClick={() => { const reviewed = confirmDisplayedFields(data); setAadhaarState(prev => ({ ...prev, data: reviewed })); onFill(replaceExisting, reviewed); }}
-                      disabled={isBusy}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                      onClick={() => {
+                        if (data.identityConflict) return;
+                        const portalWantsSplit = formFields?.some((f) => f.subKey === 'givenName' || f.subKey === 'middleName' || f.subKey === 'surname');
+                        const suggested = portalWantsSplit && data.name ? splitPersonNameParts(data.name) : null;
+                        const withSplit = suggested
+                          ? {
+                              ...data,
+                              givenName: data.givenName ?? suggested.givenName,
+                              middleName: data.middleName ?? suggested.middleName,
+                              surname: data.surname ?? suggested.surname,
+                            }
+                          : data;
+                        const reviewed = confirmDisplayedFields(withSplit);
+                        setAadhaarState(prev => ({ ...prev, data: reviewed }));
+                        onFill(replaceExisting, reviewed);
+                      }}
+                      disabled={isBusy || Boolean(data.identityConflict)}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
                     >
                       <Zap className="w-4 h-4 fill-white" />
                       <span>{t.confirmAndFill}</span>
@@ -401,9 +567,13 @@ export default function AadhaarTool({
                   ) : (
                     <button
                       type="button"
-                      onClick={() => { setAadhaarState(prev => ({ ...prev, data: confirmDisplayedFields(data) })); handleCopyAll(); }}
-                      disabled={isBusy}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                      onClick={() => {
+                        if (data.identityConflict) return;
+                        setAadhaarState(prev => ({ ...prev, data: confirmDisplayedFields(data) }));
+                        handleCopyAll();
+                      }}
+                      disabled={isBusy || Boolean(data.identityConflict)}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
                     >
                       {copiedAll ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
                       <span>{copiedAll ? t.copiedAllBtn : t.copyAllBtn}</span>
@@ -442,8 +612,59 @@ export default function AadhaarTool({
                 {!isExtension && (
                   <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
                 )}
+
+                {/* 1-Click Missing-Document WhatsApp Reply Helper */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const missing = ['name', 'dob', 'gender', 'fullAddress', 'pincode']
+                      .filter((k) => !data?.[k])
+                      .map((k) => ({ name: t.fieldFullName, dob: t.fieldDob, gender: t.fieldGender, fullAddress: t.fieldFullAddress, pincode: t.fieldPincode }[k]));
+                    const reply = buildMissingDocsWhatsAppReply({
+                      portalTitle: activePageMeta?.workflow?.label || '',
+                      missingLabels: missing,
+                      facts: data,
+                      lang,
+                    });
+                    navigator.clipboard?.writeText(reply);
+                    setCopiedReply(true);
+                    setTimeout(() => setCopiedReply(false), 1800);
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] text-[#334155] text-[11px] font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedReply ? <Check className="w-3.5 h-3.5 text-[#10B981]" /> : <MessageSquare className="w-3.5 h-3.5 text-[#059669]" />}
+                  <span>{copiedReply ? t.copiedWhatsAppSlip : t.copyWhatsAppSlip}</span>
+                </button>
               </div>
             )}
+
+            {/* Quick-Open Top CSC Portals (Always Includes Ayushman, PAN, Voter, Passport, SSC, Parivahan) */}
+            <div className="pt-2 border-t border-black/[0.05] space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-extrabold uppercase tracking-wide text-[#64748B]">{t.openPortalHeading}</span>
+                <button
+                  type="button"
+                  onClick={() => setShowAllPortals((v) => !v)}
+                  className="text-[#0284C7] font-bold cursor-pointer"
+                >
+                  {showAllPortals ? '▲' : '▼'}
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {(showAllPortals ? PORTAL_WORKFLOWS : PORTAL_WORKFLOWS.slice(0, 6)).map((p) => (
+                  <a
+                    key={p.id}
+                    href={p.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] text-[11px] font-bold text-[#1E293B]"
+                  >
+                    <span>{p.label}</span>
+                    <ExternalLink className="w-3 h-3 text-[#64748B]" />
+                  </a>
+                ))}
+              </div>
+            </div>
 
           </>
         )}

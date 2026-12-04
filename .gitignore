@@ -4,6 +4,7 @@ node_modules/
 # Production build outputs & OCR cache
 dist/
 dist-extension/
+*.zip
 tests/artifacts/
 eng.traineddata
 

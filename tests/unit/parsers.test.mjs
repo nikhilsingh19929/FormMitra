@@ -7,9 +7,11 @@ import path from 'node:path';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
 
-const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions } = await import('../../src/utils/aadhaarOcr.js');
+const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions, splitPersonNameParts } = await import('../../src/utils/aadhaarOcr.js');
 const { lookupIndianPincode } = await import('../../src/utils/indianPincode.js');
 const { computeInverseHomography, prepareDocument, registerDocumentDetector, validateDetectedQuad } = await import('../../src/utils/docPrep.js');
+const { confirmDisplayedFields } = await import('../../src/utils/documentReader.js');
+const { resolveUnknownFormLabels } = await import('../../src/utils/nanoFieldMapper.js');
 const { EXAM_PRESETS, patchJpegDpi } = await import('../../src/utils/imageProcessor.js');
 const { STRINGS } = await import('../../src/i18n/strings.js');
 
@@ -456,4 +458,168 @@ test('mergeDocumentExtractions flags identityConflict when mixing two different 
 test('App.jsx keeps original multi-page customerFiles for PdfShrinkTool (never substitutes single JPEG)', () => {
   const appCode = readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
   assert.ok(appCode.includes('<PdfShrinkTool') && appCode.includes('customerFiles={customerFiles}'));
+});
+
+test('splitPersonNameParts splits First / Middle / Surname accurately for PAN portals & content.js supports nested Middle Name', () => {
+  assert.deepEqual(splitPersonNameParts('Sitaram Shriram Singh'), {
+    givenName: 'Sitaram',
+    middleName: 'Shriram',
+    surname: 'Singh',
+  });
+  assert.deepEqual(splitPersonNameParts('Asha Devi'), {
+    givenName: 'Asha',
+    middleName: '',
+    surname: 'Devi',
+  });
+  assert.deepEqual(splitPersonNameParts('Govind'), {
+    givenName: 'Govind',
+    middleName: '',
+    surname: '',
+  });
+  const contentCode = readFileSync(path.join(rootDir, 'extension/content.js'), 'utf8');
+  assert.ok(contentCode.includes('d.middleName'));
+  assert.ok(contentCode.includes('depth < 4'));
+  assert.ok(contentCode.includes('isElementVisible'));
+  assert.ok(contentCode.includes('splitIdentifiers'));
+  assert.ok(contentCode.includes("d.dob.replace(/-/g, '/')"));
+  assert.ok(contentCode.includes('${yyyy}-${mm}-${dd}'));
+  assert.ok(!contentCode.includes('valueToFill = d.district || d.state'));
+  assert.ok(contentCode.includes('_valueTracker'));
+
+  // Identity conflict must block confirmDisplayedFields & filling
+  const conflicted = confirmDisplayedFields({
+    docType: 'aadhaar',
+    identityConflict: true,
+    name: 'ALPHA PERSON',
+    fieldStatus: { name: 'check' },
+  });
+  assert.equal(conflicted.fieldStatus.name, 'check');
+
+  // Unselected C/O must label as 'C/O', never 'fatherName' in AadhaarTool, & App must not split behind user's back
+  const aadhaarToolCode = readFileSync(path.join(rootDir, 'src/components/AadhaarTool.jsx'), 'utf8');
+  assert.ok(aadhaarToolCode.includes("coRole === 'father' ? t.useAsFather : 'C/O'"));
+  assert.ok(aadhaarToolCode.includes('Boolean(data.identityConflict)'));
+  const appCode = readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
+  assert.ok(!appCode.includes('splitPersonNameParts'));
+
+  // Hindi Devanagari gender / signal detection
+  const hinDoc = parseAadhaarOcrText('भारत सरकार\nराम कुमार\nजन्म तिथि 01/01/1990\nमहिला\nपता: मालद मुंबई महाराष्ट्र 400097');
+  assert.equal(hinDoc.docType, 'aadhaar');
+  assert.equal(hinDoc.gender, 'Female');
+});
+
+test('resolveUnknownFormLabels caches URL mappings locally & only sends empty labels to on-device Nano when available', async () => {
+  const mem = {};
+  const fakeStorage = {
+    getItem: (k) => mem[k] || null,
+    setItem: (k, v) => { mem[k] = v; },
+  };
+  let promptArg = '';
+  let availOpts = null;
+  let createOpts = null;
+  const fakeNano = {
+    availability: async (opts) => {
+      availOpts = opts;
+      return 'available';
+    },
+    create: async (opts) => {
+      createOpts = opts;
+      return {
+        prompt: async (p) => {
+          promptArg = p;
+          return '{"applicant city or rpo": "district", "secret pin": "pincode", "bad key": "hacked"}';
+        },
+        destroy: () => {},
+      };
+    },
+  };
+
+  const first = await resolveUnknownFormLabels({
+    pageKey: 'https://services1.passportindia.gov.in/forms/registration',
+    unmatched: [{ label: 'applicant city or rpo' }],
+    storage: fakeStorage,
+    languageModelApi: fakeNano,
+  });
+  assert.deepEqual(availOpts?.expectedOutputs, [{ type: 'text', languages: ['en'] }]);
+  assert.deepEqual(createOpts?.expectedOutputs, [{ type: 'text', languages: ['en'] }]);
+  assert.equal(first['applicant city or rpo'], 'district');
+  assert.equal(first['bad key'], undefined);
+  assert.ok(promptArg.includes('applicant city or rpo'));
+
+  // Repeat visit hits localStorage cache with ZERO AI calls
+  let calledAgain = false;
+  const second = await resolveUnknownFormLabels({
+    pageKey: 'https://services1.passportindia.gov.in/forms/registration?utm=1',
+    unmatched: [{ label: 'applicant city or rpo' }],
+    storage: fakeStorage,
+    languageModelApi: { availability: async () => { calledAgain = true; return 'available'; } },
+  });
+  assert.equal(calledAgain, false);
+  assert.equal(second['applicant city or rpo'], 'district');
+});
+
+test('aggregateFrameResults merges multi-frame inspect/fill without empty iframe shadowing', async () => {
+  const { aggregateFrameResults } = await import('../../src/utils/tabAutofill.js');
+  const mergedInspect = aggregateFrameResults('FORMMITRA_INSPECT', [
+    { ok: true, fields: [], unmatched: [], pageKey: '' },
+    { ok: true, fields: [{ key: 'name', subKey: 'givenName', required: false }], unmatched: [], pageKey: 'https://onlineservices.proteantech.in/paam/endUserRegisterContact.html' },
+  ]);
+  assert.equal(mergedInspect.ok, true);
+  assert.equal(mergedInspect.fields.length, 1);
+  assert.equal(mergedInspect.fields[0].subKey, 'givenName');
+
+  const mergedFill = aggregateFrameResults('FORMMITRA_FILL', [
+    { ok: false, filledCount: 0, preservedCount: 0, canUndo: false, reason: 'no_matching_fields' },
+    { ok: true, filledCount: 4, preservedCount: 0, canUndo: true },
+  ]);
+  assert.equal(mergedFill.ok, true);
+  assert.equal(mergedFill.filledCount, 4);
+  assert.equal(mergedFill.canUndo, true);
+});
+
+test('Whole-packet WhatsApp text hints, household Father+Applicant roles, schema-hashed caching, and portal detection work together', async () => {
+  const {
+    parseWhatsAppTextPacket,
+    detectPortalWorkflow,
+    computeFormSchemaHash,
+    buildMissingDocsWhatsAppReply,
+  } = await import('../../src/core/customerPacket.js');
+  const { getCachedSiteFieldMap, saveCachedSiteFieldMap } = await import('../../src/utils/nanoFieldMapper.js');
+
+  const hints = parseWhatsAppTextPacket('Bhaiya PAN bhar do\nMobile: +91 9876543210\nEmail: RAVI@EXAMPLE.COM\nFather Name: Suresh Verma\nOBC 12th passed Income: 1,20,000');
+  assert.equal(hints.mobile, '9876543210');
+  assert.equal(hints.email, 'ravi@example.com');
+  assert.equal(hints.fatherName, 'Suresh Verma');
+  assert.equal(hints.category, 'OBC');
+  assert.equal(hints.qualification, '12th');
+  assert.equal(hints.income, '120000');
+
+  // Household packet: Student + Father docs should resolve cleanly when Father role is assigned (while default stays blocked)
+  const docStudent = { entryId: 's1', docType: 'aadhaar', sourceType: 'qr', name: 'Ravi Verma', dob: '10-05-2004', aadhaarNumber: '222233334444' };
+  const docFather = { entryId: 'f1', docType: 'aadhaar', sourceType: 'qr', name: 'Suresh Verma', dob: '12-08-1975', aadhaarNumber: '555566667777' };
+  const blocked = mergeDocumentExtractions([docStudent, docFather]);
+  assert.equal(blocked.identityConflict, true);
+
+  const familyResolved = mergeDocumentExtractions([docStudent, docFather], { roleAssignments: { s1: 'applicant', f1: 'father' }, textHints: hints });
+  assert.equal(familyResolved.identityConflict, false);
+  assert.equal(familyResolved.name, 'Ravi Verma');
+  assert.equal(familyResolved.fatherName, 'Suresh Verma');
+  assert.equal(familyResolved.mobile, '9876543210');
+
+  // Portal detection includes Ayushman PM-JAY and schema hash invalidates stale mappings
+  const ayushman = detectPortalWorkflow('https://beneficiary.nha.gov.in/pmjay');
+  assert.equal(ayushman.id, 'ayushman_pmjay');
+
+  const hashV1 = computeFormSchemaHash('https://example.gov.in/form', [{ key: 'name' }, { key: 'dob' }]);
+  const hashV2 = computeFormSchemaHash('https://example.gov.in/form', [{ key: 'name' }, { key: 'dob' }, { key: 'motherName' }]);
+  assert.notEqual(hashV1, hashV2);
+
+  const mem = {};
+  const store = { getItem: (k) => mem[k] || null, setItem: (k, v) => { mem[k] = v; } };
+  saveCachedSiteFieldMap('https://example.gov.in/form', { 'maiden/mother': 'motherName' }, store, hashV1);
+  assert.equal(getCachedSiteFieldMap('https://example.gov.in/form', store, hashV1)['maiden/mother'], 'motherName');
+  assert.equal(getCachedSiteFieldMap('https://example.gov.in/form', store, hashV2)['maiden/mother'], undefined);
+
+  const reply = buildMissingDocsWhatsAppReply({ portalTitle: 'Protean PAN', missingLabels: ['Date of Birth'], facts: { name: 'Ravi Verma' }, lang: 'en' });
+  assert.ok(reply.includes('Ravi Verma') && reply.includes('Protean PAN') && reply.includes('Date of Birth'));
 });

@@ -2,7 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
-import { copyFileSync, existsSync, mkdirSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { transformSync } from 'esbuild'
 
 function copyRuntimeAssets(isExt) {
   return {
@@ -20,6 +21,7 @@ function copyRuntimeAssets(isExt) {
         [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js'), 'tesseract-core-lstm.wasm.js'],
         [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm'), 'tesseract-core-lstm.wasm'],
         [resolve(__dirname, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'), 'eng.traineddata.gz'],
+        [resolve(__dirname, 'node_modules/@tesseract.js-data/hin/4.0.0_best_int/hin.traineddata.gz'), 'hin.traineddata.gz'],
       ]
       for (const [src, name] of tessFiles) {
         if (existsSync(src)) copyFileSync(src, resolve(tessDir, name))
@@ -28,9 +30,18 @@ function copyRuntimeAssets(isExt) {
       if (!isExt) return
       for (const file of ['manifest.json', 'background.js', 'content.js']) {
         const src = resolve(__dirname, 'extension', file)
-        if (existsSync(src)) {
-          copyFileSync(src, resolve(targetDir, file))
+        const dest = resolve(targetDir, file)
+        if (!existsSync(src)) continue
+        if (file.endsWith('.js')) {
+          try {
+            const minified = transformSync(readFileSync(src, 'utf8'), { minify: true, loader: 'js', legalComments: 'none' })
+            writeFileSync(dest, minified.code, 'utf8')
+            continue
+          } catch {
+            // Fall back to direct copy if esbuild transform unavailable
+          }
         }
+        copyFileSync(src, dest)
       }
     },
   }
@@ -42,6 +53,9 @@ export default defineConfig(({ mode }) => {
     server: { proxy: { '/api/read-document': 'http://127.0.0.1:8787' } },
     plugins: [react(), tailwindcss(), copyRuntimeAssets(isExt)],
     base: isExt ? './' : '/',
+    esbuild: {
+      drop: ['console', 'debugger'],
+    },
     build: {
       outDir: isExt ? 'dist-extension' : 'dist',
       emptyOutDir: true,
