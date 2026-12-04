@@ -3,6 +3,36 @@
  * Zero network calls so customer documents never leave the device.
  */
 
+const PIN_LOCALITY_MAP = {
+  // Mumbai / MMR high-volume PINs
+  400001: { area: 'Fort', district: 'Mumbai', state: 'Maharashtra' },
+  400050: { area: 'Bandra West', district: 'Mumbai', state: 'Maharashtra' },
+  400051: { area: 'Bandra East', district: 'Mumbai', state: 'Maharashtra' },
+  400053: { area: 'Andheri West', district: 'Mumbai', state: 'Maharashtra' },
+  400058: { area: 'Andheri West', district: 'Mumbai', state: 'Maharashtra' },
+  400059: { area: 'Andheri East', district: 'Mumbai', state: 'Maharashtra' },
+  400063: { area: 'Goregaon East', district: 'Mumbai', state: 'Maharashtra' },
+  400064: { area: 'Malad West', district: 'Mumbai', state: 'Maharashtra' },
+  400066: { area: 'Borivali East', district: 'Mumbai', state: 'Maharashtra' },
+  400067: { area: 'Kandivali West', district: 'Mumbai', state: 'Maharashtra' },
+  400068: { area: 'Dahisar East', district: 'Mumbai', state: 'Maharashtra' },
+  400069: { area: 'Andheri East', district: 'Mumbai', state: 'Maharashtra' },
+  400072: { area: 'Powai', district: 'Mumbai', state: 'Maharashtra' },
+  400080: { area: 'Mulund West', district: 'Mumbai', state: 'Maharashtra' },
+  400081: { area: 'Mulund East', district: 'Mumbai', state: 'Maharashtra' },
+  400091: { area: 'Borivali West', district: 'Mumbai', state: 'Maharashtra' },
+  400092: { area: 'Borivali West', district: 'Mumbai', state: 'Maharashtra' },
+  400095: { area: 'Malad West', district: 'Mumbai', state: 'Maharashtra' },
+  400097: { area: 'Malad East', district: 'Mumbai', state: 'Maharashtra' },
+  400101: { area: 'Kandivali East', district: 'Mumbai', state: 'Maharashtra' },
+  400104: { area: 'Goregaon West', district: 'Mumbai', state: 'Maharashtra' },
+  // Delhi / NCR / Bengaluru / Pune samples
+  110001: { area: 'Connaught Place', district: 'New Delhi', state: 'Delhi' },
+  110092: { area: 'Laxmi Nagar', district: 'East Delhi', state: 'Delhi' },
+  411001: { area: 'Pune Camp', district: 'Pune', state: 'Maharashtra' },
+  560001: { area: 'MG Road', district: 'Bengaluru', state: 'Karnataka' },
+};
+
 const PREFIX_3_STATE_OVERRIDE = {
   160: 'Chandigarh',
   194: 'Ladakh',
@@ -236,16 +266,57 @@ function editDistance(a, b) {
 }
 
 /**
- * Resolves valid 6-digit Indian PIN code into `{ state, district }` offline.
+ * Resolves valid 6-digit Indian PIN code into `{ state, district, area, known }` offline.
  */
-export function lookupIndianPincode(pincode) {
+export function lookupIndianPincodeDetails(pincode) {
   const pin = String(pincode || '').replace(/\D/g, '');
-  if (!/^[1-8]\d{5}$/.test(pin)) return { state: '', district: '' };
+  if (!/^[1-8]\d{5}$/.test(pin)) return { state: '', district: '', area: '', known: false };
+  const exact = PIN_LOCALITY_MAP[pin];
+  if (exact) {
+    return {
+      state: exact.state,
+      district: exact.district,
+      area: exact.area,
+      known: true,
+    };
+  }
   const p3 = Number(pin.slice(0, 3));
   const p2 = Number(pin.slice(0, 2));
   const state = PREFIX_3_STATE_OVERRIDE[p3] || PREFIX_2_STATE[p2] || '';
   const district = PREFIX_3_DISTRICT[p3] || '';
+  return { state, district, area: '', known: Boolean(state) };
+}
+
+/**
+ * Resolves valid 6-digit Indian PIN code into `{ state, district }` offline.
+ */
+export function lookupIndianPincode(pincode) {
+  const { state, district } = lookupIndianPincodeDetails(pincode);
   return { state, district };
+}
+
+/**
+ * Restores a dropped directional suffix or locality name (e.g. "Malad" -> "Malad East" for 400097)
+ * using the offline PIN locality table without duplicating already-present text.
+ */
+export function restoreAddressAreaWithPincode(address, pincode) {
+  const addr = String(address || '').trim();
+  const { area } = lookupIndianPincodeDetails(pincode);
+  if (!addr || !area) return addr;
+
+  const lower = addr.toLowerCase();
+  if (lower.includes(area.toLowerCase())) return addr;
+
+  // Check if the base locality (e.g. "Malad" in "Malad East") exists without its East/West/North/South suffix
+  const dirMatch = area.match(/^(.+?)\s+(East|West|North|South)$/i);
+  if (dirMatch) {
+    const base = dirMatch[1].trim();
+    const baseRe = new RegExp(`\\b${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b(?!\\s+(?:East|West|North|South)\\b)`, 'i');
+    if (baseRe.test(addr)) {
+      return addr.replace(baseRe, area);
+    }
+  }
+  return addr;
 }
 
 /**

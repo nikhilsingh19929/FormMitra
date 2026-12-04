@@ -118,8 +118,9 @@ def main():
     create_passport_fixture(pass_img)
     create_portrait_and_15p_pdf(photo_img, pdf_15p)
 
+    import socket
     server = subprocess.Popen(
-        ["npx.cmd" if os.name == "nt" else "npx", "vite", "preview", "--port", "4179", "--strictPort"],
+        ["node", str(ROOT / "node_modules" / "vite" / "bin" / "vite.js"), "preview", "--port", "4179", "--strictPort"],
         cwd=str(ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -127,7 +128,12 @@ def main():
 
     results = {"passed": [], "failed": []}
     try:
-        time.sleep(2.5)
+        for _ in range(40):
+            try:
+                with socket.create_connection(("127.0.0.1", 4179), timeout=0.3):
+                    break
+            except OSError:
+                time.sleep(0.25)
         url = "http://localhost:4179/"
 
         with sync_playwright() as p:

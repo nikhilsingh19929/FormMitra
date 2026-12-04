@@ -7,8 +7,13 @@
  */
 
 import { detectDocumentCornersNeural, validateDetectedQuad } from './neuralDocDetector.js';
+import {
+  SCAN_MODES,
+  enhanceDocumentCanvas,
+  computeScanQualityMetrics,
+} from './docEnhancer.js';
 
-export { validateDetectedQuad };
+export { validateDetectedQuad, SCAN_MODES };
 
 let customDocumentDetector = null;
 
@@ -80,11 +85,20 @@ export function computeInverseHomography(srcPts, outW, outH) {
   return [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1];
 }
 
+function catmullRomWeight(t) {
+  const a = -0.5;
+  const x = Math.abs(t);
+  if (x <= 1) return (a + 2) * x * x * x - (a + 3) * x * x + 1;
+  if (x < 2) return a * x * x * x - 5 * a * x * x + 8 * a * x - 4 * a;
+  return 0;
+}
+
 /**
  * Applies projective perspective transform mapping the 4 normalized/pixel corners (TL, TR, BR, BL)
- * into a flat straightened canvas of size outW x outH using bilinear filtering.
+ * into a flat straightened canvas of size outW x outH.
+ * Defaults to Catmull-Rom bicubic interpolation for crisp diagonal text strokes.
  */
-export function warpPerspectiveCanvas(sourceCanvas, quadPtsPx, outW, outH) {
+export function warpPerspectiveCanvas(sourceCanvas, quadPtsPx, outW, outH, options = {}) {
   const sw = sourceCanvas.width;
   const sh = sourceCanvas.height;
   const out = document.createElement('canvas');
@@ -106,6 +120,7 @@ export function warpPerspectiveCanvas(sourceCanvas, quadPtsPx, outW, outH) {
   const [h0, h1, h2, h3, h4, h5, h6, h7] = H;
   const dw = out.width;
   const dh = out.height;
+  const useBicubic = options.interpolation !== 'bilinear' && sw >= 4 && sh >= 4;
 
   for (let dy = 0; dy < dh; dy++) {
     const rowBase = dy * dw;
@@ -127,6 +142,33 @@ export function warpPerspectiveCanvas(sourceCanvas, quadPtsPx, outW, outH) {
       const y0 = sy | 0;
       const fx = sx - x0;
       const fy = sy - y0;
+
+      if (useBicubic && x0 >= 1 && y0 >= 1 && x0 + 2 < sw && y0 + 2 < sh) {
+        const wx0 = catmullRomWeight(-1 - fx);
+        const wx1 = catmullRomWeight(-fx);
+        const wx2 = catmullRomWeight(1 - fx);
+        const wx3 = catmullRomWeight(2 - fx);
+
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let m = -1; m <= 2; m++) {
+          const wy = catmullRomWeight(m - fy);
+          const rowPtr = ((y0 + m) * sw + (x0 - 1)) * 4;
+          const rowR = srcImg[rowPtr] * wx0 + srcImg[rowPtr + 4] * wx1 + srcImg[rowPtr + 8] * wx2 + srcImg[rowPtr + 12] * wx3;
+          const rowG = srcImg[rowPtr + 1] * wx0 + srcImg[rowPtr + 5] * wx1 + srcImg[rowPtr + 9] * wx2 + srcImg[rowPtr + 13] * wx3;
+          const rowB = srcImg[rowPtr + 2] * wx0 + srcImg[rowPtr + 6] * wx1 + srcImg[rowPtr + 10] * wx2 + srcImg[rowPtr + 14] * wx3;
+          r += rowR * wy;
+          g += rowG * wy;
+          b += rowB * wy;
+        }
+        dstData[outIdx] = r < 0 ? 0 : r > 255 ? 255 : r | 0;
+        dstData[outIdx + 1] = g < 0 ? 0 : g > 255 ? 255 : g | 0;
+        dstData[outIdx + 2] = b < 0 ? 0 : b > 255 ? 255 : b | 0;
+        dstData[outIdx + 3] = 255;
+        continue;
+      }
+
       const w00 = (1 - fx) * (1 - fy);
       const w10 = fx * (1 - fy);
       const w01 = (1 - fx) * fy;
@@ -339,6 +381,320 @@ export function proposeCardCorners(sourceCanvas) {
 }
 
 /**
+ * General-purpose rectangular page/receipt/bill corner proposal (non-CR80 aspect).
+ * Locates the bright/high-contrast page region away from desk background margins.
+ */
+export function proposePageCorners(sourceCanvas) {
+  const sw = sourceCanvas?.width || 0;
+  const sh = sourceCanvas?.height || 0;
+  const fullFallback = {
+    confident: false,
+    detector: 'page-bounds-v1',
+    corners: [
+      { x: 0.01, y: 0.01 },
+      { x: 0.99, y: 0.01 },
+      { x: 0.99, y: 0.99 },
+      { x: 0.01, y: 0.99 },
+    ],
+  };
+  if (!sw || !sh || typeof document === 'undefined') return fullFallback;
+
+  const aw = 220;
+  const ah = Math.max(40, Math.round((sh / sw) * aw));
+  const tmp = document.createElement('canvas');
+  tmp.width = aw;
+  tmp.height = ah;
+  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(sourceCanvas, 0, 0, aw, ah);
+  const d = ctx.getImageData(0, 0, aw, ah).data;
+
+  // Estimate border background luminance from outer 5% ring
+  let borderSum = 0;
+  let borderCnt = 0;
+  const padX = Math.max(2, Math.round(aw * 0.05));
+  const padY = Math.max(2, Math.round(ah * 0.05));
+  for (let y = 0; y < ah; y++) {
+    for (let x = 0; x < aw; x++) {
+      if (x < padX || x >= aw - padX || y < padY || y >= ah - padY) {
+        const i = (y * aw + x) * 4;
+        borderSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        borderCnt++;
+      }
+    }
+  }
+  const bgLum = borderCnt ? borderSum / borderCnt : 128;
+
+  // Check if center paper is noticeably brighter than desk border
+  const cx0 = Math.round(aw * 0.25);
+  const cx1 = Math.round(aw * 0.75);
+  const cy0 = Math.round(ah * 0.25);
+  const cy1 = Math.round(ah * 0.75);
+  let centerSum = 0;
+  let centerCnt = 0;
+  for (let y = cy0; y < cy1; y++) {
+    for (let x = cx0; x < cx1; x++) {
+      const i = (y * aw + x) * 4;
+      centerSum += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+      centerCnt++;
+    }
+  }
+  const centerLum = centerCnt ? centerSum / centerCnt : 128;
+  const contrastDiff = centerLum - bgLum;
+
+  let xMin = aw;
+  let xMax = 0;
+  let yMin = ah;
+  let yMax = 0;
+  let active = 0;
+
+  if (contrastDiff > 22) {
+    const thresh = bgLum + contrastDiff * 0.42;
+    for (let y = 2; y < ah - 2; y++) {
+      for (let x = 2; x < aw - 2; x++) {
+        const i = (y * aw + x) * 4;
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        if (lum >= thresh) {
+          if (x < xMin) xMin = x;
+          if (x > xMax) xMax = x;
+          if (y < yMin) yMin = y;
+          if (y > yMax) yMax = y;
+          active++;
+        }
+      }
+    }
+  }
+
+  tmp.width = 0;
+  tmp.height = 0;
+
+  const areaFrac = ((xMax - xMin) * (yMax - yMin)) / Math.max(1, aw * ah);
+  if (active > aw * ah * 0.12 && areaFrac >= 0.18 && areaFrac <= 0.94) {
+    const padNorm = 0.015;
+    const xL = Math.max(0.01, xMin / aw - padNorm);
+    const xR = Math.min(0.99, xMax / aw + padNorm);
+    const yT = Math.max(0.01, yMin / ah - padNorm);
+    const yB = Math.min(0.99, yMax / ah + padNorm);
+    return {
+      confident: true,
+      detector: 'page-contrast-v1',
+      corners: [
+        { x: xL, y: yT },
+        { x: xR, y: yT },
+        { x: xR, y: yB },
+        { x: xL, y: yB },
+      ],
+    };
+  }
+  return fullFallback;
+}
+
+function orderQuadPoints(pts) {
+  const sum = (p) => p.x + p.y;
+  const diff = (p) => p.x - p.y;
+  const tl = pts.reduce((a, b) => (sum(a) < sum(b) ? a : b));
+  const br = pts.reduce((a, b) => (sum(a) > sum(b) ? a : b));
+  const tr = pts.reduce((a, b) => (diff(a) > diff(b) ? a : b));
+  const bl = pts.reduce((a, b) => (diff(a) < diff(b) ? a : b));
+  return [tl, tr, br, bl];
+}
+
+function convexHull(points) {
+  if (points.length <= 3) return points.slice();
+  const sorted = [...points].sort((a, b) => (a.x === b.x ? a.y - b.y : a.x - b.x));
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+  const lower = [];
+  for (const p of sorted) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) {
+      lower.pop();
+    }
+    lower.push(p);
+  }
+  const upper = [];
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const p = sorted[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) {
+      upper.pop();
+    }
+    upper.push(p);
+  }
+  lower.pop();
+  upper.pop();
+  return lower.concat(upper);
+}
+
+function reduceHullToQuad(hull) {
+  if (hull.length < 4) return null;
+  if (hull.length === 4) return hull;
+  const pts = hull.slice();
+  // Iteratively drop the vertex whose triangle with its neighbors adds the least area
+  while (pts.length > 4) {
+    let minArea = Infinity;
+    let minIdx = 0;
+    const n = pts.length;
+    for (let i = 0; i < n; i++) {
+      const a = pts[(i - 1 + n) % n];
+      const b = pts[i];
+      const c = pts[(i + 1) % n];
+      const area2 = Math.abs((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x));
+      if (area2 < minArea) {
+        minArea = area2;
+        minIdx = i;
+      }
+    }
+    pts.splice(minIdx, 1);
+  }
+  return pts;
+}
+
+/**
+ * Pure-JS Sobel edge + convex-hull 4-corner quadrilateral detector (~500px proxy).
+ * Used as a lightweight fallback when DocAligner neural detection returns null.
+ */
+export function detectQuadFromRgba(rgba, width, height, kind = 'document-page') {
+  if (!rgba || width < 32 || height < 32) return null;
+
+  const n = width * height;
+  const gray = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const p = i * 4;
+    gray[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  }
+
+  // 3x3 Gaussian blur [1 2 1; 2 4 2; 1 2 1] / 16 to suppress JPEG/background noise
+  const blur = new Float32Array(n);
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      blur[idx] =
+        (gray[idx - width - 1] +
+          2 * gray[idx - width] +
+          gray[idx - width + 1] +
+          2 * gray[idx - 1] +
+          4 * gray[idx] +
+          2 * gray[idx + 1] +
+          gray[idx + width - 1] +
+          2 * gray[idx + width] +
+          gray[idx + width + 1]) /
+        16;
+    }
+  }
+
+  // Sobel gradient magnitude
+  const grad = new Float32Array(n);
+  let sumGrad = 0;
+  let maxGrad = 0;
+  const margin = 3;
+  for (let y = margin; y < height - margin; y++) {
+    const row = y * width;
+    for (let x = margin; x < width - margin; x++) {
+      const idx = row + x;
+      const gx =
+        -blur[idx - width - 1] +
+        blur[idx - width + 1] -
+        2 * blur[idx - 1] +
+        2 * blur[idx + 1] -
+        blur[idx + width - 1] +
+        blur[idx + width + 1];
+      const gy =
+        -blur[idx - width - 1] -
+        2 * blur[idx - width] -
+        blur[idx - width + 1] +
+        blur[idx + width - 1] +
+        2 * blur[idx + width] +
+        blur[idx + width + 1];
+      const mag = Math.hypot(gx, gy);
+      grad[idx] = mag;
+      sumGrad += mag;
+      if (mag > maxGrad) maxGrad = mag;
+    }
+  }
+
+  const innerCount = Math.max(1, (width - 2 * margin) * (height - 2 * margin));
+  const meanGrad = sumGrad / innerCount;
+  const edgeThresh = Math.max(42, Math.min(maxGrad * 0.42, meanGrad * 2.4));
+  if (maxGrad < edgeThresh) return null;
+
+  // Collect boundary extremes per row & column of strong edge pixels for O(W*H) hull prep
+  const boundaryPts = [];
+  for (let y = margin; y < height - margin; y++) {
+    const row = y * width;
+    let firstX = -1;
+    let lastX = -1;
+    for (let x = margin; x < width - margin; x++) {
+      if (grad[row + x] >= edgeThresh) {
+        if (firstX === -1) firstX = x;
+        lastX = x;
+      }
+    }
+    if (firstX !== -1) {
+      boundaryPts.push({ x: firstX, y });
+      if (lastX !== firstX) boundaryPts.push({ x: lastX, y });
+    }
+  }
+  for (let x = margin; x < width - margin; x++) {
+    let firstY = -1;
+    let lastY = -1;
+    for (let y = margin; y < height - margin; y++) {
+      if (grad[y * width + x] >= edgeThresh) {
+        if (firstY === -1) firstY = y;
+        lastY = y;
+      }
+    }
+    if (firstY !== -1) {
+      boundaryPts.push({ x, y: firstY });
+      if (lastY !== firstY) boundaryPts.push({ x, y: lastY });
+    }
+  }
+
+  if (boundaryPts.length < 16) return null;
+  const hull = convexHull(boundaryPts);
+  const quadPx = reduceHullToQuad(hull);
+  if (!quadPx) return null;
+
+  const ordered = orderQuadPoints(quadPx);
+  const corners = ordered.map((p) => ({
+    x: Math.max(0.01, Math.min(0.99, p.x / width)),
+    y: Math.max(0.01, Math.min(0.99, p.y / height)),
+  }));
+
+  if (!validateDetectedQuad(corners, null, width, height, kind)) {
+    return null;
+  }
+
+  return {
+    corners,
+    confident: true,
+    confidence: 0.76,
+    detector: 'edge-quad-v1',
+  };
+}
+
+/**
+ * Downscales a canvas to ~500px on the long side and runs pure-JS edge quad detection.
+ */
+export function detectEdgesQuadFallback(sourceCanvas, kind = 'document-page') {
+  if (typeof document === 'undefined' || !sourceCanvas?.width || !sourceCanvas?.height) return null;
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  const scale = Math.min(1, 500 / Math.max(sw, sh));
+  const aw = Math.max(40, Math.round(sw * scale));
+  const ah = Math.max(40, Math.round(sh * scale));
+
+  const tmp = document.createElement('canvas');
+  tmp.width = aw;
+  tmp.height = ah;
+  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(sourceCanvas, 0, 0, aw, ah);
+  const imgData = ctx.getImageData(0, 0, aw, ah);
+  tmp.width = 0;
+  tmp.height = 0;
+
+  return detectQuadFromRgba(imgData.data, aw, ah, kind);
+}
+
+/**
  * Standard e-Aadhaar PDF bottom cutout normalized coordinates on Page 1.
  */
 export function getEAadhaarCutoutQuad(isFront = true) {
@@ -360,6 +716,8 @@ export function getEAadhaarCutoutQuad(isFront = true) {
 /**
  * Calculates crisp output dimensions preserving natural cropped aspect ratio
  * (or exact fixed ratio like 1.585 for CR80 PVC).
+ * When a detected quad is portrait-oriented (`avgH > avgW * 1.12`) and `fixedAspect > 1.1`,
+ * warps at `1 / fixedAspect` and signals `needsRotate90: true` so sideways cards rotate cleanly to landscape.
  */
 export function computeTargetQuadDimensions(srcW, srcH, cornersNorm, fixedAspect = null, targetWidth = 1400) {
   const px = cornersNorm.map((p) => ({ x: p.x * srcW, y: p.y * srcH }));
@@ -370,11 +728,24 @@ export function computeTargetQuadDimensions(srcW, srcH, cornersNorm, fixedAspect
 
   const avgW = Math.max(100, (topW + botW) / 2);
   const avgH = Math.max(60, (leftH + rightH) / 2);
-  const aspect = fixedAspect || avgW / avgH;
+  const isPortrait = avgH > avgW * 1.12;
 
+  if (isPortrait && fixedAspect && fixedAspect > 1.1) {
+    const outH = Math.max(400, Math.round(targetWidth));
+    const outW = Math.max(200, Math.round(outH / fixedAspect));
+    return { px, outW, outH, isPortrait: true, needsRotate90: true };
+  }
+
+  if (isPortrait && !fixedAspect) {
+    const outH = Math.max(400, Math.round(targetWidth));
+    const outW = Math.max(200, Math.round(outH * (avgW / avgH)));
+    return { px, outW, outH, isPortrait: true, needsRotate90: false };
+  }
+
+  const aspect = fixedAspect || avgW / avgH;
   const outW = Math.max(400, Math.round(targetWidth));
   const outH = Math.max(200, Math.round(outW / aspect));
-  return { px, outW, outH };
+  return { px, outW, outH, isPortrait: false, needsRotate90: false };
 }
 
 function cornersLookFullFrame(corners) {
@@ -468,15 +839,10 @@ export function prepareDocument(sourceCanvas, kind = 'id-card', options = {}) {
 
   if (!corners) {
     if (kind === 'document-page') {
-      // Full-page documents preserve natural document bounds & color stamps without ID aspect forcing
-      corners = [
-        { x: 0.01, y: 0.01 },
-        { x: 0.99, y: 0.01 },
-        { x: 0.99, y: 0.99 },
-        { x: 0.01, y: 0.99 },
-      ];
-      confidence = 0.85;
-      detector = 'page-bounds-v1';
+      const proposal = proposePageCorners(sourceCanvas);
+      corners = proposal.corners;
+      confidence = proposal.confident ? 0.86 : 0.72;
+      detector = proposal.detector || 'page-bounds-v1';
     } else if (sh > sw * 1.15) {
       const proposal = proposeCardCorners(sourceCanvas);
       corners = proposal.corners;
@@ -498,21 +864,49 @@ export function prepareDocument(sourceCanvas, kind = 'id-card', options = {}) {
   const fixedAspect = kind === 'id-card' ? (options.fixedAspect ?? null) : null;
   const targetWidth = options.targetWidth || (kind === 'id-card' ? Math.min(2000, Math.max(1400, sw)) : Math.min(2400, sw));
 
-  let preparedCanvas = sourceCanvas;
+  let rectifiedCanvas = sourceCanvas;
   let wasCropped = false;
   let effectiveSourceW = sw;
 
   if (allowWarp && cornersAreFinite(corners) && !cornersLookFullFrame(corners)) {
     const xs = corners.map((c) => c.x);
-    effectiveSourceW = Math.max(1, Math.round(sw * (Math.max(...xs) - Math.min(...xs))));
-    const { px, outW, outH } = computeTargetQuadDimensions(sw, sh, corners, fixedAspect, targetWidth);
-    preparedCanvas = warpPerspectiveCanvas(sourceCanvas, px, outW, outH);
+    const ys = corners.map((c) => c.y);
+    const dims = computeTargetQuadDimensions(sw, sh, corners, fixedAspect, targetWidth);
+    effectiveSourceW = dims.isPortrait
+      ? Math.max(1, Math.round(sh * (Math.max(...ys) - Math.min(...ys))))
+      : Math.max(1, Math.round(sw * (Math.max(...xs) - Math.min(...xs))));
+    const warped = warpPerspectiveCanvas(sourceCanvas, dims.px, dims.outW, dims.outH, {
+      interpolation: options.interpolation || 'bicubic',
+    });
+    if (kind === 'id-card' && (dims.needsRotate90 || warped.height > warped.width * 1.12)) {
+      rectifiedCanvas = rotateCanvas90(warped, 90);
+      warped.width = 0;
+      warped.height = 0;
+    } else {
+      rectifiedCanvas = warped;
+    }
     wasCropped = true;
+  }
+
+  const scanMode = options.scanMode || SCAN_MODES.ORIGINAL;
+  let preparedCanvas = rectifiedCanvas;
+  let quality = null;
+  if (scanMode !== SCAN_MODES.ORIGINAL && typeof document !== 'undefined') {
+    const enhanced = enhanceDocumentCanvas(rectifiedCanvas, scanMode, options.enhanceOptions);
+    preparedCanvas = enhanced.canvas;
+    quality = enhanced.quality;
+  } else if (typeof document !== 'undefined' && options.computeQuality) {
+    const rctx = rectifiedCanvas.getContext('2d', { willReadFrequently: true });
+    const img = rctx.getImageData(0, 0, rectifiedCanvas.width, rectifiedCanvas.height);
+    quality = computeScanQualityMetrics(img.data, rectifiedCanvas.width, rectifiedCanvas.height);
   }
 
   const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
   return {
     canvas: preparedCanvas,
+    rectifiedCanvas,
+    scanMode,
+    quality,
     corners,
     confidence,
     kind,
@@ -531,7 +925,7 @@ export function prepareDocument(sourceCanvas, kind = 'id-card', options = {}) {
  */
 export async function detectDocumentCornersAsync(sourceCanvas, kind = 'id-card') {
   if (!sourceCanvas?.width || !sourceCanvas?.height) {
-    return proposeCardCorners(sourceCanvas);
+    return kind === 'document-page' ? proposePageCorners(sourceCanvas) : proposeCardCorners(sourceCanvas);
   }
   if (customDocumentDetector) {
     try {
@@ -547,9 +941,15 @@ export async function detectDocumentCornersAsync(sourceCanvas, kind = 'id-card')
       return { ...neural, confident: true };
     }
   } catch {
-    // Fallback cleanly to heuristic-v1
+    // Fallback cleanly to edge-quad-v1 or heuristic-v1
   }
-  return proposeCardCorners(sourceCanvas);
+  if (kind === 'document-page') {
+    const edgeQuad = detectEdgesQuadFallback(sourceCanvas, kind);
+    if (edgeQuad && Array.isArray(edgeQuad.corners) && edgeQuad.corners.length === 4) {
+      return edgeQuad;
+    }
+  }
+  return kind === 'document-page' ? proposePageCorners(sourceCanvas) : proposeCardCorners(sourceCanvas);
 }
 
 /**
@@ -630,10 +1030,27 @@ export function detectDualCardRegions(sourceCanvas) {
     }
     let topPeak = 0;
     let botPeak = 0;
-    for (let y = Math.floor(dh * 0.1); y < bestValleyR - 4; y++) topPeak = Math.max(topPeak, rowEnergy[y]);
-    for (let y = bestValleyR + 4; y < Math.floor(dh * 0.9); y++) botPeak = Math.max(botPeak, rowEnergy[y]);
+    let topActiveRows = 0;
+    let botActiveRows = 0;
+    for (let y = Math.floor(dh * 0.06); y < bestValleyR - 4; y++) {
+      topPeak = Math.max(topPeak, rowEnergy[y]);
+      if (rowEnergy[y] >= 0.045) topActiveRows++;
+    }
+    for (let y = bestValleyR + 4; y < Math.floor(dh * 0.94); y++) {
+      botPeak = Math.max(botPeak, rowEnergy[y]);
+      if (rowEnergy[y] >= 0.045) botActiveRows++;
+    }
 
-    if (bestValleyR > 0 && topPeak > 0.18 && botPeak > 0.18 && bestValleyScore < Math.min(topPeak, botPeak) * 0.25) {
+    // Both halves must span realistic card height (>= 20% of dh each) separated by a genuine low-energy valley
+    const minCardRows = Math.max(12, Math.round(dh * 0.20));
+    if (
+      bestValleyR > 0 &&
+      topActiveRows >= minCardRows &&
+      botActiveRows >= minCardRows &&
+      topPeak > 0.18 &&
+      botPeak > 0.18 &&
+      bestValleyScore < Math.min(topPeak, botPeak) * 0.25
+    ) {
       const splitY = Math.round((bestValleyR / dh) * sh);
       if (splitY > sh * 0.25 && splitY < sh * 0.75) {
         const pad = Math.round(sh * 0.02);

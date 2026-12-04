@@ -7,8 +7,8 @@ import path from 'node:path';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
 
-const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions, splitPersonNameParts } = await import('../../src/utils/aadhaarOcr.js');
-const { lookupIndianPincode } = await import('../../src/utils/indianPincode.js');
+const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions, splitPersonNameParts, extractColumnAddressFromWords, extractGenderFromText } = await import('../../src/utils/aadhaarOcr.js');
+const { lookupIndianPincode, restoreAddressAreaWithPincode } = await import('../../src/utils/indianPincode.js');
 const { computeInverseHomography, prepareDocument, registerDocumentDetector, validateDetectedQuad } = await import('../../src/utils/docPrep.js');
 const { confirmDisplayedFields } = await import('../../src/utils/documentReader.js');
 const { resolveUnknownFormLabels } = await import('../../src/utils/nanoFieldMapper.js');
@@ -622,4 +622,151 @@ test('Whole-packet WhatsApp text hints, household Father+Applicant roles, schema
 
   const reply = buildMissingDocsWhatsAppReply({ portalTitle: 'Protean PAN', missingLabels: ['Date of Birth'], facts: { name: 'Ravi Verma' }, lang: 'en' });
   assert.ok(reply.includes('Ravi Verma') && reply.includes('Protean PAN') && reply.includes('Date of Birth'));
+});
+
+test('extractColumnAddressFromWords isolates right-column English address from left-column Marathi, drops junk & restores 400097 Malad East', () => {
+  const words = [
+    // Left Marathi/Devanagari column + OCR look-alikes
+    { text: 'पत्ता', confidence: 78, bbox: { x0: 80, y0: 250, x1: 120, y1: 275 } },
+    { text: 'pres,', confidence: 32, bbox: { x0: 82, y0: 252, x1: 125, y1: 274 } },
+    { text: '13,', confidence: 80, bbox: { x0: 130, y0: 250, x1: 160, y1: 275 } },
+    { text: 'गणेश', confidence: 75, bbox: { x0: 170, y0: 250, x1: 220, y1: 275 } },
+    { text: 'Fp', confidence: 28, bbox: { x0: 190, y0: 290, x1: 215, y1: 315 } },
+    { text: '400097', confidence: 82, bbox: { x0: 180, y0: 340, x1: 250, y1: 365 } },
+
+    // Right English Address column
+    { text: 'Address:', confidence: 92, bbox: { x0: 480, y0: 245, x1: 565, y1: 272 } },
+    { text: '13,', confidence: 94, bbox: { x0: 575, y0: 245, x1: 605, y1: 272 } },
+    { text: 'Ganesh', confidence: 93, bbox: { x0: 612, y0: 245, x1: 685, y1: 272 } },
+    { text: 'Sahayog', confidence: 91, bbox: { x0: 692, y0: 245, x1: 775, y1: 272 } },
+    { text: 'Society,', confidence: 90, bbox: { x0: 480, y0: 282, x1: 555, y1: 309 } },
+    { text: 'Gokuldham,', confidence: 89, bbox: { x0: 562, y0: 282, x1: 675, y1: 309 } },
+    { text: 'Pimpari', confidence: 88, bbox: { x0: 682, y0: 282, x1: 755, y1: 309 } },
+    { text: 'Pada,', confidence: 91, bbox: { x0: 480, y0: 320, x1: 535, y1: 347 } },
+    { text: 'Mumbai,', confidence: 92, bbox: { x0: 542, y0: 320, x1: 625, y1: 347 } },
+    { text: 'Malad', confidence: 91, bbox: { x0: 632, y0: 320, x1: 695, y1: 347 } },
+    // Simulate "East" dropped by OCR to verify offline 400097 locality restoration!
+    { text: 'Maharashtra,', confidence: 92, bbox: { x0: 480, y0: 358, x1: 615, y1: 385 } },
+    { text: '400097', confidence: 95, bbox: { x0: 622, y0: 358, x1: 695, y1: 385 } },
+
+    // Stamp & UIDAI footer below (must be ignored)
+    { text: 'COLOUR', confidence: 75, bbox: { x0: 510, y0: 490, x1: 610, y1: 520 } },
+    { text: 'XEROX', confidence: 75, bbox: { x0: 620, y0: 490, x1: 710, y1: 520 } },
+    { text: '1947', confidence: 90, bbox: { x0: 150, y0: 610, x1: 200, y1: 635 } },
+    { text: 'help@uidai.gov.in', confidence: 90, bbox: { x0: 320, y0: 610, x1: 480, y1: 635 } },
+    { text: '560001', confidence: 88, bbox: { x0: 760, y0: 610, x1: 830, y1: 635 } },
+  ];
+
+  const extracted = extractColumnAddressFromWords(words, 1000);
+  assert.ok(extracted);
+  assert.equal(extracted.pincode, '400097');
+  assert.equal(extracted.state, 'Maharashtra');
+  assert.equal(extracted.district, 'Mumbai');
+  assert.equal(
+    extracted.address,
+    '13, Ganesh Sahayog Society, Gokuldham, Pimpari Pada, Mumbai, Malad East, Maharashtra, 400097'
+  );
+  assert.ok(!extracted.address.includes('pres'));
+  assert.ok(!extracted.address.includes('Fp'));
+  assert.ok(!extracted.address.includes('XEROX'));
+  assert.ok(!extracted.address.includes('560001'));
+
+  assert.equal(
+    restoreAddressAreaWithPincode('13, Ganesh Sahayog Society, Mumbai, Malad, Maharashtra, 400097', '400097'),
+    '13, Ganesh Sahayog Society, Mumbai, Malad East, Maharashtra, 400097'
+  );
+
+  // Unlabeled handwritten note / letter without "Address:" anchors on 6-digit PIN & resolves state/district
+  const handwritten = parseAadhaarOcrText('Flat 402, Shanti Niketan\nNear Station, Malad\n400097');
+  assert.equal(handwritten.docType, 'unknown');
+  assert.equal(handwritten.pincode, '400097');
+  assert.equal(handwritten.district, 'Mumbai');
+  assert.equal(handwritten.state, 'Maharashtra');
+  assert.ok(handwritten.fullAddress.includes('Malad East'));
+  assert.equal(handwritten.fieldStatus.fullAddress, 'check');
+});
+
+test('extractGenderFromText handles Marathi स्त्री, slash-attached ft/Female, glare typos, and Transgender', () => {
+  assert.equal(extractGenderFromText('स्त्री / Female'), 'Female');
+  assert.equal(extractGenderFromText('st/Female'), 'Female');
+  assert.equal(extractGenderFromText('Femole'), 'Female');
+  assert.equal(extractGenderFromText('पुरुष / Maie'), 'Male');
+  assert.equal(extractGenderFromText('Gender: Transgender'), 'Transgender');
+});
+
+test('mergeDocumentExtractions preserves PAN + Aadhaar numbers, resolves Nisha over MISHA via Devanagari, and merges format cleanly', () => {
+  const panDoc = parseAadhaarOcrText([
+    'INCOME TAX DEPARTMENT',
+    'Permanent Account Number',
+    'ABCDE1234F',
+    'MISHA SITARAM SINGH',
+    'SITARAM SIRIRAM SINGH',
+    '25/01/1986',
+  ].join('\n'));
+  assert.equal(panDoc.docType, 'pan');
+  assert.equal(panDoc.panNumber, 'ABCDE1234F');
+
+  const aadhaarFront = parseAadhaarOcrText([
+    'Government of India',
+    'निशा सीताराम सिंह',
+    'Nisha Sitaram Singh',
+    'Year of Birth : 1986',
+    'स्त्री / Female',
+    '2162 3939 1515',
+  ].join('\n'));
+  assert.equal(aadhaarFront.docType, 'aadhaar');
+  assert.equal(aadhaarFront.gender, 'Female');
+
+  const aadhaarBack = parseAadhaarOcrText([
+    'Unique Identification Authority of India',
+    'Address: 13, Ganesh Sahayog Society, Gokuldham, Pimpari Pada, Mumbai, Malad East, Maharashtra, 400097',
+  ].join('\n'));
+
+  const merged = mergeDocumentExtractions([panDoc, aadhaarFront, aadhaarBack]);
+  assert.equal(merged.docType, 'aadhaar');
+  assert.equal(merged.format, 'PAN + Aadhaar (Merged)');
+  assert.equal(merged.name, 'Nisha Sitaram Singh');
+  assert.equal(merged.gender, 'Female');
+  assert.equal(merged.aadhaarNumber, '2162 3939 1515');
+  assert.equal(merged.panNumber, 'ABCDE1234F');
+  assert.equal(merged.pincode, '400097');
+});
+
+test('parseAadhaarOcrText extracts Birth Certificate and Passing Certificate fields cleanly', () => {
+  const birth = parseAadhaarOcrText([
+    'BIRTH CERTIFICATE',
+    'Registration No: BC-2024-8812',
+    'Name of Child: Aarav Rahul Sharma',
+    'Sex: Male',
+    'Date of Birth: 14/08/2018',
+    'Place of Birth: KEM Hospital, Mumbai',
+    'Name of Father: Rahul Suresh Sharma',
+    'Name of Mother: Priya Rahul Sharma',
+    'Address: Flat 4, Malad East, Mumbai, Maharashtra 400097',
+  ].join('\n'));
+  assert.equal(birth.docType, 'birth_certificate');
+  assert.equal(birth.name, 'Aarav Rahul Sharma');
+  assert.equal(birth.gender, 'Male');
+  assert.equal(birth.dob, '14-08-2018');
+  assert.equal(birth.fatherName, 'Rahul Suresh Sharma');
+  assert.equal(birth.motherName, 'Priya Rahul Sharma');
+  assert.equal(birth.registrationNumber, 'BC-2024-8812');
+  assert.equal(birth.placeOfBirth, 'KEM Hospital, Mumbai');
+
+  const passing = parseAadhaarOcrText([
+    'MAHARASHTRA STATE BOARD OF SECONDARY AND HIGHER SECONDARY EDUCATION',
+    'SECONDARY SCHOOL CERTIFICATE EXAMINATION - STATEMENT OF MARKS',
+    'Candidate Name: Nisha Sitaram Singh',
+    "Mother's Name: Sunita",
+    'Seat No: A123456',
+    'Month & Year of Exam: March 2002',
+    'Percentage: 78.40%',
+  ].join('\n'));
+  assert.equal(passing.docType, 'passing_certificate');
+  assert.equal(passing.qualification, '10th');
+  assert.equal(passing.name, 'Nisha Sitaram Singh');
+  assert.equal(passing.motherName, 'Sunita');
+  assert.equal(passing.seatNumber, 'A123456');
+  assert.equal(passing.passingYear, '2002');
+  assert.equal(passing.percentage, '78.40%');
 });

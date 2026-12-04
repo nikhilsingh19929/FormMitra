@@ -6,6 +6,8 @@
     <meta name="referrer" content="no-referrer" />
     <meta http-equiv="X-Content-Type-Options" content="nosniff" />
     <link rel="icon" type="image/png" href="/icons/icon48.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#1D4ED8" />
     <title>FormMitra — Instant Document & Form Tools</title>
     <meta
       name="description"
@@ -15,5 +17,17 @@
   <body class="bg-[#F8FAFC] text-[#0F172A] antialiased selection:bg-[#DBEAFE] selection:text-[#1E40AF]">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
+    <script>
+      if (typeof chrome === 'undefined' || !chrome.runtime || !chrome.runtime.id) {
+        if ('serviceWorker' in navigator) {
+          window.addEventListener('load', () => {
+            navigator.serviceWorker.register('/sw.js').catch(() => {});
+          });
+        }
+        if (navigator.storage && navigator.storage.persist) {
+          navigator.storage.persist().catch(() => {});
+        }
+      }
+    </script>
   </body>
 </html>

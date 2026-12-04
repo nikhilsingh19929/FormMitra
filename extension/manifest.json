@@ -11,7 +11,8 @@
   "permissions": [
     "sidePanel",
     "activeTab",
-    "scripting"
+    "scripting",
+    "storage"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
@@ -32,6 +33,15 @@
   "content_scripts": [
     {
       "matches": [
+        "https://web.whatsapp.com/*"
+      ],
+      "js": [
+        "whatsappContent.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
         "http://*/*",
         "https://*/*"
       ],
@@ -42,6 +52,7 @@
     }
   ],
   "host_permissions": [
+    "https://web.whatsapp.com/*",
     "http://127.0.0.1:8787/*"
   ]
 }

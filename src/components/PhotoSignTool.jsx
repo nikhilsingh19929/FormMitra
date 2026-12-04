@@ -450,6 +450,8 @@ export default function PhotoSignTool({
             : Math.max(effectiveSignSpec.width * 2, 1000)
         }
         showEAadhaarShortcuts={false}
+        showScanModes={cropMode !== 'photo'}
+        defaultScanMode={cropMode === 'photo' ? 'original' : 'magic-color'}
         t={t}
         onCancel={() => setCropMode(null)}
         onApply={handleCropApply}

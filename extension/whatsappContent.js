@@ -1,0 +1,401 @@
+/**
+ * FormMitra WhatsApp Web Document Capture Content Script
+ * Runs strictly on https://web.whatsapp.com/* (100% local, zero external uploads).
+ *
+ * Uses structural/attribute selectors (img[src^="blob:"] + MutationObserver) rather than
+ * WhatsApp's obfuscated CSS class names so UI markup churn stays resilient.
+ */
+(function () {
+  if (window.__formMitraWhatsAppInjected) return;
+  window.__formMitraWhatsAppInjected = true;
+
+  const STYLE_ID = 'fm-wa-scanner-styles';
+  const TRAY_ID = 'fm-wa-batch-tray';
+  const MIN_RENDERED_PX = 88;
+  const MIN_NATURAL_PX = 140;
+
+  // Ordered map of selected blob URLs -> { src, label }
+  const selectedImages = new Map();
+  let scanTimer = null;
+
+  function ensureStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .fm-wa-controls {
+        position: absolute;
+        top: 8px;
+        left: 8px;
+        z-index: 90;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 4px 6px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.82);
+        backdrop-filter: blur(6px);
+        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        pointer-events: auto;
+      }
+      .fm-wa-scan-btn {
+        border: 0;
+        border-radius: 999px;
+        padding: 4px 10px;
+        background: #2563EB;
+        color: #FFFFFF;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.2;
+        cursor: pointer;
+        letter-spacing: 0.01em;
+      }
+      .fm-wa-scan-btn:hover {
+        background: #1D4ED8;
+      }
+      .fm-wa-scan-btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      .fm-wa-check-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: #F8FAFC;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+        user-select: none;
+        padding-right: 4px;
+      }
+      .fm-wa-check {
+        width: 14px;
+        height: 14px;
+        accent-color: #10B981;
+        cursor: pointer;
+        margin: 0;
+      }
+      #${TRAY_ID} {
+        position: fixed;
+        right: 18px;
+        bottom: 18px;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border-radius: 16px;
+        background: #0F172A;
+        color: #FFFFFF;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 12px 32px rgba(15, 23, 42, 0.38);
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font-size: 12px;
+      }
+      #${TRAY_ID} .fm-wa-tray-btn {
+        border: 0;
+        border-radius: 999px;
+        padding: 7px 14px;
+        background: #10B981;
+        color: #052E16;
+        font-weight: 800;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      #${TRAY_ID} .fm-wa-tray-btn:hover {
+        background: #34D399;
+      }
+      #${TRAY_ID} .fm-wa-tray-btn:disabled {
+        opacity: 0.65;
+        cursor: wait;
+      }
+      #${TRAY_ID} .fm-wa-tray-clear {
+        border: 0;
+        border-radius: 999px;
+        padding: 6px 10px;
+        background: rgba(255, 255, 255, 0.12);
+        color: #E2E8F0;
+        font-weight: 700;
+        font-size: 11px;
+        cursor: pointer;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+  }
+
+  function isEligibleDocumentImage(img) {
+    if (!img || !img.isConnected) return false;
+    const src = img.getAttribute('src') || img.src || '';
+    if (!src.startsWith('blob:')) return false;
+
+    // Skip profile avatars, stickers, emoji sprites, and tiny UI thumbnails
+    if (img.closest('[data-testid*="avatar"], [data-testid*="sticker"], [data-testid*="emoji"]')) {
+      return false;
+    }
+    const alt = (img.getAttribute('alt') || '').trim();
+    if (alt && /^[\p{Emoji}\s]+$/u.test(alt)) return false;
+
+    if (img.complete && Math.max(img.naturalWidth || 0, img.naturalHeight || 0) > 0) {
+      if (Math.max(img.naturalWidth, img.naturalHeight) < MIN_NATURAL_PX) return false;
+    }
+
+    const rect = img.getBoundingClientRect();
+    if (rect.width < MIN_RENDERED_PX || rect.height < MIN_RENDERED_PX) return false;
+
+    // Exclude circular avatars (border-radius 50% on square small container)
+    const style = window.getComputedStyle(img);
+    if (style.borderRadius === '50%' && Math.abs(rect.width - rect.height) < 8 && rect.width < 160) {
+      return false;
+    }
+
+    return true;
+  }
+
+  function arrayBufferToBase64(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const chunkSize = 0x8000;
+    const parts = [];
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const slice = bytes.subarray(i, i + chunkSize);
+      parts.push(String.fromCharCode.apply(null, slice));
+    }
+    return btoa(parts.join(''));
+  }
+
+  async function readWhatsAppBlobImage(blobUrl, index) {
+    const res = await fetch(blobUrl);
+    if (!res.ok) throw new Error('Could not read WhatsApp image blob');
+    const blob = await res.blob();
+    const mimeType = blob.type || 'image/jpeg';
+
+    // Validate pixel readability & EXIF orientation support in browser before handoff
+    if (typeof createImageBitmap === 'function') {
+      const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      bmp.close?.();
+    }
+
+    const buf = await blob.arrayBuffer();
+    const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+    return {
+      name: `whatsapp-page-${index + 1}.${ext}`,
+      mimeType,
+      base64: arrayBufferToBase64(buf),
+      byteLength: buf.byteLength,
+    };
+  }
+
+  function sendRuntimeMessage(msg) {
+    return new Promise((resolve, reject) => {
+      try {
+        chrome.runtime.sendMessage(msg, (resp) => {
+          const err = chrome.runtime.lastError;
+          if (err) reject(new Error(err.message));
+          else resolve(resp);
+        });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  }
+
+  async function sendBatchToFormMitra(blobUrls, triggerBtn) {
+    if (!blobUrls.length) return;
+    // Open side panel immediately while the user click gesture is active
+    try {
+      chrome.runtime.sendMessage({ type: 'FM_OPEN_SIDE_PANEL' });
+    } catch {
+      // Ignore if runtime unavailable
+    }
+
+    if (triggerBtn) triggerBtn.disabled = true;
+    const batchId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+
+    try {
+      for (let i = 0; i < blobUrls.length; i++) {
+        const page = await readWhatsAppBlobImage(blobUrls[i], i);
+        await sendRuntimeMessage({
+          type: 'FM_WA_ADD_PAGE',
+          batchId,
+          index: i,
+          total: blobUrls.length,
+          name: page.name,
+          mimeType: page.mimeType,
+          base64: page.base64,
+        });
+      }
+      await sendRuntimeMessage({
+        type: 'FM_WA_COMMIT_BATCH',
+        batchId,
+        total: blobUrls.length,
+        source: 'whatsapp',
+      });
+
+      selectedImages.clear();
+      syncAllCheckboxes();
+      renderTray();
+    } catch (err) {
+      console.warn('[FormMitra WhatsApp] Failed to forward images:', err);
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  function syncAllCheckboxes() {
+    document.querySelectorAll('.fm-wa-check').forEach((cb) => {
+      const src = cb.getAttribute('data-fm-src') || '';
+      cb.checked = Boolean(src && selectedImages.has(src));
+    });
+  }
+
+  function renderTray() {
+    let tray = document.getElementById(TRAY_ID);
+    const count = selectedImages.size;
+    if (count === 0) {
+      tray?.remove();
+      return;
+    }
+    ensureStyles();
+    if (!tray) {
+      tray = document.createElement('div');
+      tray.id = TRAY_ID;
+      document.body.appendChild(tray);
+    }
+    tray.innerHTML = '';
+
+    const label = document.createElement('span');
+    label.style.fontWeight = '700';
+    label.textContent = `${count} photo${count > 1 ? 's' : ''} selected`;
+
+    const goBtn = document.createElement('button');
+    goBtn.type = 'button';
+    goBtn.className = 'fm-wa-tray-btn';
+    goBtn.textContent = count > 1 ? `Scan ${count} Pages in FormMitra` : 'Scan in FormMitra';
+    goBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sendBatchToFormMitra(Array.from(selectedImages.keys()), goBtn);
+    });
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'fm-wa-tray-clear';
+    clearBtn.textContent = 'Clear';
+    clearBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      selectedImages.clear();
+      syncAllCheckboxes();
+      renderTray();
+    });
+
+    tray.append(label, goBtn, clearBtn);
+  }
+
+  function attachOverlayToImage(img) {
+    if (!isEligibleDocumentImage(img)) return;
+    const host = img.parentElement;
+    if (!host) return;
+
+    const src = img.getAttribute('src') || img.src || '';
+    const existing = host.querySelector(':scope > .fm-wa-controls');
+    if (existing) {
+      const existingSrc = existing.getAttribute('data-fm-src');
+      if (existingSrc === src) return;
+      existing.remove();
+    }
+
+    ensureStyles();
+    const hostStyle = window.getComputedStyle(host);
+    if (hostStyle.position === 'static') {
+      host.style.position = 'relative';
+    }
+
+    const bar = document.createElement('div');
+    bar.className = 'fm-wa-controls';
+    bar.setAttribute('data-fm-src', src);
+
+    const stopBubble = (e) => {
+      e.stopPropagation();
+    };
+    bar.addEventListener('pointerdown', stopBubble);
+    bar.addEventListener('mousedown', stopBubble);
+
+    const scanBtn = document.createElement('button');
+    scanBtn.type = 'button';
+    scanBtn.className = 'fm-wa-scan-btn';
+    scanBtn.textContent = 'Scan';
+    scanBtn.title = 'Scan locally in FormMitra';
+    scanBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      sendBatchToFormMitra([src], scanBtn);
+    });
+
+    const checkWrap = document.createElement('label');
+    checkWrap.className = 'fm-wa-check-wrap';
+    checkWrap.title = 'Select multiple pages for one PDF';
+    checkWrap.addEventListener('click', (e) => e.stopPropagation());
+
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.className = 'fm-wa-check';
+    cb.setAttribute('data-fm-src', src);
+    cb.checked = selectedImages.has(src);
+    cb.addEventListener('change', (e) => {
+      e.stopPropagation();
+      if (cb.checked) selectedImages.set(src, { src });
+      else selectedImages.delete(src);
+      syncAllCheckboxes();
+      renderTray();
+    });
+
+    const tickLabel = document.createElement('span');
+    tickLabel.textContent = 'PDF';
+
+    checkWrap.append(cb, tickLabel);
+    bar.append(scanBtn, checkWrap);
+    host.appendChild(bar);
+  }
+
+  function scanVisibleImages() {
+    const imgs = document.querySelectorAll('img[src^="blob:"]');
+    for (const img of imgs) {
+      if (img.complete) {
+        attachOverlayToImage(img);
+      } else if (!img.dataset.fmLoadHooked) {
+        img.dataset.fmLoadHooked = '1';
+        img.addEventListener('load', () => attachOverlayToImage(img), { once: true });
+      }
+    }
+  }
+
+  function scheduleScan() {
+    if (scanTimer) return;
+    scanTimer = window.requestAnimationFrame(() => {
+      scanTimer = null;
+      scanVisibleImages();
+    });
+  }
+
+  const observer = new MutationObserver(() => scheduleScan());
+  if (document.body) {
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src'],
+    });
+    scheduleScan();
+  } else {
+    window.addEventListener('DOMContentLoaded', () => {
+      observer.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src'],
+      });
+      scheduleScan();
+    });
+  }
+})();

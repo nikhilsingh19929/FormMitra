@@ -1,6 +1,6 @@
 import { createWorker } from 'tesseract.js';
-import { prepareDocument, prepareDocumentAsync } from './docPrep.js';
-import { lookupIndianPincode, resolveDistrictWithPincode } from './indianPincode.js';
+import { prepareDocument, prepareDocumentAsync, rotateCanvas90 } from './docPrep.js';
+import { lookupIndianPincode, lookupIndianPincodeDetails, resolveDistrictWithPincode, restoreAddressAreaWithPincode } from './indianPincode.js';
 import { partitionHouseholdDocs } from '../core/customerPacket.js';
 
 const INDIAN_STATES = [
@@ -12,6 +12,19 @@ const INDIAN_STATES = [
   'Delhi', 'New Delhi', 'Jammu and Kashmir', 'Ladakh', 'Chandigarh',
   'Puducherry', 'Dadra and Nagar Haveli', 'Daman and Diu', 'Lakshadweep',
 ];
+
+export function extractGenderFromText(text = '') {
+  const s = String(text || '');
+  if (!s) return '';
+  if (/(?:^|[\s\/:|,])(transgender|third\s*gender)\b|तृतीयपंथी|ट्रांसजेंडर/i.test(s)) return 'Transgender';
+  if (/स्त्री|महिला|(?:^|[\s\/:|,])fema[il1o]?e?\b|\bfem[ao][il1]e\b|\bfemle\b|\bsex\s*[:\-]?\s*f\b|\bgender\s*[:\-]?\s*f\b/i.test(s)) {
+    return 'Female';
+  }
+  if (/पुरुष|(?:^|[\s\/:|,])ma[il1]e\b|\bmla?e\b|\bsex\s*[:\-]?\s*m\b|\bgender\s*[:\-]?\s*m\b/i.test(s)) {
+    return 'Male';
+  }
+  return '';
+}
 
 // Persistent warm OCR worker(s) per language pack across repeated customer scans
 const warmWorkerPromises = new Map();
@@ -40,6 +53,14 @@ async function getWarmWorker(ocrLang = 'eng') {
     warmWorkerPromises.set(langKey, p);
   }
   return warmWorkerPromises.get(langKey);
+}
+
+/**
+ * Shared warm Tesseract worker helper for scanner/OCR callers so worker initialization stays centralized.
+ */
+export async function getWarmOcrWorker(ocrLang = 'eng', onProgress = null) {
+  currentProgressCb = onProgress || null;
+  return getWarmWorker(ocrLang);
 }
 
 /**
@@ -328,9 +349,10 @@ export function preprocessForXeroxOcr(sourceCanvas) {
   }
 
   // Pixel-wise illumination division + smooth CamScanner S-curve ink enhancement
-  const lowCut = 145;
-  const highCut = 212;
-  const darkFloor = Math.round(lowCut * 0.32);
+  // Gentler S-curve on low-res phone captures (<1100px) so 1px loops inside 5/6/0/8 stay open
+  const lowCut = sourceCanvas.width < 1100 ? 122 : 145;
+  const highCut = sourceCanvas.width < 1100 ? 222 : 212;
+  const darkFloor = Math.round(lowCut * 0.30);
 
   for (let y = 0; y < h; y++) {
     const fy = Math.min(bh - 1.001, Math.max(0, y / ds));
@@ -375,15 +397,28 @@ const DIGIT_TO_LETTER = { 0: 'O', 1: 'I', 2: 'Z', 5: 'S', 6: 'G', 8: 'B' };
 function normalizePanToken(raw) {
   const token = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (token.length !== 10) return '';
+  let letterMatches = 0;
+  let digitMatches = 0;
   let fixed = '';
   for (let i = 0; i < 10; i++) {
     const ch = token[i];
     if (i < 5 || i === 9) {
-      fixed += /[A-Z]/.test(ch) ? ch : (DIGIT_TO_LETTER[ch] || '');
+      if (/[A-Z]/.test(ch)) {
+        letterMatches++;
+        fixed += ch;
+      } else {
+        fixed += DIGIT_TO_LETTER[ch] || '';
+      }
     } else {
-      fixed += /\d/.test(ch) ? ch : (LETTER_TO_DIGIT[ch] || '');
+      if (/\d/.test(ch)) {
+        digitMatches++;
+        fixed += ch;
+      } else {
+        fixed += LETTER_TO_DIGIT[ch] || '';
+      }
     }
   }
+  if (letterMatches < 4 || digitMatches < 2) return '';
   return /^[A-Z]{5}\d{4}[A-Z]$/.test(fixed) ? fixed : '';
 }
 
@@ -530,6 +565,186 @@ function sanitizeAddressLineWithWords(lineText, ocrLines, pincode) {
     .trim();
 }
 
+const PIN_TOKEN_RE = /\b([1-8]\d{5})\b/;
+const HAS_DEVANAGARI_RE = /[\u0900-\u097F]/;
+const SHORT_ADDRESS_OK = new Set(['no', 'nr', 'rd', 'st', 'at', 'po', 'fp', 'co', 'so', 'do', 'wo']);
+const FOOTER_NOISE_RE = /^(?:1947|560001|1800|help@uidai|www\.uidai|uidai|p\.?o\.?box|bengaluru|colour|xerox|unique|identification|authority)$/i;
+
+function groupWordsIntoLines(words) {
+  if (!words.length) return [];
+  const heights = words
+    .map((w) => Math.max(8, (w.bbox?.y1 || 0) - (w.bbox?.y0 || 0)))
+    .sort((a, b) => a - b);
+  const medH = heights[Math.floor(heights.length / 2)] || 18;
+  const yTol = Math.max(8, medH * 0.65);
+
+  const sorted = [...words].sort((a, b) => {
+    const ya = (a.bbox.y0 + a.bbox.y1) / 2;
+    const yb = (b.bbox.y0 + b.bbox.y1) / 2;
+    return ya - yb || a.bbox.x0 - b.bbox.x0;
+  });
+
+  const lines = [];
+  for (const w of sorted) {
+    const yc = (w.bbox.y0 + w.bbox.y1) / 2;
+    const last = lines[lines.length - 1];
+    if (last && Math.abs(yc - last.yCenter) <= yTol) {
+      last.words.push(w);
+      last.yCenter = last.words.reduce((s, item) => s + (item.bbox.y0 + item.bbox.y1) / 2, 0) / last.words.length;
+    } else {
+      lines.push({ yCenter: yc, words: [w] });
+    }
+  }
+  return lines.map((ln) => ln.words.sort((a, b) => a.bbox.x0 - b.bbox.x0));
+}
+
+function pickLargestLatinColumn(words, imgWidth = 1000) {
+  const latin = words.filter((w) => w.bbox && !HAS_DEVANAGARI_RE.test(w.text) && /[A-Za-z0-9]/.test(w.text));
+  if (!latin.length) return [];
+  const gapThresh = Math.max(45, imgWidth * 0.11);
+
+  // Cluster words into vertical columns using x0 / x1 intervals
+  const sortedX = [...latin].sort((a, b) => a.bbox.x0 - b.bbox.x0);
+  const cols = [];
+  for (const w of sortedX) {
+    const lastCol = cols[cols.length - 1];
+    if (!lastCol || w.bbox.x0 - lastCol.maxX > gapThresh) {
+      cols.push({ minX: w.bbox.x0, maxX: w.bbox.x1, words: [w] });
+    } else {
+      lastCol.maxX = Math.max(lastCol.maxX, w.bbox.x1);
+      lastCol.words.push(w);
+    }
+  }
+
+  // Prefer the column containing a valid 6-digit PIN + most readable words
+  cols.sort((a, b) => {
+    const aPin = a.words.some((w) => PIN_TOKEN_RE.test(w.text)) ? 1 : 0;
+    const bPin = b.words.some((w) => PIN_TOKEN_RE.test(w.text)) ? 1 : 0;
+    if (aPin !== bPin) return bPin - aPin;
+    return b.words.length - a.words.length;
+  });
+  return cols[0]?.words || latin;
+}
+
+/**
+ * Column-aware address extractor using OCR word bounding boxes (`{ text, confidence, bbox }`).
+ * Isolates either the `Address:` column (left or right) or the largest Latin column for unlabeled docs,
+ * filters Devanagari/low-confidence/stray fragments, anchors on label -> 6-digit PIN, and restores PIN locality.
+ */
+export function extractColumnAddressFromWords(words, imgWidth = 1000) {
+  const validWords = (words || []).filter((w) => w && w.text && w.bbox);
+  if (!validWords.length) return null;
+
+  const label = validWords.find((w) => /^addr[e3]ss\s*:?$/i.test(w.text.trim()));
+  let pool;
+  if (label) {
+    const colLeft = label.bbox.x0 - Math.max(24, imgWidth * 0.03);
+    const colTop = label.bbox.y0 - Math.max(12, (label.bbox.y1 - label.bbox.y0) * 0.6);
+    const colWidthCap = imgWidth * 0.58;
+    pool = validWords.filter(
+      (w) =>
+        w.bbox.x0 >= colLeft &&
+        w.bbox.x0 <= label.bbox.x0 + colWidthCap &&
+        w.bbox.y1 >= colTop
+    );
+  } else {
+    pool = pickLargestLatinColumn(validWords, imgWidth);
+  }
+
+  // Drop Devanagari, low-confidence (<40), and stamp/footer tokens
+  pool = pool.filter((w) => {
+    const wt = w.text.trim();
+    if (!wt || HAS_DEVANAGARI_RE.test(wt)) return false;
+    if (typeof w.confidence === 'number' && w.confidence < 40) return false;
+    const bare = wt.replace(/[^\w@.]/g, '');
+    if (FOOTER_NOISE_RE.test(bare)) return false;
+    return true;
+  });
+
+  if (!pool.length) return null;
+
+  const groupedLines = groupWordsIntoLines(pool);
+
+  // If no explicit Address: label, anchor on the first non-560001 PIN line and take preceding address lines
+  let activeLines = groupedLines;
+  if (!label) {
+    const pinLineIdx = groupedLines.findIndex((ln) => {
+      const txt = ln.map((w) => w.text).join(' ');
+      const pm = txt.match(PIN_TOKEN_RE);
+      return pm && pm[1] !== '560001';
+    });
+    if (pinLineIdx !== -1) {
+      const start = Math.max(0, pinLineIdx - 5);
+      activeLines = groupedLines.slice(start, pinLineIdx + 1);
+    }
+  }
+
+  const rawLines = [];
+  for (const lnWords of activeLines) {
+    const lineText = lnWords.map((w) => w.text).join(' ').trim();
+    if (/^(?:1947|1800\s*180|help@|www\.|p\.?o\.?\s*box|colour\s*xerox)/i.test(lineText)) break;
+    rawLines.push(lineText);
+    const pm = lineText.match(PIN_TOKEN_RE);
+    if (pm && pm[1] !== '560001') break;
+  }
+
+  let joinedText = rawLines.join('\n');
+  if (label) {
+    joinedText = joinedText.replace(/^[\s\S]*?\baddr[e3]ss\s*:?\s*/i, '');
+  }
+
+  // Cut cleanly after the 6-digit PIN
+  const pinMatch = joinedText.match(PIN_TOKEN_RE);
+  const pincode = pinMatch ? pinMatch[1] : '';
+  if (pincode) {
+    const pIdx = joinedText.indexOf(pincode);
+    joinedText = joinedText.slice(0, pIdx + pincode.length);
+  }
+
+  const cleanedLines = joinedText
+    .split(/\r?\n/)
+    .map((line) => {
+      const tokens = line
+        .split(/\s+/)
+        .filter((t) => {
+          const bare = t.replace(/[^\w]/g, '');
+          if (!bare) return false;
+          if (FOOTER_NOISE_RE.test(bare)) return false;
+          return bare.length > 2 || /^\d+$/.test(bare) || SHORT_ADDRESS_OK.has(bare.toLowerCase());
+        });
+      return tokens.join(' ').replace(/\s+,/g, ',').replace(/^[,.\-\s]+/, '').trim();
+    })
+    .filter((l) => l.length >= 2);
+
+  if (!cleanedLines.length) return null;
+
+  // On structured Aadhaar cards ("Address:" present), wrapped lines break mid-phrase without commas;
+  // on unlabeled handwritten notes/letters, each physical line is typically a separate address component.
+  let address = label
+    ? cleanedLines.join(' ')
+    : cleanedLines.join(', ');
+  address = address.replace(/,\s*,+/g, ', ').replace(/\s+,/g, ',').replace(/\s{2,}/g, ' ').trim();
+  const pinInfo = pincode ? lookupIndianPincodeDetails(pincode) : { state: '', district: '', area: '', known: false };
+  if (pincode) {
+    address = restoreAddressAreaWithPincode(address, pincode);
+    if (pinInfo.state) {
+      const stEsc = pinInfo.state.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      address = address.replace(new RegExp(`([^,\\s])\\s+(${stEsc}\\b)`, 'i'), '$1, $2');
+    }
+    address = address.replace(new RegExp(`([^,\\s-])\\s+(${pincode}\\b)`), '$1, $2');
+  }
+
+  return {
+    address,
+    addressLines: address.split(',').map((s) => s.trim()).filter(Boolean),
+    pincode,
+    area: pinInfo.area || '',
+    district: pinInfo.district || '',
+    state: pinInfo.state || '',
+    pinKnown: Boolean(pinInfo.known),
+  };
+}
+
 function findLineConfidence(value, ocrLines) {
   if (!value || !Array.isArray(ocrLines) || !ocrLines.length) return null;
   const normVal = value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
@@ -646,43 +861,59 @@ function buildFieldStatuses(res, ocrLines, flags = {}) {
   return st;
 }
 
-function parsePanCardText(lines, joined, ocrLines = []) {
-  let panNumber = '';
-  let panNormalized = false;
-  const exactPan = joined.match(/\b([A-Z]{5}\d{4}[A-Z])\b/);
-  if (exactPan) {
-    panNumber = exactPan[1];
-  } else {
-    // Handle space-split OCR like "BOCPS 7137B" or single-char O/0/B/8 confusion
-    const spacedPan = joined.match(/\b([A-Z]{4,5})\s+(\d{3,4}[A-Z]?)\b/);
-    if (spacedPan) {
-      const cand = normalizePanToken(spacedPan[1] + spacedPan[2]);
-      if (cand) {
-        panNumber = cand;
-        panNormalized = true;
+function parsePanCardText(lines, joined, ocrLines = [], panStripText = '') {
+  const extractPanFromLines = (targetLines, targetJoined) => {
+    let pan = '';
+    let normalized = false;
+    const exact = targetJoined.match(/\b([A-Z]{5}\d{4}[A-Z])\b/);
+    if (exact) {
+      pan = exact[1];
+    } else {
+      const spaced = targetJoined.match(/\b([A-Z]{4,5})\s+(\d{3,4}[A-Z]?)\b/);
+      if (spaced) {
+        const cand = normalizePanToken(spaced[1] + spaced[2]);
+        if (cand) {
+          pan = cand;
+          normalized = true;
+        }
       }
     }
-  }
-  if (!panNumber) {
-    for (const l of lines) {
-      const toks = l.split(/\s+/);
-      for (let k = 0; k < toks.length; k++) {
-        const cand = normalizePanToken(toks[k]) || tryRepair11CharPan(toks[k]);
-        if (cand) {
-          panNumber = cand;
-          panNormalized = true;
-          break;
-        }
-        if (k + 1 < toks.length && /\d{2}/.test(toks[k + 1])) {
-          const pair = normalizePanToken(toks[k] + toks[k + 1]);
-          if (pair) {
-            panNumber = pair;
-            panNormalized = true;
+    if (!pan) {
+      for (const l of targetLines) {
+        const toks = l.split(/\s+/);
+        for (let k = 0; k < toks.length; k++) {
+          const cand = normalizePanToken(toks[k]) || tryRepair11CharPan(toks[k]);
+          if (cand) {
+            pan = cand;
+            normalized = true;
             break;
           }
+          if (k + 1 < toks.length && /\d{2}/.test(toks[k + 1])) {
+            const pair = normalizePanToken(toks[k] + toks[k + 1]);
+            if (pair) {
+              pan = pair;
+              normalized = true;
+              break;
+            }
+          }
         }
+        if (pan) break;
       }
-      if (panNumber) break;
+    }
+    return { pan, normalized };
+  };
+
+  let { pan: panNumber, normalized: panNormalized } = extractPanFromLines(lines, joined);
+  if (panStripText) {
+    const stripLines = panStripText
+      .split(/\r?\n/)
+      .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
+      .filter((l) => l.length >= 2);
+    const stripJoined = stripLines.join('\n');
+    const stripPan = extractPanFromLines(stripLines, stripJoined);
+    if (stripPan.pan && (!panNumber || (panNormalized && !stripPan.normalized))) {
+      panNumber = stripPan.pan;
+      panNormalized = stripPan.normalized;
     }
   }
 
@@ -696,11 +927,20 @@ function parsePanCardText(lines, joined, ocrLines = []) {
       break;
     }
   }
+  if (panStripText) {
+    const stripDob = panStripText.match(/\b(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})\b/);
+    if (stripDob) {
+      const candDob = stripDob[1].replace(/[\.\-\/]/g, '-');
+      if (isValidDateStr(candDob)) dob = candDob;
+    }
+  }
 
   let name = '';
   let fatherName = '';
 
-  const nameLabelIdx = lines.findIndex((l) => /^(?:name|holder\s*name)\b/i.test(l) && !/father|account|mother/i.test(l));
+  const nameLabelIdx = lines.findIndex(
+    (l) => /(?:^|[\/|\s])(?:name|holder\s*name)[\s:\.\-]*$/i.test(l) && !/father|account|mother|income|govt|india/i.test(l)
+  );
   const fatherLabelIdx = lines.findIndex((l) => /father'?s?\s*name/i.test(l));
 
   if (nameLabelIdx !== -1 && lines[nameLabelIdx + 1]) {
@@ -721,7 +961,8 @@ function parsePanCardText(lines, joined, ocrLines = []) {
         cleaned.length >= 3 &&
         /[A-Za-z]{2,}/.test(cleaned) &&
         !panNoise.test(cleaned) &&
-        cleaned !== panNumber
+        cleaned !== panNumber &&
+        (!fatherName || cleaned.toUpperCase() !== fatherName.toUpperCase())
       ) {
         candidates.push(cleaned);
       }
@@ -913,8 +1154,151 @@ function parsePassportText(lines, joined) {
   return out;
 }
 
+function parseBirthCertificateText(lines, joined, ocrLines = []) {
+  const findVal = (re) => {
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(re);
+      if (m && m[1]?.trim()) return m[1].trim();
+      if (m && !m[1] && lines[i + 1]) return lines[i + 1].trim();
+    }
+    return '';
+  };
+
+  let dob = '';
+  const dobRaw = findVal(/(?:date\s*of\s*birth|birth\s*date|d\.?\s*o\.?\s*b\.?|जन्म\s*तारीख|जन्म\s*दिनांक)\s*[:\-]?\s*(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})/i) ||
+    joined.match(/\b(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})\b/)?.[1] || '';
+  if (dobRaw) dob = dobRaw.replace(/[\.\-\/]/g, '-');
+
+  const name = cleanTrailingNoiseToken(
+    findVal(/(?:name\s*of\s*(?:child|person|applicant)|child'?s?\s*name|नाम|नाव)\s*[:\-]?\s*([A-Za-z\s\.]{3,48})/i).replace(/[^A-Za-z\s\.]/g, '').trim()
+  );
+  const fatherName = cleanTrailingNoiseToken(
+    findVal(/(?:name\s*of\s*father|father'?s?\s*name|वडीलांचे\s*नाव|पिता\s*का\s*नाम)\s*[:\-]?\s*([A-Za-z\s\.]{3,48})/i).replace(/[^A-Za-z\s\.]/g, '').trim()
+  );
+  const motherName = cleanTrailingNoiseToken(
+    findVal(/(?:name\s*of\s*mother|mother'?s?\s*name|आईचे\s*नाव|माता\s*का\s*नाम)\s*[:\-]?\s*([A-Za-z\s\.]{3,48})/i).replace(/[^A-Za-z\s\.]/g, '').trim()
+  );
+  const placeOfBirth = findVal(/(?:place\s*of\s*birth|birth\s*place|जन्म\s*स्थान)\s*[:\-]?\s*([A-Za-z0-9,\-\s]{2,60})/i);
+  const registrationNumber = findVal(/(?:registration\s*(?:no\.?|number)|reg\.?\s*no\.?|नोंदणी\s*क्र\.?)\s*[:\-]?\s*([A-Za-z0-9\/\-]{3,32})/i);
+  const gender = extractGenderFromText(joined);
+  const pincode = joined.match(/\b([1-8]\d{5})\b/)?.[1] || '';
+  const pinInfo = pincode ? lookupIndianPincodeDetails(pincode) : { state: '', district: '' };
+  const state = matchIndianStateFuzzy(joined) || pinInfo.state || '';
+  const district = resolveDistrictWithPincode('', pincode);
+  const fullAddress = findVal(/(?:permanent\s*address|address\s*of\s*parents|address)\s*[:\-]?\s*([A-Za-z0-9,\.\-\/\s]{6,140})/i);
+
+  const out = {
+    docType: 'birth_certificate',
+    format: 'Birth Certificate (Offline OCR)',
+    sourceType: 'ocr',
+    aadhaarNumber: '',
+    aadhaarLast4: '',
+    panNumber: '',
+    passportNumber: '',
+    name,
+    fatherName,
+    motherName,
+    dob,
+    gender,
+    careOf: fatherName,
+    careOfRaw: fatherName ? 'Father' : '',
+    placeOfBirth,
+    registrationNumber,
+    district,
+    state,
+    pincode,
+    fullAddress,
+    rawOcrText: joined,
+    ocrLines,
+  };
+  out.fieldStatus = buildFieldStatuses(out, ocrLines);
+  if (registrationNumber) out.fieldStatus.registrationNumber = 'check';
+  if (placeOfBirth) out.fieldStatus.placeOfBirth = 'check';
+  return out;
+}
+
+function parsePassingCertificateText(lines, joined, ocrLines = []) {
+  const findVal = (re) => {
+    for (let i = 0; i < lines.length; i++) {
+      const m = lines[i].match(re);
+      if (m && m[1]?.trim()) return m[1].trim();
+    }
+    return '';
+  };
+
+  const name = cleanTrailingNoiseToken(
+    findVal(/(?:candidate'?s?\s*name|student'?s?\s*name|certify\s*that(?:\s+shri\/smt\.?)?|name\s*of\s*(?:candidate|student))\s*[:\-]?\s*([A-Za-z\s\.]{3,52})/i)
+      .replace(/[^A-Za-z\s\.]/g, '')
+      .trim()
+  );
+  const motherName = cleanTrailingNoiseToken(
+    findVal(/(?:mother'?s?\s*name)\s*[:\-]?\s*([A-Za-z\s\.]{2,42})/i).replace(/[^A-Za-z\s\.]/g, '').trim()
+  );
+  const fatherName = cleanTrailingNoiseToken(
+    findVal(/(?:father'?s?\s*name)\s*[:\-]?\s*([A-Za-z\s\.]{3,42})/i).replace(/[^A-Za-z\s\.]/g, '').trim()
+  );
+  const dobRaw = findVal(/(?:date\s*of\s*birth|d\.?\s*o\.?\s*b\.?)\s*[:\-]?\s*(\d{2}[\/\-\.]\d{2}[\/\-\.]\d{4})/i);
+  const dob = dobRaw ? dobRaw.replace(/[\.\-\/]/g, '-') : '';
+  const seatNumber = findVal(/(?:seat\s*(?:no\.?|number)|roll\s*(?:no\.?|number))\s*[:\-]?\s*([A-Z0-9\-\/]{4,20})/i);
+  const certificateNumber = findVal(/(?:certificate\s*(?:no\.?|number)|sr\.?\s*no\.?|serial\s*no\.?)\s*[:\-]?\s*([A-Z0-9\-\/]{4,24})/i);
+  const percentage = findVal(/(?:percentage|cgpa|total\s*marks)\s*[:\-]?\s*(\d{1,3}(?:\.\d{1,2})?\s*%?)/i);
+
+  let boardName = '';
+  const boardLine = lines.find((l) => /board\s*of\s*(?:secondary|higher|school)|cbse|icse|university|maharashtra\s*state\s*board/i.test(l));
+  if (boardLine) boardName = boardLine.slice(0, 72).trim();
+
+  let qualification = '';
+  const nonBoardHeader = joined.replace(/board\s+of\s+secondary\s+and\s+higher\s+secondary\s+education/gi, '');
+  if (/higher\s*secondary\s*(?:certificate|school|exam)|senior\s*secondary|\bhsc\b|\b12th\b|class\s*xii\b/i.test(nonBoardHeader)) {
+    qualification = '12th';
+  } else if (/secondary\s*school\s*(?:certificate|exam)|\bssc\b|\b10th\b|class\s*x\b|matric/i.test(nonBoardHeader)) {
+    qualification = '10th';
+  } else if (/bachelor|degree|graduation|\bb\.?a\.?\b|\bb\.?sc\.?\b|\bb\.?com\.?\b|\bb\.?tech\b/i.test(nonBoardHeader)) {
+    qualification = 'Graduate';
+  }
+
+  const passingYear =
+    findVal(/(?:month\s*(?:&|and)?\s*year\s*of\s*(?:exam|passing)|year\s*of\s*passing|held\s*in)\s*[:\-]?\s*(?:[A-Za-z]{3,9}\s+)?((?:19|20)\d{2})/i) ||
+    joined.match(/\b(?:MARCH|APRIL|MAY|JUNE|OCT|OCTOBER|NOV|DECEMBER)\s+((?:19|20)\d{2})\b/i)?.[1] ||
+    '';
+
+  const out = {
+    docType: 'passing_certificate',
+    format: `${qualification ? `${qualification} ` : ''}Passing Certificate / Marksheet (Offline OCR)`,
+    sourceType: 'ocr',
+    aadhaarNumber: '',
+    aadhaarLast4: '',
+    panNumber: '',
+    passportNumber: '',
+    name,
+    fatherName,
+    motherName,
+    dob,
+    gender: '',
+    careOf: fatherName,
+    careOfRaw: fatherName ? 'Father' : '',
+    seatNumber,
+    certificateNumber,
+    boardName,
+    passingYear,
+    qualification,
+    percentage,
+    district: '',
+    state: '',
+    pincode: '',
+    fullAddress: '',
+    rawOcrText: joined,
+    ocrLines,
+  };
+  out.fieldStatus = buildFieldStatuses(out, ocrLines);
+  for (const k of ['seatNumber', 'certificateNumber', 'boardName', 'passingYear', 'qualification', 'percentage']) {
+    if (out[k]) out.fieldStatus[k] = 'check';
+  }
+  return out;
+}
+
 export function parseAadhaarOcrText(rawText, options = {}) {
-  const { ocrLines = [], forceDocType = null, cropPreviewUrl = '', srcCardWidth = 0, addressStripText = '', addressStripLines = [] } = options;
+  const { ocrLines = [], forceDocType = null, cropPreviewUrl = '', srcCardWidth = 0, addressStripText = '', addressStripLines = [], panStripText = '' } = options;
 
   const lines = rawText
     .split(/\r?\n/)
@@ -942,7 +1326,9 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   });
 
   if (forceDocType === 'passport') return attachMeta(parsePassportText(lines, joined));
-  if (forceDocType === 'pan') return attachMeta(parsePanCardText(lines, joined, ocrLines));
+  if (forceDocType === 'pan') return attachMeta(parsePanCardText(lines, joined, ocrLines, panStripText));
+  if (forceDocType === 'birth_certificate') return attachMeta(parseBirthCertificateText(lines, joined, ocrLines));
+  if (forceDocType === 'passing_certificate') return attachMeta(parsePassingCertificateText(lines, joined, ocrLines));
 
   // 1. Passport Detection (ICAO MRZ or Indian Passport header)
   const hasMrz = compactUpper.some((l) => /^P<[A-Z]{3}/.test(l) && l.length >= 24) ||
@@ -952,26 +1338,66 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     return attachMeta(parsePassportText(lines, joined));
   }
 
-  // 2. PAN Card Detection
+  // 2. Birth Certificate & Passing Certificate Detection (before fuzzy PAN token repair unless Income Tax header present)
+  const hasPanHeader = /income\s*tax|permanent\s*account|aykar/i.test(joined);
+  const hasBirthCert =
+    /(birth\s*certificate|certificate\s*of\s*birth|registration\s*of\s*births|जन्म\s*प्रमाण|जन्म\s*नोंद)/i.test(joined) &&
+    !/(aadhaar|uidai|unique\s*identification)/i.test(joined);
+  if (!forceDocType && !hasPanHeader && hasBirthCert) {
+    return attachMeta(parseBirthCertificateText(lines, joined, ocrLines));
+  }
+
+  const hasPassingCert =
+    /(passing\s*certificate|statement\s*of\s*marks|mark\s*sheet|marksheet|secondary\s*school\s*certificate|higher\s*secondary|board\s*of\s*(?:secondary|higher|school)|central\s*board\s*of\s*secondary|maharashtra\s*state\s*board)/i.test(joined) ||
+    (/\b(ssc|hsc|cbse|icse)\b/i.test(joined) && /(seat\s*no|roll\s*no|examination|percentage|cgpa|result)/i.test(joined));
+  if (!forceDocType && !hasPanHeader && hasPassingCert) {
+    return attachMeta(parsePassingCertificateText(lines, joined, ocrLines));
+  }
+
+  // 3. PAN Card Detection
   const hasPanNumber =
     /\b([A-Z]{5}\d{4}[A-Z])\b/.test(joined) ||
     lines.some((l) => l.split(/\s+/).some((tok) => Boolean(normalizePanToken(tok) || tryRepair11CharPan(tok))));
-  const hasPanHeader = /income\s*tax|permanent\s*account|aykar/i.test(joined);
   if (!forceDocType && (hasPanNumber || hasPanHeader)) {
-    return attachMeta(parsePanCardText(lines, joined, ocrLines));
+    return attachMeta(parsePanCardText(lines, joined, ocrLines, panStripText));
   }
 
-  // 3. Explicit Aadhaar Positive Verification (NO blind default if document isn't recognizable!)
+  // 5. Explicit Aadhaar Positive Verification (NO blind default if document isn't recognizable!)
   const hasAadhaarSignals =
     Boolean(forceDocType === 'aadhaar') ||
     /(aadhaar|uidai|unique\s*identification|government\s*of\s*india|mera\s*aadhaar|vid\b|आधार|भारत\s*सरकार|विशिष्ट\s*पहचान)/i.test(joined) ||
     /(?<!\d)(\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)/.test(joined) ||
     (/(\bAddress\s*:|पता\s*:)/i.test(joined) && (/\b[1-8]\d{5}\b/.test(joined) || /\b1947\b/.test(joined))) ||
     (/(?:\bDOB\b|D\.?O\.?B\.?|Birth|जन्म|\d{2}\/\d{2}\/\d{4})/i.test(joined) &&
-      (/\b(MALE|FEMALE|TRANSGENDER)\b|पुरुष|महिला/i.test(joined) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
+      (Boolean(extractGenderFromText(joined)) || /\b[1-8]\d{5}\b/.test(joined) || /(?:C|S|D|W)\s*[\/\\]\s*O\b/i.test(joined)));
 
   if (!hasAadhaarSignals) {
-    return {
+    const flatWords = (ocrLines || []).flatMap((ln) => (Array.isArray(ln.words) ? ln.words : []));
+    const colFallback = flatWords.length
+      ? extractColumnAddressFromWords(flatWords, ocrLines[0]?.imgWidth || 1000)
+      : null;
+
+    let unkAddr = colFallback?.address || '';
+    let unkPin = colFallback?.pincode || '';
+    if (!unkAddr) {
+      const pinLineIdx = lines.findIndex((l) => PIN_TOKEN_RE.test(l));
+      if (pinLineIdx !== -1) {
+        const pm = lines[pinLineIdx].match(PIN_TOKEN_RE);
+        unkPin = pm ? pm[1] : '';
+        const slice = lines
+          .slice(Math.max(0, pinLineIdx - 4), pinLineIdx + 1)
+          .map((l) => l.replace(/[^\x20-\x7E]/g, ' ').replace(/\s+/g, ' ').trim())
+          .filter((l) => l.length >= 2);
+        if (slice.length) {
+          unkAddr = restoreAddressAreaWithPincode(slice.join(', '), unkPin);
+        }
+      }
+    }
+
+    const pinInfo = unkPin ? lookupIndianPincode(unkPin) : { state: '', district: '', area: '', known: false };
+    const unkDistrict = resolveDistrictWithPincode(colFallback?.district || '', unkPin);
+    const unkState = colFallback?.state || pinInfo.state || '';
+    return attachMeta({
       docType: 'unknown',
       format: 'Document Not Clearly Recognized',
       sourceType: 'ocr',
@@ -985,15 +1411,21 @@ export function parseAadhaarOcrText(rawText, options = {}) {
       gender: '',
       careOf: '',
       careOfRaw: '',
-      district: '',
-      state: '',
-      pincode: '',
-      fullAddress: '',
+      district: unkDistrict,
+      state: unkState,
+      pincode: unkPin,
+      fullAddress: unkAddr,
+      addressLines: unkAddr ? unkAddr.split(',').map((s) => s.trim()).filter(Boolean) : [],
       rawOcrText: joined,
       ocrLines,
       cropPreviewUrl,
-      fieldStatus: {},
-    };
+      fieldStatus: {
+        fullAddress: unkAddr ? 'check' : 'missing',
+        pincode: unkPin ? 'check' : 'missing',
+        district: unkDistrict ? 'check' : 'missing',
+        state: unkState ? 'check' : 'missing',
+      },
+    });
   }
 
   // Parse Aadhaar fields (skip 16-digit Virtual ID lines so VID never masquerades as 12-digit Aadhaar)
@@ -1022,12 +1454,7 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
-  let gender = '';
-  const genderM = joined.match(/\b(FEMALE|MALE|TRANSGENDER)\b|महिला|पुरुष/i);
-  if (genderM) {
-    const g = genderM[0].toUpperCase();
-    gender = (g === 'MALE' || g === 'पुरुष') ? 'Male' : (g === 'FEMALE' || g === 'महिला') ? 'Female' : 'Transgender';
-  }
+  let gender = extractGenderFromText(joined);
 
   let name = '';
   let nameIsFallback = false;
@@ -1080,7 +1507,17 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     }
   }
 
-  // Extract address from full-card lines vs QR-free left strip and keep whichever is richer & state-valid
+  // Extract address from column-clustered OCR words first, then compare with line-based full/strip candidates
+  const flattenWords = (lineObjs) =>
+    (lineObjs || []).flatMap((ln) => (Array.isArray(ln.words) ? ln.words : []));
+
+  const stripWordCol = addressStripLines.length
+    ? extractColumnAddressFromWords(flattenWords(addressStripLines), addressStripLines[0]?.imgWidth || 1000)
+    : null;
+  const fullWordCol = ocrLines.length
+    ? extractColumnAddressFromWords(flattenWords(ocrLines), ocrLines[0]?.imgWidth || 1000)
+    : null;
+
   const fullState = matchIndianStateFuzzy(joined);
   const fullPinMatch = joined.match(/\b([1-8]\d{5})\b/);
 
@@ -1127,6 +1564,24 @@ export function parseAadhaarOcrText(rawText, options = {}) {
   let state = fullState;
   let fullAddress = fullCandAddr;
 
+  const bestWordCol =
+    stripWordCol && (!fullWordCol || stripWordCol.address.length >= fullWordCol.address.length - 6)
+      ? stripWordCol
+      : fullWordCol;
+
+  if (bestWordCol?.address) {
+    const colPin = bestWordCol.pincode || pincode;
+    const colState = bestWordCol.state || matchIndianStateFuzzy(bestWordCol.address) || fullState;
+    const colScore = scoreAddressCandidate(bestWordCol.address, colState, colPin) + 12;
+    const lineScore = scoreAddressCandidate(fullCandAddr, fullState, pincode);
+    if (colScore >= lineScore) {
+      addrJoined = bestWordCol.address;
+      pincode = colPin;
+      state = colState;
+      fullAddress = bestWordCol.address;
+    }
+  }
+
   if (addressStripText && addressStripText.trim().length >= 12) {
     const sLines = addressStripText
       .split(/\r?\n/)
@@ -1139,18 +1594,22 @@ export function parseAadhaarOcrText(rawText, options = {}) {
       const stripState = matchIndianStateFuzzy(stripJoined) || fullState;
       const stripCandAddr = buildAddressCandidate(sLines, stripMeta, stripPin, stripState);
 
-      const fullScore = scoreAddressCandidate(fullCandAddr, fullState, pincode);
+      const curScore = scoreAddressCandidate(fullAddress, state, pincode);
       const stripScore = scoreAddressCandidate(stripCandAddr, stripState, stripPin);
 
       // Only prefer strip when it retains state or clearly improves readable address words without losing state
       const stripLosesState = Boolean(fullState && !matchIndianStateFuzzy(stripJoined) && !stripCandAddr.toLowerCase().includes(fullState.toLowerCase()));
-      if (stripCandAddr && (!stripLosesState || stripScore > fullScore + 15) && stripScore >= fullScore) {
+      if (stripCandAddr && (!stripLosesState || stripScore > curScore + 15) && stripScore > curScore) {
         addrJoined = stripJoined;
         pincode = stripPin;
         state = stripState;
         fullAddress = stripCandAddr;
       }
     }
+  }
+
+  if (pincode && fullAddress) {
+    fullAddress = restoreAddressAreaWithPincode(fullAddress, pincode);
   }
 
   let district = '';
@@ -1199,12 +1658,78 @@ export function parseAadhaarOcrText(rawText, options = {}) {
     state,
     pincode,
     fullAddress,
+    addressLines: fullAddress ? fullAddress.split(',').map((s) => s.trim()).filter(Boolean) : [],
     rawOcrText: joined,
     ocrLines,
     cropPreviewUrl,
   };
   out.fieldStatus = buildFieldStatuses(out, ocrLines, { nameIsFallback });
   return attachMeta(out);
+}
+
+function scoreIndianIdOcrText(text = '') {
+  const up = String(text || '').toUpperCase();
+  let score = 0;
+  if (/[A-Z]{5}\d{4}[A-Z]/.test(up)) score += 60;
+  if (/\b\d{4}\s?\d{4}\s?\d{4}\b/.test(up)) score += 50;
+  if (/P<[A-Z]{3}/.test(up)) score += 60;
+  if (/\b\d{2}[\/\-]\d{2}[\/\-](?:19|20)\d{2}\b/.test(up)) score += 25;
+  const anchors = [
+    'INCOME TAX',
+    'GOVT. OF INDIA',
+    'GOVERNMENT OF INDIA',
+    'PERMANENT ACCOUNT',
+    'UNIQUE IDENTIFICATION',
+    'AADHAAR',
+    'FATHER',
+    'DATE OF BIRTH',
+    'MALE',
+    'FEMALE',
+    'PASSPORT',
+    'REPUBLIC OF INDIA',
+    'ADDRESS',
+  ];
+  for (const a of anchors) {
+    if (up.includes(a)) score += 15;
+  }
+  return score;
+}
+
+async function recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort) {
+  const runAtDeg = async (deg) => {
+    const rotated = deg === 0 ? cardCanvas : rotateCanvas90(cardCanvas, deg);
+    const enhanced = preprocessForXeroxOcr(rotated);
+    const enhancedWidth = enhanced.width;
+    const { data } = await worker.recognize(enhanced, {}, { text: true, blocks: true });
+    enhanced.width = 0;
+    enhanced.height = 0;
+    const text = data?.text || '';
+    const score = scoreIndianIdOcrText(text);
+    return { deg, rotated, data, enhancedWidth, text, score };
+  };
+
+  let best = await runAtDeg(0);
+  if (best.score >= 45 || shouldAbort?.()) {
+    return best;
+  }
+
+  // Fallback sequence: try upside-down (180°) first, then 90° and 270° if still unreadable
+  for (const deg of [180, 90, 270]) {
+    if (shouldAbort?.()) break;
+    const cand = await runAtDeg(deg);
+    if (cand.score > best.score) {
+      if (best.rotated !== cardCanvas) {
+        best.rotated.width = 0;
+        best.rotated.height = 0;
+      }
+      best = cand;
+    } else if (cand.rotated !== cardCanvas) {
+      cand.rotated.width = 0;
+      cand.rotated.height = 0;
+    }
+    if (best.score >= 55) break;
+  }
+  return best;
 }
 
 /**
@@ -1219,9 +1744,11 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, op
   const allLines = [];
   let addressStripText = '';
   const addressStripLines = [];
+  let panStripText = '';
   let cropPreviewUrl = '';
   let minCardWidth = Infinity;
   const prePreparedWidths = Array.isArray(options?.sourceWidths) ? options.sourceWidths : null;
+  const prePreviewUrls = Array.isArray(options?.cropPreviewUrls) ? options.cropPreviewUrls : null;
   const skipBoundaryDetector = Boolean(options?.alreadyPrepared);
 
   const collectLines = (data, imgW, targetArr) => {
@@ -1272,39 +1799,49 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, op
     }
     minCardWidth = Math.min(minCardWidth, trueSourceCardW);
 
+    const orientRes = await recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort);
+    const activeCardCanvas = orientRes.rotated;
+    const data = orientRes.data;
+    const enhancedWidth = orientRes.enhancedWidth;
+
     if (!cropPreviewUrl) {
-      const pScale = Math.min(1, 640 / cardCanvas.width);
-      const pCanvas = document.createElement('canvas');
-      pCanvas.width = Math.round(cardCanvas.width * pScale);
-      pCanvas.height = Math.round(cardCanvas.height * pScale);
-      pCanvas.getContext('2d').drawImage(cardCanvas, 0, 0, pCanvas.width, pCanvas.height);
-      cropPreviewUrl = pCanvas.toDataURL('image/jpeg', 0.8);
-      pCanvas.width = 0;
-      pCanvas.height = 0;
+      if (orientRes.deg === 0 && prePreviewUrls?.[cIdx]) {
+        cropPreviewUrl = prePreviewUrls[cIdx];
+      } else {
+        const pScale = Math.min(1, 640 / activeCardCanvas.width);
+        const pCanvas = document.createElement('canvas');
+        pCanvas.width = Math.round(activeCardCanvas.width * pScale);
+        pCanvas.height = Math.round(activeCardCanvas.height * pScale);
+        pCanvas.getContext('2d').drawImage(activeCardCanvas, 0, 0, pCanvas.width, pCanvas.height);
+        cropPreviewUrl = pCanvas.toDataURL('image/jpeg', 0.82);
+        pCanvas.width = 0;
+        pCanvas.height = 0;
+      }
     }
 
-    const enhanced = preprocessForXeroxOcr(cardCanvas);
-    const enhancedWidth = enhanced.width;
-    const { data } = await worker.recognize(enhanced, {}, { text: true, blocks: true });
-    enhanced.width = 0;
-    enhanced.height = 0;
-
-    const pageText = data?.text || '';
+    const pageText = orientRes.text || '';
     combinedText += '\n' + pageText;
     collectLines(data, enhancedWidth, allLines);
 
-    // If this page is an Aadhaar Back (has Unique Identification / Address), run a dedicated high-contrast crop
-    // strictly on the Left Address Column (x=3%..60%, y=20%..75%) so the right-side QR checkerboard never pollutes OCR!
+    // Dynamic column crop for Aadhaar Back: detect whether English "Address:" sits in the left column
+    // (modern QR-on-right cards) or right column (classic regional-left / English-right laminated cards).
     const isAadhaarBack = /unique\s*identification|address\s*:|help@uidai|vid\s*:/i.test(pageText);
     if (isAadhaarBack && !shouldAbort?.()) {
-      const sx = Math.round(cardCanvas.width * 0.02);
-      const sy = Math.round(cardCanvas.height * 0.18);
-      const sw = Math.max(80, Math.round(cardCanvas.width * 0.58));
-      const sh = Math.max(80, Math.round(cardCanvas.height * 0.60));
+      const pageWords = (data?.blocks || []).flatMap((blk) =>
+        (blk.paragraphs || []).flatMap((p) => (p.lines || []).flatMap((ln) => ln.words || []))
+      );
+      const addrLabelWord = pageWords.find((w) => /^addr[e3]ss\s*:?$/i.test((w?.text || '').trim()) && w?.bbox);
+      const labelRelX = addrLabelWord && enhancedWidth ? addrLabelWord.bbox.x0 / enhancedWidth : 0.05;
+      const isRightCol = labelRelX > 0.38;
+
+      const sx = Math.round(activeCardCanvas.width * (isRightCol ? 0.42 : 0.02));
+      const sy = Math.round(activeCardCanvas.height * 0.16);
+      const sw = Math.max(80, Math.round(activeCardCanvas.width * (isRightCol ? 0.56 : 0.58)));
+      const sh = Math.max(80, Math.round(activeCardCanvas.height * 0.62));
       const strip = document.createElement('canvas');
       strip.width = sw;
       strip.height = sh;
-      strip.getContext('2d').drawImage(cardCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      strip.getContext('2d').drawImage(activeCardCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
       const stripEnh = preprocessForXeroxOcr(strip);
       strip.width = 0;
       strip.height = 0;
@@ -1318,6 +1855,135 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, op
       }
     }
 
+    // Focused Aadhaar Front demographics crop (between portrait photo and QR: x=26%..76%, y=22%..72%)
+    // Ensures small "स्त्री / Female", Name, and Year of Birth lines are read cleanly without QR/border noise.
+    const looksLikePanOrOther = /income\s*tax|permanent\s*account|aykar|\b[A-Z]{5}\d{4}[A-Z]\b|passport|birth\s*certificate|passing\s*certificate|mark\s*sheet/i.test(pageText);
+    const looksLikeAadhaarFront =
+      !isAadhaarBack &&
+      !looksLikePanOrOther &&
+      /(government\s*of\s*india|aadhaar|year\s*of\s*birth|आधार|\d{4}\s\d{4}\s\d{4})/i.test(pageText);
+    if (looksLikeAadhaarFront && !shouldAbort?.()) {
+      const quickFront = parseAadhaarOcrText(pageText, { ocrLines: allLines });
+      if (!quickFront.gender || !quickFront.dob || !quickFront.name || looksLikeGibberishName(quickFront.name)) {
+        const fx = Math.round(activeCardCanvas.width * 0.26);
+        const fy = Math.round(activeCardCanvas.height * 0.22);
+        const fw = Math.max(80, Math.round(activeCardCanvas.width * 0.50));
+        const fh = Math.max(80, Math.round(activeCardCanvas.height * 0.50));
+        const frontStrip = document.createElement('canvas');
+        frontStrip.width = fw;
+        frontStrip.height = fh;
+        frontStrip.getContext('2d').drawImage(activeCardCanvas, fx, fy, fw, fh, 0, 0, fw, fh);
+
+        const frontEnh = preprocessForXeroxOcr(frontStrip);
+        frontStrip.width = 0;
+        frontStrip.height = 0;
+        const frontRes = await worker.recognize(frontEnh, {}, { text: true, blocks: true });
+        const fW = frontEnh.width;
+        frontEnh.width = 0;
+        frontEnh.height = 0;
+        if (frontRes?.data?.text) {
+          combinedText += '\n' + frontRes.data.text;
+          collectLines(frontRes.data, fW, allLines);
+        }
+      }
+    }
+
+    // If this page is a PAN card with missing/noisy/normalized PAN, DOB, Name, or Father's Name,
+    // run a dedicated focused pass covering both upper-center PAN number band and lower-left details (x=0..78%, y=20%..84%).
+    const looksLikePan = /income\s*tax|permanent\s*account|\b[A-Z]{5}\d{4}[A-Z]\b/i.test(pageText);
+    if (looksLikePan && !shouldAbort?.()) {
+      const quickPan = parsePanCardText(
+        pageText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean),
+        pageText,
+        allLines
+      );
+      const needsPanStrip =
+        !quickPan.panNumber ||
+        quickPan.fieldStatus?.panNumber === 'check' ||
+        !quickPan.dob ||
+        !quickPan.name ||
+        quickPan.name.length < 4 ||
+        looksLikeGibberishName(quickPan.name) ||
+        !quickPan.fatherName ||
+        quickPan.fatherName.length < 4 ||
+        looksLikeGibberishName(quickPan.fatherName);
+
+      if (needsPanStrip) {
+        const px = 0;
+        const py = Math.round(activeCardCanvas.height * 0.42);
+        const pw = Math.max(80, Math.round(activeCardCanvas.width * 0.64));
+        const ph = Math.max(80, Math.round(activeCardCanvas.height * 0.34));
+        const panStrip = document.createElement('canvas');
+        panStrip.width = pw;
+        panStrip.height = ph;
+        panStrip.getContext('2d').drawImage(activeCardCanvas, px, py, pw, ph, 0, 0, pw, ph);
+
+        // Pass A: Clean 3x upscaled natural grayscale strip with white margin (preserves open 5/6/0/8 loops on laminated cards)
+        const upScale = pw < 1000 ? Math.min(3.5, 1400 / pw) : 1.5;
+        const pad = 16;
+        const scaledW = Math.round(pw * upScale);
+        const scaledH = Math.round(ph * upScale);
+        const grayStrip = document.createElement('canvas');
+        grayStrip.width = scaledW + pad * 2;
+        grayStrip.height = scaledH + pad * 2;
+        const gctx = grayStrip.getContext('2d');
+        gctx.fillStyle = '#FFFFFF';
+        gctx.fillRect(0, 0, grayStrip.width, grayStrip.height);
+        gctx.imageSmoothingEnabled = true;
+        gctx.imageSmoothingQuality = 'high';
+        gctx.filter = 'grayscale(100%) contrast(115%)';
+        gctx.drawImage(panStrip, pad, pad, scaledW, scaledH);
+        const grayStripRes = await worker.recognize(grayStrip, {}, { text: true, blocks: true });
+        const gsW = grayStrip.width;
+        grayStrip.width = 0;
+        grayStrip.height = 0;
+
+        const panStripEnh = preprocessForXeroxOcr(panStrip);
+        panStrip.width = 0;
+        panStrip.height = 0;
+        const panStripRes = await worker.recognize(panStripEnh, {}, { text: true, blocks: true });
+        const psW = panStripEnh.width;
+        panStripEnh.width = 0;
+        panStripEnh.height = 0;
+
+        const stripCandidates = [
+          { text: grayStripRes?.data?.text || '', data: grayStripRes?.data, w: gsW },
+          { text: panStripRes?.data?.text || '', data: panStripRes?.data, w: psW },
+        ].filter((c) => c.text.trim().length > 0);
+
+        for (const cand of stripCandidates) {
+          panStripText += '\n' + cand.text;
+          collectLines(cand.data, cand.w, allLines);
+        }
+
+        // If 10-char PAN number is printed in the upper/center band (newer e-PAN / classic upper-right),
+        // scan y=22%..46% strictly for PAN number extraction without polluting name/fatherName lines.
+        if (!quickPan.panNumber) {
+          const upX = Math.round(activeCardCanvas.width * 0.14);
+          const upY = Math.round(activeCardCanvas.height * 0.22);
+          const upW = Math.max(80, Math.round(activeCardCanvas.width * 0.72));
+          const upH = Math.max(60, Math.round(activeCardCanvas.height * 0.24));
+          const upStrip = document.createElement('canvas');
+          upStrip.width = upW;
+          upStrip.height = upH;
+          upStrip.getContext('2d').drawImage(activeCardCanvas, upX, upY, upW, upH, 0, 0, upW, upH);
+          const upEnh = preprocessForXeroxOcr(upStrip);
+          upStrip.width = 0;
+          upStrip.height = 0;
+          const upRes = await worker.recognize(upEnh, {}, { text: true, blocks: true });
+          upEnh.width = 0;
+          upEnh.height = 0;
+          if (upRes?.data?.text) {
+            panStripText += '\n' + upRes.data.text;
+          }
+        }
+      }
+    }
+
+    if (activeCardCanvas !== cardCanvas) {
+      activeCardCanvas.width = 0;
+      activeCardCanvas.height = 0;
+    }
     if (shouldFreeCard) {
       cardCanvas.width = 0;
       cardCanvas.height = 0;
@@ -1328,9 +1994,23 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, op
     ocrLines: allLines,
     addressStripText,
     addressStripLines,
+    panStripText: panStripText.trim(),
     cropPreviewUrl,
     srcCardWidth: minCardWidth === Infinity ? 0 : minCardWidth,
   });
+}
+
+const DEVA_INITIAL_LATIN = [
+  [/^नि/, 'N'], [/^न/, 'N'], [/^म/, 'M'], [/^स/, 'S'], [/^श/, 'S'],
+  [/^र/, 'R'], [/^अ/, 'A'], [/^आ/, 'A'], [/^प/, 'P'], [/^क/, 'K'],
+  [/^व/, 'V'], [/^द/, 'D'], [/^ग/, 'G'], [/^ज/, 'J'], [/^ह/, 'H'],
+];
+
+function devanagariSupportsInitial(rawText, latinFirstChar) {
+  if (!rawText || !latinFirstChar) return false;
+  const up = latinFirstChar.toUpperCase();
+  const devaWords = rawText.match(/[\u0900-\u097F]{2,}/g) || [];
+  return devaWords.some((dw) => DEVA_INITIAL_LATIN.some(([re, ch]) => ch === up && re.test(dw)));
 }
 
 function scoreMergedCandidate(field, val, doc) {
@@ -1342,7 +2022,20 @@ function scoreMergedCandidate(field, val, doc) {
 
   let qPts = 0;
   if (field === 'name' || field === 'fatherName' || field === 'motherName') {
-    qPts = trimmed.split(/\s+/).length * 4 + (looksLikeGibberishName(trimmed) ? -40 : 12);
+    const isAllCaps = trimmed === trimmed.toUpperCase() && /[A-Z]/.test(trimmed);
+    const lineConf = findLineConfidence(trimmed, doc.ocrLines);
+    const confBonus = lineConf !== null ? Math.round((lineConf - 65) * 0.2) : 0;
+    const mixedBonus = !isAllCaps && doc.sourceType === 'ocr' ? 6 : 0;
+    const aadhaarNameBonus = field === 'name' && doc.docType === 'aadhaar' ? 5 : 0;
+    const devaMatchBonus =
+      field === 'name' && devanagariSupportsInitial(doc.rawOcrText || '', trimmed[0]) ? 12 : 0;
+    qPts =
+      trimmed.split(/\s+/).length * 4 +
+      (looksLikeGibberishName(trimmed) ? -40 : 12) +
+      confBonus +
+      mixedBonus +
+      aadhaarNameBonus +
+      devaMatchBonus;
   } else if (field === 'fullAddress') {
     qPts = Math.min(80, trimmed.length) + (doc.state ? 15 : 0) + (doc.pincode ? 10 : 0);
   } else if (field === 'aadhaarNumber') {
@@ -1350,7 +2043,7 @@ function scoreMergedCandidate(field, val, doc) {
   } else if (field === 'dob') {
     qPts = /^\d{2}-\d{2}-\d{4}$/.test(trimmed) ? 20 : 0;
   } else if (field === 'gender') {
-    qPts = /^(Male|Female|Other)$/.test(trimmed) ? 20 : 0;
+    qPts = /^(Male|Female|Transgender|Other)$/i.test(trimmed) ? 20 : 0;
   }
   return statusPts + srcPts + qPts;
 }
@@ -1474,7 +2167,7 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
 
   const conflict = detectIdentityConflict(docs);
 
-  const docTypePriority = ['passport', 'pan', 'aadhaar'];
+  const docTypePriority = ['passport', 'pan', 'aadhaar', 'birth_certificate', 'passing_certificate'];
   let docType = 'unknown';
   for (const dt of docTypePriority) {
     if (docs.some((d) => d.docType === dt)) {
@@ -1482,7 +2175,7 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
       break;
     }
   }
-  if (docs.some((d) => d.docType === 'aadhaar' && (d.aadhaarNumber || d.fullAddress || d.sourceType === 'qr'))) {
+  if (docs.some((d) => d.docType === 'aadhaar' && (d.aadhaarNumber || d.fullAddress || d.sourceType === 'qr' || d.gender))) {
     docType = 'aadhaar';
   }
 
@@ -1500,11 +2193,42 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
     'state',
     'pincode',
     'fullAddress',
+    'seatNumber',
+    'certificateNumber',
+    'boardName',
+    'passingYear',
+    'qualification',
+    'percentage',
+    'registrationNumber',
+    'placeOfBirth',
   ];
+
+  const docLabels = Array.from(
+    new Set(
+      docs
+        .map((d) =>
+          d.docType === 'aadhaar'
+            ? 'Aadhaar'
+            : d.docType === 'pan'
+              ? 'PAN'
+              : d.docType === 'passport'
+                ? 'Passport'
+                : d.docType === 'birth_certificate'
+                  ? 'Birth Cert'
+                  : d.docType === 'passing_certificate'
+                    ? 'Passing Cert'
+                    : ''
+        )
+        .filter(Boolean)
+    )
+  );
 
   const merged = {
     docType,
-    format: docs[0].format || 'Offline OCR (Photo / Xerox)',
+    format:
+      docLabels.length > 1
+        ? `${docLabels.join(' + ')} (Merged)`
+        : docs.find((d) => d.docType === docType)?.format || docs[0].format || 'Offline OCR (Photo / Xerox)',
     sourceType: docs.some((d) => d.sourceType === 'qr') ? 'qr' : docs.some((d) => d.sourceType === 'vision') ? 'vision' : 'ocr',
     aadhaarNumber: '',
     aadhaarLast4: '',

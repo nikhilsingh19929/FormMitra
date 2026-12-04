@@ -1,0 +1,36 @@
+{
+  "name": "FormMitra — Instant Document & Form Tools",
+  "short_name": "FormMitra",
+  "description": "100% private offline Aadhaar/PAN/Certificate scanner, multi-page PDF builder, and exam form helper.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F4F7FB",
+  "theme_color": "#1D4ED8",
+  "icons": [
+    {
+      "src": "/icons/icon48.png",
+      "sizes": "48x48",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon128.png",
+      "sizes": "128x128",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/share-receive",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "files": [
+        {
+          "name": "images",
+          "accept": ["image/*", "application/pdf"]
+        }
+      ]
+    }
+  }
+}

@@ -63,8 +63,12 @@ export function validateDetectedQuad(corners, rawChannelPeaks, srcW, srcH, kind 
     if (!Number.isFinite(avgW) || !Number.isFinite(avgH) || avgW < 60 || avgH < 40) return false;
     const aspect = avgW / avgH;
     if (!Number.isFinite(aspect)) return false;
-    if (kind === 'id-card' && (aspect < 1.15 || aspect > 2.15)) return false;
-    if (kind === 'document-page' && (aspect < 0.50 || aspect > 2.00)) return false;
+    if (kind === 'id-card') {
+      const isLandscape = aspect >= 1.12 && aspect <= 2.25;
+      const isPortrait = aspect >= 0.44 && aspect <= 0.89;
+      if (!isLandscape && !isPortrait) return false;
+    }
+    if (kind === 'document-page' && (aspect < 0.45 || aspect > 2.20)) return false;
   }
 
   return true;
@@ -171,9 +175,63 @@ async function getOrtSession() {
 }
 
 /**
+ * If 3 corner channels are high-confidence (>= 0.55) and 1 edge corner fell below threshold (< 0.30),
+ * reconstruct the missing 4th corner geometrically using parallelogram completion (P_adj1 + P_adj2 - P_opp).
+ */
+function recoverMissingCornerIfNeeded(heatData, hH, hW, parsed) {
+  const peaks = parsed.rawChannelPeaks;
+  const strongIdxs = [];
+  const weakIdxs = [];
+  for (let i = 0; i < 4; i++) {
+    if (peaks[i] >= 0.55) strongIdxs.push(i);
+    else if (peaks[i] < 0.30) weakIdxs.push(i);
+  }
+  if (strongIdxs.length !== 3 || weakIdxs.length !== 1) return parsed;
+
+  // Channel order in DocAligner is [TL(0), TR(1), BR(2), BL(3)]
+  const planeSize = hH * hW;
+  const rawPts = [];
+  for (let ch = 0; ch < 4; ch++) {
+    const off = ch * planeSize;
+    let bestIdx = 0;
+    let bestVal = -1;
+    for (let i = 0; i < planeSize; i++) {
+      if (heatData[off + i] > bestVal) {
+        bestVal = heatData[off + i];
+        bestIdx = i;
+      }
+    }
+    rawPts.push({
+      x: ((bestIdx % hW) + 0.5) / hW,
+      y: (Math.floor(bestIdx / hW) + 0.5) / hH,
+    });
+  }
+
+  const m = weakIdxs[0];
+  const opp = (m + 2) % 4;
+  const adj1 = (m + 1) % 4;
+  const adj2 = (m + 3) % 4;
+  rawPts[m] = {
+    x: Math.max(0.01, Math.min(0.99, rawPts[adj1].x + rawPts[adj2].x - rawPts[opp].x)),
+    y: Math.max(0.01, Math.min(0.99, rawPts[adj1].y + rawPts[adj2].y - rawPts[opp].y)),
+  };
+
+  const sortedY = [...rawPts].sort((a, b) => a.y - b.y);
+  const top = sortedY.slice(0, 2).sort((a, b) => a.x - b.x);
+  const bot = sortedY.slice(2, 4).sort((a, b) => a.x - b.x);
+  const repairedPeaks = [...peaks];
+  repairedPeaks[m] = 0.65;
+
+  return {
+    corners: [top[0], top[1], bot[1], bot[0]],
+    rawChannelPeaks: repairedPeaks,
+    minArea: Math.max(1, parsed.minArea),
+  };
+}
+
+/**
  * Runs DocAligner lcnet100 on a 256x256 RGB->BGR preview and maps normalized corners back.
- * For landscape card snips that may have tight borders + fingers, pads 10% neutral border
- * before inference so edge corners remain clearly visible to the detector.
+ * Pads a 10% neutral border for ID cards so edge-touching corners remain visible to the detector.
  */
 export async function detectDocumentCornersNeural(sourceCanvas, kind = 'id-card') {
   if (typeof document === 'undefined' || !sourceCanvas?.width || !sourceCanvas?.height) return null;
@@ -221,30 +279,44 @@ export async function detectDocumentCornersNeural(sourceCanvas, kind = 'id-card'
   const heat = outputs[outputName];
   if (!heat?.data || !heat?.dims || heat.dims.length < 4) return null;
 
-  const parsed = postprocessHeatmap(heat.data, heat.dims[2], heat.dims[3]);
+  const baseParsed = postprocessHeatmap(heat.data, heat.dims[2], heat.dims[3]);
+  const parsed = recoverMissingCornerIfNeeded(heat.data, heat.dims[2], heat.dims[3], baseParsed);
   if (parsed.minArea < 1) return null;
 
   const unpaddedCorners = useBorderPad
     ? parsed.corners.map((c) => ({
-        x: Math.max(0.01, Math.min(0.99, (c.x - padFrac) / (1 - padFrac * 2))),
-        y: Math.max(0.01, Math.min(0.99, (c.y - padFrac) / (1 - padFrac * 2))),
+        x: Math.max(0.004, Math.min(0.996, (c.x - padFrac) / (1 - padFrac * 2))),
+        y: Math.max(0.004, Math.min(0.996, (c.y - padFrac) / (1 - padFrac * 2))),
       }))
     : parsed.corners;
 
-  if (!validateDetectedQuad(unpaddedCorners, parsed.rawChannelPeaks, sw, sh, kind)) {
+  // Heatmap centroids on 128x128 grids pull rounded card corners slightly inward (~2-3%);
+  // expand id-card quads slightly outward so edge-hugging text (DOB, Name, Father) is never clipped.
+  const finalCorners = (() => {
+    if (kind !== 'id-card') return unpaddedCorners;
+    const cx = unpaddedCorners.reduce((s, p) => s + p.x, 0) / 4;
+    const cy = unpaddedCorners.reduce((s, p) => s + p.y, 0) / 4;
+    const scale = 1.048;
+    return unpaddedCorners.map((p) => ({
+      x: Math.max(0.002, Math.min(0.998, cx + (p.x - cx) * scale)),
+      y: Math.max(0.002, Math.min(0.998, cy + (p.y - cy) * scale)),
+    }));
+  })();
+
+  if (!validateDetectedQuad(finalCorners, parsed.rawChannelPeaks, sw, sh, kind)) {
     return null;
   }
 
-  // On clean full-bleed landscape cards where corners span >= 94%, return null so caller keeps full image intact
-  const xs = unpaddedCorners.map((c) => c.x);
-  const ys = unpaddedCorners.map((c) => c.y);
-  if (useBorderPad && Math.max(...xs) - Math.min(...xs) >= 0.92 && Math.max(...ys) - Math.min(...ys) >= 0.92) {
+  // On clean full-bleed landscape cards where corners span >= 92%, return null so caller keeps full image intact
+  const xs = finalCorners.map((c) => c.x);
+  const ys = finalCorners.map((c) => c.y);
+  if (useBorderPad && ratio >= 1.15 && ratio <= 1.95 && Math.max(...xs) - Math.min(...xs) >= 0.92 && Math.max(...ys) - Math.min(...ys) >= 0.92) {
     return null;
   }
 
   const minPeak = Math.min(...parsed.rawChannelPeaks);
   return {
-    corners: unpaddedCorners,
+    corners: finalCorners,
     confidence: Number(minPeak.toFixed(3)),
     detector: 'neural-docaligner-lcnet100',
   };

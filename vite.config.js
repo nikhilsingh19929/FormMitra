@@ -2,7 +2,7 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { transformSync } from 'esbuild'
 
 function copyRuntimeAssets(isExt) {
@@ -28,7 +28,12 @@ function copyRuntimeAssets(isExt) {
       }
 
       if (!isExt) return
-      for (const file of ['manifest.json', 'background.js', 'content.js']) {
+      // Keep web-only PWA files out of the Chrome extension bundle
+      for (const webOnly of ['manifest.webmanifest', 'sw.js']) {
+        const stale = resolve(targetDir, webOnly)
+        if (existsSync(stale)) unlinkSync(stale)
+      }
+      for (const file of ['manifest.json', 'background.js', 'content.js', 'whatsappContent.js']) {
         const src = resolve(__dirname, 'extension', file)
         const dest = resolve(targetDir, file)
         if (!existsSync(src)) continue

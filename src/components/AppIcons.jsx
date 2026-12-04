@@ -175,6 +175,35 @@ export function PdfCandyIcon({ className = 'w-12 h-12' }) {
 }
 
 /**
+ * Glossy Apple-like Squircle with WhatsApp Document Scanner Corner Frame Emblem
+ */
+export function ScannerCandyIcon({ className = 'w-12 h-12' }) {
+  return (
+    <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
+      <defs>
+        <linearGradient id="scBg" x1="0" y1="0" x2="0.6" y2="1">
+          <stop offset="0%" stopColor="#34D399" />
+          <stop offset="100%" stopColor="#059669" />
+        </linearGradient>
+        <linearGradient id="scTop" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
+          <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#scBg)" />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#scTop)" />
+      {/* Page */}
+      <rect x="17" y="13" width="30" height="38" rx="4" fill="#FFFFFF" />
+      <rect x="22" y="20" width="20" height="3.5" rx="1.7" fill="#059669" />
+      <rect x="22" y="27" width="16" height="3" rx="1.5" fill="#A7F3D0" />
+      <rect x="22" y="33" width="18" height="3" rx="1.5" fill="#A7F3D0" />
+      {/* Corner crop brackets */}
+      <path d="M13 21V13h8M43 13h8v8M51 43v8h-8M21 51h-8v-8" fill="none" stroke="#FEF08A" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+/**
  * Exam Preset Mini Emblem Badges (SSC, UPSC, Police, RRB, Passport)
  */
 export function ExamEmblem({ id }) {

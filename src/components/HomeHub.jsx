@@ -5,6 +5,7 @@ import {
   PhotoCandyIcon,
   PvcCandyIcon,
   PdfCandyIcon,
+  ScannerCandyIcon,
 } from './AppIcons';
 
 export default function WorkspaceTop({
@@ -69,6 +70,14 @@ export default function WorkspaceTop({
       IconComp: PdfCandyIcon,
       activeBorder: 'ring-2 ring-[#E11D48] bg-[#FFF1F2]',
       badgeStyle: 'bg-[#FFE4E6] text-[#BE123C]',
+    },
+    {
+      id: 'scanner',
+      title: t.cardScannerTitle || 'WA Scan',
+      badge: t.cardScannerBadge || 'Multi-PDF',
+      IconComp: ScannerCandyIcon,
+      activeBorder: 'ring-2 ring-[#10B981] bg-[#ECFDF5]',
+      badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
     },
   ];
 
@@ -191,8 +200,8 @@ export default function WorkspaceTop({
         )}
       </div>
 
-      {/* 2x2 Quick Action Switcher (Always visible so operator never leaves workspace!) */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+      {/* Quick Action Switcher (Always visible so operator never leaves workspace!) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
         {actions.map((act) => {
           const IconComp = act.IconComp;
           const isActive = activeTool === act.id;

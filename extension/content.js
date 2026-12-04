@@ -41,11 +41,12 @@
     const parentLabel = el.closest('label');
     if (parentLabel) parts.push(parentLabel.innerText || parentLabel.textContent);
 
-    // Walk preceding siblings (skipping hidden helper labels like Protean's .newlabel.hidden)
+    // Walk preceding siblings up to the previous form control (skipping hidden helper labels like Protean's .newlabel.hidden)
     let sib = el.previousElementSibling;
     for (let s = 0; sib && s < 4; s++, sib = sib.previousElementSibling) {
+      if (/^(INPUT|SELECT|TEXTAREA)$/i.test(sib.tagName) || sib.querySelectorAll?.('input, select, textarea').length > 0) break;
       if (!isElementVisible(sib)) continue;
-      if (/^(LABEL|SPAN|STRONG|B|P|DIV)$/i.test(sib.tagName) && sib.querySelectorAll?.('input, select, textarea').length === 0) {
+      if (/^(LABEL|SPAN|STRONG|B|P|DIV)$/i.test(sib.tagName)) {
         const st = (sib.innerText || '').trim();
         if (st.length > 0 && st.length < 180) parts.push(st);
       }
@@ -64,9 +65,13 @@
         }
       }
     } else {
-      // Check direct visible <label> / mat-label children on immediate wrapper even when nested divs overlap
+      // Check direct visible <label> / mat-label children on immediate single-field wrapper even when nested divs overlap
       const directParent = el.parentElement;
-      if (directParent) {
+      if (
+        directParent &&
+        !/^(FORM|BODY|HTML|TABLE|TBODY)$/i.test(directParent.tagName) &&
+        directParent.querySelectorAll('input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]), select, textarea').length === 1
+      ) {
         directParent.querySelectorAll(':scope > label, :scope > mat-label, :scope > span.mat-form-field-label-wrapper').forEach((lbl) => {
           if (isElementVisible(lbl)) {
             const lt = (lbl.innerText || '').trim();
