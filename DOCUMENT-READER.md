@@ -1,3 +1,5 @@
+> **Update:** Read & Fill's AI reading and the Note/Bill reader now both use the hosted, key-rotating endpoints `/api/read-document` and `/api/read-note` (Vercel `api/`, keys in Vercel env vars; see `.env.example`). No token or key is entered in the app. The local `npm run dev:ai` server below remains only as a development fallback.
+
 # Optional AI document reading
 
 1. Copy `.env.example` to `.env.local`. Enter your OpenAI key there. Set `FORMMITRA_APP_ORIGIN` to the exact app origin (default `http://localhost:5173`). For the extension, copy its ID from `chrome://extensions` into `FORMMITRA_EXTENSION_ID`; other extensions are rejected, and a blank ID disables extension access.

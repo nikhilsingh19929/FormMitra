@@ -72,16 +72,16 @@ export async function readDocument(canvases, { readQr, readLocal, readVision, ai
   return readerNotice ? { ...result, readerNotice } : result;
 }
 
-export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token }) {
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9 }) {
   if (cache?.has(cacheKey)) return cache.get(cacheKey);
   if (canvases.length > 4) throw new Error('AI supports up to four document pages together.');
   const images = canvases.map(canvas => {
-    const scale = Math.min(1, 2200 / Math.max(canvas.width, canvas.height));
-    if (scale === 1) return canvas.toDataURL('image/jpeg', 0.9);
+    const scale = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
+    if (scale === 1) return canvas.toDataURL('image/jpeg', quality);
     const resized = document.createElement('canvas');
     resized.width = Math.round(canvas.width * scale); resized.height = Math.round(canvas.height * scale);
     resized.getContext('2d').drawImage(canvas, 0, 0, resized.width, resized.height);
-    const image = resized.toDataURL('image/jpeg', 0.9);
+    const image = resized.toDataURL('image/jpeg', quality);
     resized.width = resized.height = 0;
     return image;
   });

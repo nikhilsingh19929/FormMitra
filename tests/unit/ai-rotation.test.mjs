@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPool, handleReadNote, parseModelJson, resetRotationState } from '../../server/ai-rotation.mjs';
+import { buildPool, handleReadDocument, handleReadNote, parseModelJson, resetRotationState } from '../../server/ai-rotation.mjs';
 
 const ENV = {
   FORMMITRA_APP_ORIGIN: 'https://app.example',
@@ -58,4 +58,18 @@ test('per-IP hourly limit and tolerant JSON parsing', async () => {
   assert.equal((await handleReadNote(req(), env, ok)).status, 429);
   assert.equal(parseModelJson('Here: {"rows":[{"sr":1}]} done').rows.length, 1);
   assert.throws(() => parseModelJson('{"rows":[]}'));
+});
+
+test('document endpoint validates images, rotates, and returns the document JSON directly', async () => {
+  resetRotationState();
+  const doc = JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' });
+  const ok = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: doc }] } }] }) });
+  const img = 'data:image/jpeg;base64,AAAA';
+  const base = { method: 'POST', origin: 'https://app.example', ip: '2.2.2.2' };
+  assert.equal((await handleReadDocument({ ...base, body: { images: [] } }, ENV, ok)).status, 400);
+  assert.equal((await handleReadDocument({ ...base, body: { images: ['http://x'] } }, ENV, ok)).status, 400);
+  assert.equal((await handleReadDocument({ ...base, origin: 'https://evil.example', body: { images: [img] } }, ENV, ok)).status, 403);
+  const r = await handleReadDocument({ ...base, body: { images: [img, img] } }, ENV, ok);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.docType, 'pan');
 });

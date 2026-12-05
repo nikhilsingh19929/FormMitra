@@ -204,9 +204,6 @@ export default function App() {
   const [startupReady, setStartupReady] = useState(false);
   const clearingCustomerRef = useRef(false);
   const [siteAccessNotice, setSiteAccessNotice] = useState('');
-  const [readerToken, setReaderToken] = useState(() => {
-    try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
-  });
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
   const localFileCacheRef = useRef(new Map());
@@ -1439,7 +1436,8 @@ export default function App() {
           readVision: async (pages) => {
             try {
               const res = await readVisionDocument(pages, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                token: '', maxDim: 1600, quality: 0.85,
                 signal: controller.signal, cache: readerCacheRef.current,
                 cacheKey: (preCroppedCanvases || singleCropOverride) ? null : tray.map(entry => entry.id).join('|'),
               });
@@ -1822,13 +1820,6 @@ export default function App() {
               <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (activeCustomerFiles.length) runAadhaarPipeline(activeCustomerFiles, null, e.target.checked); }} />
               {t.aiReadingLabel}
             </label>
-            {aiEnabled && <label className="block text-xs mt-2">Local reader token (optional, this session only)
-              <input type="password" autoComplete="off" value={readerToken} onChange={event => {
-                const value = event.target.value;
-                setReaderToken(value);
-                try { if (value) sessionStorage.setItem('fm_reader_token', value); else sessionStorage.removeItem('fm_reader_token'); } catch {}
-              }} className="block w-full border rounded-lg p-2 mt-1" />
-            </label>}
             <p className="text-xs text-slate-600 mt-1">
               {aiEnabled && !isExtension && readerStatus === 'unavailable'
                 ? t.readerUnavailableNote
