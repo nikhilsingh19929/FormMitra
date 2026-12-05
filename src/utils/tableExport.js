@@ -1,45 +1,110 @@
 /**
- * Exporters for Note / Bill -> Excel (.xlsx), Word (.docx), and Unicode Hindi PDF (.pdf).
+ * Separated Exporters:
+ * - Excel (.xlsx): Numeric qty/rate/amount cells (`t: 'n'`) + optional formulas, while keeping phone/ID/date strings strictly as text (`t: 's'`, `z: '@'`).
+ * - Word (.docx): Real editable paragraphs, headings, lists, and inline tables when `docBlocks` / `mode === 'word'` is used, plus structured quotation table export for backward compatibility.
+ * - PDF (.pdf): Unicode Devanagari-safe PDF (`NotoSansDevanagari-Regular.ttf` via `@pdf-lib/fontkit` + `StandardFonts.Helvetica`) supporting both Word blocks and Excel tables.
  */
 
 import * as XLSX from 'xlsx';
-import { Document, Packer, Paragraph, Table, TableCell, TableRow, TextRun, WidthType } from 'docx';
+import {
+  Document,
+  HeadingLevel,
+  Packer,
+  Paragraph,
+  Table,
+  TableCell,
+  TableRow,
+  TextRun,
+  WidthType,
+} from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
 
 function formatRateCell(r) {
-  if (r.rateMin == null) return '';
-  if (r.rateMax != null && r.rateMax !== r.rateMin) return `${r.rateMin} - ${r.rateMax}`;
+  if (r.rateMin == null || r.rateMin === '') return '';
+  if (r.rateMax != null && r.rateMax !== '' && Number(r.rateMax) !== Number(r.rateMin)) {
+    return `${r.rateMin} - ${r.rateMax}`;
+  }
   return String(r.rateMin);
+}
+
+function toFiniteNumOrEmpty(val) {
+  if (val === '' || val == null) return '';
+  const n = Number(val);
+  return Number.isFinite(n) ? n : '';
+}
+
+function makeExcelCell(val, forceText = false) {
+  if (val === '' || val == null) return { t: 's', v: '' };
+  if (!forceText && typeof val === 'number' && Number.isFinite(val)) {
+    return { t: 'n', v: val };
+  }
+  return { t: 's', v: String(val), z: '@' };
 }
 
 /**
  * Exports `{ header, rows, footer }` to an Excel `.xlsx` buffer & Blob.
+ * Quantities, rates, and amounts become true numeric cells; phones and identifiers stay formatted as text (`@`).
  */
-export function exportTableToXlsx({ header = {}, rows = [], footer = {} }) {
-  const sheetRows = rows.map((r, i) => ({
-    '#': r.sr ?? i + 1,
-    Item: r.item || '',
-    Unit: r.unit || '',
-    Qty: r.qty ?? '',
-    'Rate From': r.rateMin ?? '',
-    'Rate To': r.rateMax ?? '',
-    Amount: r.amount ?? '',
-  }));
-
-  if (footer.grandTotal != null || footer.phone) {
-    sheetRows.push({
-      '#': '',
-      Item: footer.phone ? `Phone: ${footer.phone}` : 'Grand Total',
-      Unit: '',
-      Qty: '',
-      'Rate From': '',
-      'Rate To': '',
-      Amount: footer.grandTotal ?? '',
-    });
+export function exportTableToXlsx({ header = {}, rows = [], footer = {}, includeFormulas = false }) {
+  const aoa = [];
+  if (header.title || header.date) {
+    aoa.push([
+      makeExcelCell(header.title || 'Quotation / Bill', true),
+      makeExcelCell(header.date ? `Date: ${header.date}` : '', true),
+    ]);
+    aoa.push([]);
   }
 
-  const ws = XLSX.utils.json_to_sheet(sheetRows);
+  const headerRowIdx = aoa.length;
+  aoa.push(['#', 'Item', 'Unit', 'Qty', 'Rate From', 'Rate To', 'Amount'].map((h) => makeExcelCell(h, true)));
+
+  const firstDataExcelRow = headerRowIdx + 2; // 1-indexed in Excel
+  rows.forEach((r, i) => {
+    const excelRowNum = firstDataExcelRow + i;
+    const srVal = toFiniteNumOrEmpty(r.sr ?? i + 1);
+    const qtyVal = toFiniteNumOrEmpty(r.qty);
+    const rateMinVal = toFiniteNumOrEmpty(r.rateMin);
+    const rateMaxVal = toFiniteNumOrEmpty(r.rateMax);
+    const amtVal = toFiniteNumOrEmpty(r.amount);
+
+    let amtCell = makeExcelCell(amtVal);
+    if (includeFormulas && qtyVal !== '' && rateMinVal !== '') {
+      amtCell = { t: 'n', v: typeof amtVal === 'number' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)), f: `D${excelRowNum}*E${excelRowNum}` };
+    }
+
+    aoa.push([
+      makeExcelCell(srVal === '' ? i + 1 : srVal),
+      makeExcelCell(r.item || '', true),
+      makeExcelCell(r.unit || '', true),
+      makeExcelCell(qtyVal),
+      makeExcelCell(rateMinVal),
+      makeExcelCell(rateMaxVal),
+      amtCell,
+    ]);
+  });
+
+  if (footer.grandTotal != null && footer.grandTotal !== '' || footer.phone) {
+    const gtVal = toFiniteNumOrEmpty(footer.grandTotal);
+    const lastDataExcelRow = firstDataExcelRow + Math.max(0, rows.length - 1);
+    const sumCell =
+      includeFormulas && rows.length > 0
+        ? { t: 'n', v: typeof gtVal === 'number' ? gtVal : 0, f: `SUM(G${firstDataExcelRow}:G${lastDataExcelRow})` }
+        : makeExcelCell(gtVal);
+
+    aoa.push([
+      makeExcelCell('', true),
+      makeExcelCell(footer.phone ? `Phone: ${footer.phone}` : 'Grand Total', true),
+      makeExcelCell('', true),
+      makeExcelCell('', true),
+      makeExcelCell('', true),
+      makeExcelCell('Total', true),
+      sumCell,
+    ]);
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(aoa);
+  ws['!cols'] = [{ wch: 6 }, { wch: 36 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 14 }];
   const wb = XLSX.utils.book_new();
   const sheetName = (header.title || 'Quotation').replace(/[\\/?*\[\]:]/g, '').slice(0, 31) || 'Quotation';
   XLSX.utils.book_append_sheet(wb, ws, sheetName);
@@ -55,9 +120,87 @@ export function exportTableToXlsx({ header = {}, rows = [], footer = {} }) {
 }
 
 /**
- * Exports `{ header, rows, footer }` to a Word `.docx` document with Devanagari-safe font runs.
+ * Exports `{ header, docBlocks, footer }` to a real editable Word `.docx` document
+ * preserving headings, body paragraphs, bullet lists, and inline detected tables.
  */
-export async function exportTableToDocx({ header = {}, rows = [], footer = {} }) {
+export async function exportDocumentToDocx({ header = {}, docBlocks = [], footer = {} }) {
+  const makeRun = (text, opts = {}) =>
+    new TextRun({
+      text: String(text ?? ''),
+      font: 'Noto Sans Devanagari',
+      size: opts.size || 22,
+      bold: Boolean(opts.bold),
+    });
+
+  const makeCell = (text, bold = false) =>
+    new TableCell({
+      children: [new Paragraph({ children: [makeRun(text, { bold, size: 20 })] })],
+    });
+
+  const children = [
+    new Paragraph({
+      heading: HeadingLevel.HEADING_1,
+      children: [makeRun(header.title || 'Extracted Document', { bold: true, size: 30 })],
+    }),
+  ];
+  if (header.date) {
+    children.push(new Paragraph({ children: [makeRun(`Date: ${header.date}`, { size: 20 })] }));
+  }
+
+  for (const blk of docBlocks || []) {
+    if (blk.type === 'heading') {
+      children.push(
+        new Paragraph({
+          heading: blk.level === 1 ? HeadingLevel.HEADING_1 : HeadingLevel.HEADING_2,
+          children: [makeRun(blk.text, { bold: true, size: blk.level === 1 ? 26 : 24 })],
+        })
+      );
+    } else if (blk.type === 'list_item') {
+      children.push(
+        new Paragraph({
+          bullet: { level: 0 },
+          children: [makeRun(blk.text, { size: 22 })],
+        })
+      );
+    } else if (blk.type === 'table' && Array.isArray(blk.rows) && blk.rows.length) {
+      children.push(
+        new Table({
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          rows: blk.rows.map(
+            (row, rIdx) =>
+              new TableRow({
+                children: (row || []).map((cellText) => makeCell(cellText, rIdx === 0)),
+              })
+          ),
+        })
+      );
+    } else if (blk.text) {
+      children.push(new Paragraph({ children: [makeRun(blk.text, { size: 22 })] }));
+    }
+  }
+
+  if (footer.phone) {
+    children.push(new Paragraph({ children: [makeRun(`Phone: ${footer.phone}`, { size: 20 })] }));
+  }
+
+  const doc = new Document({ sections: [{ children }] });
+  const ab = await Packer.toArrayBuffer(doc);
+  const bytes = new Uint8Array(ab);
+  return {
+    bytes,
+    blob: new Blob([bytes], {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    }),
+  };
+}
+
+/**
+ * Exports `{ header, rows, footer }` to a structured Word `.docx` table (and delegates cleanly to `exportDocumentToDocx` when `mode === 'word'`).
+ */
+export async function exportTableToDocx({ header = {}, rows = [], docBlocks = [], footer = {}, mode = 'excel' }) {
+  if (mode === 'word' || (docBlocks?.length && !rows?.length)) {
+    return exportDocumentToDocx({ header, docBlocks, footer });
+  }
   const makeRun = (text, opts = {}) =>
     new TextRun({
       text: String(text ?? ''),
@@ -101,7 +244,7 @@ export async function exportTableToDocx({ header = {}, rows = [], footer = {} })
       rows: [headerRow, ...dataRows],
     })
   );
-  if (footer.grandTotal != null) {
+  if (footer.grandTotal != null && footer.grandTotal !== '') {
     children.push(new Paragraph({ children: [makeRun(`Grand Total: ${footer.grandTotal}`, { bold: true, size: 22 })] }));
   }
   if (footer.phone) {
@@ -128,10 +271,10 @@ async function loadDevanagariFontBytes() {
 }
 
 /**
- * Exports `{ header, rows, footer }` to a PDF via `pdf-lib` + `@pdf-lib/fontkit`
- * embedding Noto Sans Devanagari so Hindi Unicode renders cleanly.
+ * Exports `{ header, rows, docBlocks, footer, mode }` to a PDF via `pdf-lib` + `@pdf-lib/fontkit`
+ * embedding Noto Sans Devanagari + Helvetica so Hindi & English Unicode both render cleanly.
  */
-export async function exportTableToPdf({ header = {}, rows = [], footer = {} }, providedFontBytes = null) {
+export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [], footer = {}, mode = 'excel' }, providedFontBytes = null) {
   const fontBytes = providedFontBytes || (await loadDevanagariFontBytes());
   const pdfDoc = await PDFDocument.create();
   pdfDoc.registerFontkit(fontkit);
@@ -158,41 +301,61 @@ export async function exportTableToPdf({ header = {}, rows = [], footer = {} }, 
     }
   };
 
-  drawTextLine(header.title || 'Quotation / Bill', 40, 16);
+  drawTextLine(header.title || (mode === 'word' ? 'Extracted Document' : 'Quotation / Bill'), 40, 16);
   y -= 20;
   if (header.date) {
     drawTextLine(`Date: ${header.date}`, 40, 10, rgb(0.28, 0.33, 0.41));
     y -= 18;
   }
 
-  // Column header
-  drawTextLine('#', 40, 10);
-  drawTextLine('Item', 70, 10);
-  drawTextLine('Unit', 310, 10);
-  drawTextLine('Qty', 365, 10);
-  drawTextLine('Rate', 415, 10);
-  drawTextLine('Amount', 505, 10);
-  y -= 10;
-  page.drawLine({ start: { x: 40, y }, end: { x: pageW - 40, y }, thickness: 0.7, color: rgb(0.75, 0.8, 0.86) });
-  y -= 16;
-
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    if (y < 60) {
-      page = pdfDoc.addPage([pageW, pageH]);
-      y = pageH - 48;
+  if (mode === 'word' && docBlocks?.length) {
+    for (const blk of docBlocks) {
+      if (blk.type === 'table' && blk.rows?.length) {
+        for (const r of blk.rows) {
+          drawTextLine(r.join('  |  ').slice(0, 92), 46, 10);
+          y -= 16;
+        }
+        y -= 6;
+      } else {
+        const prefix = blk.type === 'list_item' ? '• ' : '';
+        const txt = `${prefix}${blk.text || ''}`.trim();
+        // Wrap at ~78 chars cleanly
+        for (let off = 0; off < txt.length; off += 78) {
+          drawTextLine(txt.slice(off, off + 78), blk.type === 'list_item' ? 50 : 40, blk.type === 'heading' ? 13 : 10.5);
+          y -= blk.type === 'heading' ? 19 : 15;
+        }
+        y -= 4;
+      }
     }
-    drawTextLine(String(r.sr ?? i + 1), 40, 10);
-    drawTextLine(String(r.item || '').slice(0, 42), 70, 10);
-    drawTextLine(String(r.unit || ''), 310, 10);
-    drawTextLine(r.qty != null ? String(r.qty) : '', 365, 10);
-    drawTextLine(formatRateCell(r), 415, 10);
-    drawTextLine(r.amount != null ? String(r.amount) : '', 505, 10);
-    y -= 18;
+  } else {
+    drawTextLine('#', 40, 10);
+    drawTextLine('Item', 70, 10);
+    drawTextLine('Unit', 310, 10);
+    drawTextLine('Qty', 365, 10);
+    drawTextLine('Rate', 415, 10);
+    drawTextLine('Amount', 505, 10);
+    y -= 10;
+    page.drawLine({ start: { x: 40, y }, end: { x: pageW - 40, y }, thickness: 0.7, color: rgb(0.75, 0.8, 0.86) });
+    y -= 16;
+
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      if (y < 60) {
+        page = pdfDoc.addPage([pageW, pageH]);
+        y = pageH - 48;
+      }
+      drawTextLine(String(r.sr ?? i + 1), 40, 10);
+      drawTextLine(String(r.item || '').slice(0, 42), 70, 10);
+      drawTextLine(String(r.unit || ''), 310, 10);
+      drawTextLine(r.qty != null ? String(r.qty) : '', 365, 10);
+      drawTextLine(formatRateCell(r), 415, 10);
+      drawTextLine(r.amount != null ? String(r.amount) : '', 505, 10);
+      y -= 18;
+    }
   }
 
   y -= 8;
-  if (footer.grandTotal != null) {
+  if (footer.grandTotal != null && footer.grandTotal !== '') {
     drawTextLine(`Grand Total: ${footer.grandTotal}`, 40, 12);
     y -= 16;
   }

@@ -14,6 +14,10 @@ export default function WorkspaceTop({
   activeTool,
   onSelectAction,
   customerFiles,
+  selectedFileIds = null,
+  onToggleSelectFile = null,
+  suggestedIntent = null,
+  onConfirmIntent = null,
   onUploadFiles,
   onRemoveFile,
   onCropFile = null,
@@ -168,14 +172,27 @@ export default function WorkspaceTop({
               </button>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
-              {customerFiles.map((item) => (
+              {customerFiles.map((item) => {
+                const isSelected = !selectedFileIds?.length || selectedFileIds.includes(item.id);
+                return (
                 <div
                   key={item.id}
-                  className="relative shrink-0 w-18 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl p-1 flex flex-col items-center"
+                  onClick={() => onToggleSelectFile?.(item.id)}
+                  title={onToggleSelectFile ? 'Click to toggle selection' : item.name}
+                  className={`relative shrink-0 w-18 rounded-xl p-1 flex flex-col items-center transition-all ${
+                    onToggleSelectFile ? 'cursor-pointer' : ''
+                  } ${
+                    isSelected
+                      ? 'bg-[#EFF6FF] border-2 border-[#2563EB]'
+                      : 'bg-[#F8FAFC] border border-[#CBD5E1] opacity-60'
+                  }`}
                 >
                   <button
                     type="button"
-                    onClick={() => onRemoveFile(item.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveFile(item.id);
+                    }}
                     aria-label={`Remove ${item.name}`}
                     className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
                   >
@@ -184,7 +201,10 @@ export default function WorkspaceTop({
                   {onCropFile && activeTool === 'aadhaar' && (
                     <button
                       type="button"
-                      onClick={() => onCropFile(item.id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCropFile(item.id);
+                      }}
                       aria-label={`Crop ${item.name}`}
                       title={t.adjustCropBtn || 'Crop'}
                       className="absolute -top-1.5 -left-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white flex items-center justify-center cursor-pointer shadow-xs"
@@ -203,8 +223,43 @@ export default function WorkspaceTop({
                     {item.name}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
+            {suggestedIntent && onConfirmIntent && (
+              <div className="mt-2 pt-2 border-t border-black/[0.06] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-extrabold text-[#334155]">
+                  {t.intentPrompt || 'What would you like to produce?'}
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  {[
+                    { id: 'aadhaar', mode: null, label: t.intentReadId || 'Read ID' },
+                    { id: 'scanner', mode: null, label: t.intentScannedPdf || 'Scanned PDF' },
+                    { id: 'note_excel', mode: 'excel', label: t.intentExcelTable || 'Excel Table' },
+                    { id: 'note_excel', mode: 'word', label: t.intentEditableWord || 'Editable Word' },
+                  ].map((opt) => {
+                    const isSuggested =
+                      suggestedIntent.toolId === opt.id &&
+                      (!opt.mode || suggestedIntent.mode === opt.mode);
+                    return (
+                      <button
+                        key={`${opt.id}-${opt.mode || 'default'}`}
+                        type="button"
+                        onClick={() => onConfirmIntent(opt.id, opt.mode)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition-all ${
+                          isSuggested
+                            ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
+                            : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
+                        }`}
+                      >
+                        {opt.label}
+                        {isSuggested ? ` ★` : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

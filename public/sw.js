@@ -1,15 +1,21 @@
-/* FormMitra PWA Service Worker — Android Share Target (/share-receive) + Offline Shell */
+/* FormMitra PWA Service Worker — Android Share Target (/share-receive) + Build-Specific Offline Shell */
 
-const CACHE_NAME = 'formmitra-pwa-v1';
+const CACHE_NAME = 'formmitra-pwa-__FM_BUILD_VERSION__';
 const DB_NAME = 'FormMitraScanDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'batches';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/index.html', '/manifest.webmanifest']).catch(() => {}))
   );
-  self.skipWaiting();
+  // Wait for user confirmation via SKIP_WAITING message so active work is never interrupted mid-session
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data?.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -35,6 +41,9 @@ function openScanDb() {
       if (!db.objectStoreNames.contains('trayState')) {
         db.createObjectStore('trayState', { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains('pendingChunks')) {
+        db.createObjectStore('pendingChunks', { keyPath: 'batchId' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -42,6 +51,7 @@ function openScanDb() {
 }
 
 async function handleShareTarget(request) {
+  let sharedBatchId = '';
   try {
     const formData = await request.formData();
     const sharedFiles = [];
@@ -52,14 +62,14 @@ async function handleShareTarget(request) {
     }
 
     if (sharedFiles.length > 0) {
-      const batchId = `share-${Date.now()}`;
+      sharedBatchId = `share-${Date.now()}`;
       const pages = [];
       for (let i = 0; i < sharedFiles.length; i++) {
         const f = sharedFiles[i];
         const bytes = await f.arrayBuffer();
         const isPdf = f.type === 'application/pdf' || (f.name || '').toLowerCase().endsWith('.pdf');
         pages.push({
-          id: `${batchId}-p${i + 1}`,
+          id: `${sharedBatchId}-p${i + 1}`,
           name: f.name || `shared-${i + 1}.${isPdf ? 'pdf' : 'jpg'}`,
           mimeType: f.type || (isPdf ? 'application/pdf' : 'image/jpeg'),
           isPdf,
@@ -75,7 +85,7 @@ async function handleShareTarget(request) {
       await new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite');
         tx.objectStore(STORE_NAME).put({
-          id: batchId,
+          id: sharedBatchId,
           createdAt: Date.now(),
           updatedAt: Date.now(),
           source: 'android-share',
@@ -95,7 +105,10 @@ async function handleShareTarget(request) {
   } catch (err) {
     console.error('[FormMitra SW] share_target error:', err);
   }
-  return Response.redirect('/?view=scanner&shared=1', 303);
+  const dest = sharedBatchId
+    ? `/?tool=scanner&batch=${encodeURIComponent(sharedBatchId)}&shared=1`
+    : '/?tool=scanner&shared=1';
+  return Response.redirect(dest, 303);
 }
 
 self.addEventListener('fetch', (event) => {
@@ -109,6 +122,19 @@ self.addEventListener('fetch', (event) => {
 
   if (event.request.method !== 'GET') return;
 
+  const isNavigation =
+    event.request.mode === 'navigate' ||
+    (event.request.headers.get('accept') || '').includes('text/html');
+
+  if (url.pathname.startsWith('/api/')) {
+    event.respondWith(
+      fetch(event.request).catch(
+        () => new Response(JSON.stringify({ error: 'Offline' }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+      )
+    );
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then((res) => {
@@ -118,6 +144,18 @@ self.addEventListener('fetch', (event) => {
         }
         return res;
       })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html')))
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (isNavigation) {
+          const shell = await caches.match('/index.html');
+          if (shell) return shell;
+        }
+        // Missing JS/WASM/fonts/OCR assets must return an explicit HTTP error, never app HTML
+        return new Response('Required offline asset unavailable', {
+          status: 503,
+          statusText: 'Service Unavailable',
+        });
+      })
   );
 });

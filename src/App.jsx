@@ -13,11 +13,19 @@ import ProModal from './components/ProModal';
 import CardCropModal from './components/CardCropModal';
 import {
   getActiveBatchMeta,
+  getBatchById,
   getLatestBatch,
+  saveBatch,
   subscribeBatchSync,
-  saveTrayFilesToDb,
-  loadTrayFilesFromDb,
+  fileToBatchPageEntry,
+  saveWorkspaceSnapshot,
+  loadWorkspaceSnapshot,
+  clearWorkspaceSnapshot,
+  saveParkedCustomersToDb,
+  loadParkedCustomersFromDb,
+  computeContentSha256,
 } from './utils/whatsappBatchStore';
+import { inferSuggestedToolForFiles } from './utils/docLayout';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
@@ -112,6 +120,23 @@ function buildFinalPipelineReport({
   };
 }
 
+function parseRouteParamsFromUrl() {
+  if (typeof window === 'undefined') {
+    return { tool: '', workspace: '', batch: '', layout: '', shared: false };
+  }
+  const sp = new URLSearchParams(window.location.search);
+  const view = sp.get('view') || '';
+  const layout = sp.get('layout') || (view === 'scanner' ? 'fulltab' : '');
+  const tool = sp.get('tool') || (view === 'scanner' ? 'scanner' : '');
+  return {
+    tool,
+    workspace: sp.get('workspace') || '',
+    batch: sp.get('batch') || '',
+    layout,
+    shared: sp.get('shared') === '1',
+  };
+}
+
 function readPref(key, fallback) {
   try {
     const val = localStorage.getItem(key);
@@ -130,12 +155,26 @@ function writePref(key, val) {
 }
 
 export default function App() {
+  const initialRoute = useRef(parseRouteParamsFromUrl()).current;
   // Remembered operator preferences (kept across Next Customer!)
   const [lang, setLang] = useState(() => readPref('fm_lang', 'en'));
-  const [activeTool, setActiveTool] = useState(() => readPref('fm_tool', 'aadhaar'));
-  const [isFullTabScanner, setIsFullTabScanner] = useState(() =>
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('view') === 'scanner'
+  const [workspaceId, setWorkspaceId] = useState(
+    () => initialRoute.workspace || `ws-${Date.now().toString(36)}`
   );
+  const [activeTool, setActiveTool] = useState(
+    () => initialRoute.tool || readPref('fm_tool', 'aadhaar')
+  );
+  const [isFullTabScanner, setIsFullTabScanner] = useState(
+    () => initialRoute.layout === 'fulltab'
+  );
+  const [activeBatchId, setActiveBatchId] = useState(() => initialRoute.batch || '');
+  const [selectedFileIds, setSelectedFileIds] = useState([]);
+  const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
+  const [converterMode, setConverterMode] = useState(() => readPref('fm_converter_mode', 'excel'));
+  const [recoverySnapshot, setRecoverySnapshot] = useState(null);
+  const [swWaitingWorker, setSwWaitingWorker] = useState(null);
+  const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
+  const isHydratedRef = useRef(false);
   const [examPreset, setExamPreset] = useState(() => readPref('fm_exam', 'ssc'));
   const [customSpec, setCustomSpec] = useState(() =>
     readPref('fm_custom_spec', { width: 350, height: 450, minKB: 20, maxKB: 50 })
@@ -199,71 +238,235 @@ export default function App() {
     document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
   }, [isExtension, lang]);
 
-  // Sync WhatsApp batches into Customer Files tray AND Scanner, and restore tray on Android reload
+  // URL Navigation sync (tool, workspace, batch, layout) + Back/Forward history listener
+  const popstateNavRef = useRef(false);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isHydratedRef.current) return;
+    if (popstateNavRef.current) {
+      popstateNavRef.current = false;
+      return;
+    }
+    const url = new URL(window.location.href);
+    url.searchParams.set('tool', activeTool);
+    if (workspaceId) url.searchParams.set('workspace', workspaceId);
+    if (activeBatchId && activeTool === 'scanner') {
+      url.searchParams.set('batch', activeBatchId);
+    } else if (activeTool !== 'scanner') {
+      url.searchParams.delete('batch');
+    }
+    if (isFullTabScanner && activeTool === 'scanner') {
+      url.searchParams.set('layout', 'fulltab');
+    } else {
+      url.searchParams.delete('layout');
+      url.searchParams.delete('view');
+    }
+    url.searchParams.delete('shared');
+    if (url.toString() !== window.location.href) {
+      window.history.pushState({ tool: activeTool, workspaceId, activeBatchId, isFullTabScanner }, '', url.toString());
+    }
+  }, [activeTool, workspaceId, activeBatchId, isFullTabScanner]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onPopState = () => {
+      const r = parseRouteParamsFromUrl();
+      popstateNavRef.current = true;
+      if (r.tool) setActiveTool(r.tool);
+      if (r.workspace) setWorkspaceId(r.workspace);
+      setIsFullTabScanner(r.layout === 'fulltab' && (r.tool === 'scanner' || !r.tool));
+      setActiveBatchId(r.batch || '');
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // Service worker registration & safe update detection + reader endpoint probe (web/PWA only)
+  useEffect(() => {
+    if (isExtension || typeof navigator === 'undefined') return undefined;
+    if ('serviceWorker' in navigator && import.meta.env.PROD) {
+      navigator.serviceWorker
+        .register('/sw.js')
+        .then((reg) => {
+          if (reg.waiting) setSwWaitingWorker(reg.waiting);
+          reg.addEventListener('updatefound', () => {
+            const nextSw = reg.installing;
+            if (!nextSw) return;
+            nextSw.addEventListener('statechange', () => {
+              if (nextSw.state === 'installed' && navigator.serviceWorker.controller) {
+                setSwWaitingWorker(nextSw);
+              }
+            });
+          });
+        })
+        .catch(() => {});
+    }
+    return undefined;
+  }, [isExtension]);
+
+  useEffect(() => {
+    if (!aiEnabled) setReaderStatus('unknown');
+  }, [aiEnabled]);
+
+  const batchToTrayEntries = (batch) =>
+    (batch?.pages || [])
+      .filter((p) => p?.bytes)
+      .map((p, idx) => {
+        const isPdf = Boolean(p.isPdf || p.mimeType === 'application/pdf');
+        const f = new File([p.bytes], p.name || `whatsapp-${idx + 1}.jpg`, {
+          type: p.mimeType || (isPdf ? 'application/pdf' : 'image/jpeg'),
+        });
+        return {
+          id: p.id || `wa-${Date.now()}-${idx}`,
+          file: f,
+          name: f.name,
+          isPdf,
+          contentHash: p.contentHash || '',
+          previewUrl: isPdf ? '' : URL.createObjectURL(f),
+          password: '',
+        };
+      });
+
+  // Restore-Before-Write startup flow: hydrate URL-requested batch, WhatsApp/share batch, or saved workspace safely
   useEffect(() => {
     let alive = true;
-    const syncWhatsAppBatchToTray = async () => {
+
+    const hydrateStartup = async () => {
       try {
-        const batch = await getLatestBatch();
-        if (!alive || !batch?.pages?.length) return;
-        const files = batch.pages
-          .filter((p) => p?.bytes)
-          .map((p, idx) => {
-            const isPdf = Boolean(p.isPdf || p.mimeType === 'application/pdf');
-            const f = new File([p.bytes], p.name || `whatsapp-${idx + 1}.jpg`, {
-              type: p.mimeType || (isPdf ? 'application/pdf' : 'image/jpeg'),
-            });
-            return {
-              id: p.id || `wa-${Date.now()}-${idx}`,
-              file: f,
-              name: f.name,
-              isPdf,
-              previewUrl: isPdf ? '' : URL.createObjectURL(f),
-              password: '',
-            };
-          });
-        if (files.length) setCustomerFiles(files);
+        const parked = await loadParkedCustomersFromDb();
+        if (alive && parked.length) setParkedCustomers(parked);
+
+        const route = parseRouteParamsFromUrl();
+        const meta = await getActiveBatchMeta();
+        const recentWhatsapp =
+          meta?.batchId && meta.source === 'whatsapp' && Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
+
+        if (route.batch || route.shared || recentWhatsapp) {
+          const targetBatch = route.batch ? await getBatchById(route.batch) : await getLatestBatch();
+          if (alive && targetBatch?.pages?.length) {
+            const entries = batchToTrayEntries(targetBatch);
+            setCustomerFiles(entries);
+            setSelectedFileIds(entries.map((e) => e.id));
+            setActiveBatchId(targetBatch.id);
+            setActiveTool('scanner');
+            setRecoverySnapshot(null);
+            isHydratedRef.current = true;
+            return;
+          }
+        }
+
+        const savedWs = await loadWorkspaceSnapshot();
+        if (alive && savedWs) {
+          const hasWork = Boolean(
+            savedWs.files?.length ||
+              savedWs.aadhaarState?.data ||
+              Object.keys(savedWs.noteEditsByDocKey || {}).length
+          );
+          if (hasWork) {
+            const sameWorkspaceReload = Boolean(route.workspace && route.workspace === savedWs.workspaceId);
+            if (sameWorkspaceReload) {
+              localFileCacheRef.current.clear();
+              croppedFilesRef.current = new Map(savedWs.croppedEntries || []);
+              rectifiedFilesRef.current = new Map(savedWs.rectifiedEntries || []);
+              setWorkspaceId(savedWs.workspaceId);
+              setCustomerFiles(savedWs.files || []);
+              setSelectedFileIds(
+                savedWs.selectedFileIds?.length ? savedWs.selectedFileIds : (savedWs.files || []).map((f) => f.id)
+              );
+              setActiveTool(route.tool || savedWs.activeTool || 'aadhaar');
+              setActiveBatchId(savedWs.activeBatchId || '');
+              setCroppedFileIds(savedWs.croppedFileIds || []);
+              if (savedWs.aadhaarState) setAadhaarState(savedWs.aadhaarState);
+              setPerEntryDocs(savedWs.perEntryDocs || []);
+              setRoleAssignments(savedWs.roleAssignments || {});
+              setWhatsAppText(savedWs.whatsAppText || '');
+              setNoteEditsByDocKey(savedWs.noteEditsByDocKey || {});
+              if (savedWs.converterMode) setConverterMode(savedWs.converterMode);
+            } else {
+              // Fresh launch: offer explicit "Recover previous work" instead of silently opening old customer
+              setRecoverySnapshot(savedWs);
+            }
+          }
+        }
       } catch {
-        // Ignore
+        // Safe fallback: allow clean new session
+      } finally {
+        if (alive) isHydratedRef.current = true;
       }
     };
 
-    getActiveBatchMeta().then((meta) => {
-      if (!alive) return;
-      if (meta?.batchId) {
-        const isRecent = Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
-        if (meta.source === 'whatsapp' && isRecent) {
-          setActiveTool('scanner');
-          syncWhatsAppBatchToTray();
-          return;
-        }
+    hydrateStartup();
+
+    const unsub = subscribeBatchSync(async (ev) => {
+      if (!alive || !ev) return;
+      if (ev.type === 'BATCH_UPDATED' && ev.sender === 'whatsapp') {
+        const b = ev.batchId ? await getBatchById(ev.batchId) : await getLatestBatch();
+        if (!alive || !b?.pages?.length) return;
+        const entries = batchToTrayEntries(b);
+        setCustomerFiles(entries);
+        setSelectedFileIds(entries.map((e) => e.id));
+        setActiveBatchId(b.id);
+        setActiveTool('scanner');
+        setRecoverySnapshot(null);
       }
-      loadTrayFilesFromDb().then((saved) => {
-        if (alive && saved.length) {
-          setCustomerFiles((prev) => (prev.length ? prev : saved));
-        }
-      });
     });
 
-    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('shared') === '1') {
-      setActiveTool('scanner');
-      syncWhatsAppBatchToTray();
-    }
-    const unsub = subscribeBatchSync((ev) => {
-      if (ev?.type === 'BATCH_UPDATED' && ev.sender === 'whatsapp') {
-        setActiveTool('scanner');
-        syncWhatsAppBatchToTray();
-      }
-    });
     return () => {
       alive = false;
       unsub();
     };
   }, []);
 
+  // Persist workspace ONLY after startup restoration finishes (Restore-Before-Write guarantee)
   useEffect(() => {
-    saveTrayFilesToDb(customerFiles);
-  }, [customerFiles]);
+    if (!isHydratedRef.current || job.active || recoverySnapshot) return undefined;
+    const timer = setTimeout(() => {
+      const hasWork = Boolean(
+        customerFiles.length ||
+          aadhaarState?.data ||
+          whatsAppText.trim() ||
+          Object.keys(noteEditsByDocKey || {}).length
+      );
+      if (!hasWork) {
+        clearWorkspaceSnapshot();
+        return;
+      }
+      saveWorkspaceSnapshot({
+        workspaceId,
+        customerLabel: aadhaarState?.data?.name || customerFiles[0]?.name || 'Customer',
+        activeTool,
+        layout: isFullTabScanner ? 'fulltab' : 'panel',
+        activeBatchId,
+        selectedFileIds,
+        croppedFileIds,
+        aadhaarState,
+        perEntryDocs,
+        roleAssignments,
+        whatsAppText,
+        noteEditsByDocKey,
+        converterMode,
+        files: customerFiles,
+        croppedEntries: Array.from(croppedFilesRef.current.entries()),
+        rectifiedEntries: Array.from(rectifiedFilesRef.current.entries()),
+      });
+    }, 280);
+    return () => clearTimeout(timer);
+  }, [
+    workspaceId,
+    activeTool,
+    isFullTabScanner,
+    activeBatchId,
+    customerFiles,
+    selectedFileIds,
+    croppedFileIds,
+    aadhaarState,
+    perEntryDocs,
+    roleAssignments,
+    whatsAppText,
+    noteEditsByDocKey,
+    converterMode,
+    job.active,
+    recoverySnapshot,
+  ]);
 
   // Auto-sync side panel matched fields whenever user switches tabs or navigates portal steps
   useEffect(() => {
@@ -313,6 +516,7 @@ export default function App() {
 
   useEffect(() => writePref('fm_lang', lang), [lang]);
   useEffect(() => writePref('fm_tool', activeTool), [activeTool]);
+  useEffect(() => writePref('fm_converter_mode', converterMode), [converterMode]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
   useEffect(() => writePref('fm_pdf_kb', pdfTargetKB), [pdfTargetKB]);
@@ -452,27 +656,102 @@ export default function App() {
   };
 
   /**
-   * Adds files to Customer Tray with instant thumbnail previews, then executes ONLY the active selected tool.
+   * Canonical single file-intake entry point across Upload, Drop, Camera, Paste, Scanner, and Mobile Share.
+   * Preserves original files, computes SHA-256 content hashes, populates Scanner immediately when active/targeted,
+   * and binds explicit `selectedFileIds` so cross-tool routing never processes the wrong files.
    */
-  const handleIncomingFiles = (fileList) => {
+  const intakeFiles = async (fileList, opts = {}) => {
     const valid = Array.from(fileList || []).filter(Boolean);
     if (!valid.length) return;
 
-    const newEntries = valid.map((file, idx) => {
-      const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      return {
-        id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-        file,
-        name: file.name,
-        isPdf,
-        previewUrl: isPdf ? '' : URL.createObjectURL(file),
-        password: '',
-      };
-    });
+    const targetTool = opts.targetTool || activeTool;
+    const selectOnly = Boolean(opts.selectOnly);
+    const source = opts.source || 'local';
+    if (opts.converterMode) setConverterMode(opts.converterMode);
+    setRecoverySnapshot(null);
+
+    const newEntries = await Promise.all(
+      valid.map(async (file, idx) => {
+        const isPdf = file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
+        let contentHash = '';
+        try {
+          contentHash = await computeContentSha256(file);
+        } catch {
+          contentHash = `${file.name}-${file.size}`;
+        }
+        return {
+          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+          file,
+          name: file.name,
+          isPdf,
+          contentHash,
+          previewUrl: isPdf ? '' : URL.createObjectURL(file),
+          password: '',
+          source,
+        };
+      })
+    );
 
     const nextTray = [...customerFiles, ...newEntries];
+    const newIds = newEntries.map((e) => e.id);
+    const nextSelectedIds = selectOnly
+      ? newIds
+      : Array.from(new Set([...(selectedFileIds.length ? selectedFileIds : customerFiles.map((f) => f.id)), ...newIds]));
+
     setCustomerFiles(nextTray);
-    runSelectedAction(activeTool, nextTray);
+    setSelectedFileIds(nextSelectedIds);
+    if (targetTool !== activeTool) setActiveTool(targetTool);
+    if (targetTool !== 'scanner' && isFullTabScanner) setIsFullTabScanner(false);
+
+    // Selecting WA Scan and uploading MUST populate Scanner batch immediately
+    if (targetTool === 'scanner') {
+      try {
+        const pageEntries = [];
+        for (let i = 0; i < newEntries.length; i++) {
+          const entry = newEntries[i];
+          const pg = await fileToBatchPageEntry(entry.file, i);
+          pg.id = entry.id;
+          pg.source = source;
+          pageEntries.push(pg);
+        }
+        const existingBatch = activeBatchId ? await getBatchById(activeBatchId) : null;
+        const nextBatch = existingBatch
+          ? {
+              ...existingBatch,
+              activePageId: existingBatch.activePageId || pageEntries[0].id,
+              pages: [...(existingBatch.pages || []), ...pageEntries],
+            }
+          : {
+              id: `local-${Date.now()}`,
+              createdAt: Date.now(),
+              updatedAt: Date.now(),
+              source,
+              activePageId: pageEntries[0].id,
+              pages: pageEntries,
+            };
+        await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel');
+        setActiveBatchId(nextBatch.id);
+      } catch {
+        // Non-fatal fallback
+      }
+      return;
+    }
+
+    const targetedEntries = selectOnly ? newEntries : nextTray.filter((e) => nextSelectedIds.includes(e.id));
+    runSelectedAction(targetTool, targetedEntries.length ? targetedEntries : nextTray);
+  };
+
+  const handleIncomingFiles = (fileList) => intakeFiles(fileList, { targetTool: activeTool, source: 'upload' });
+
+  const handleToggleSelectFile = (fileId) => {
+    setSelectedFileIds((prev) => {
+      const base = prev.length ? prev : customerFiles.map((f) => f.id);
+      if (base.includes(fileId)) {
+        const filtered = base.filter((id) => id !== fileId);
+        return filtered.length ? filtered : base;
+      }
+      return [...base, fileId];
+    });
   };
 
   const handleRemoveFile = (id) => {
@@ -485,8 +764,10 @@ export default function App() {
     readerCacheRef.current.clear();
     const remaining = customerFiles.filter((f) => f.id !== id);
     setCustomerFiles(remaining);
+    setSelectedFileIds((prev) => prev.filter((sid) => sid !== id));
     if (remaining.length === 0) {
       setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+      setNoteEditsByDocKey({});
     } else if (activeTool === 'aadhaar') {
       runAadhaarPipeline(remaining);
     }
@@ -504,6 +785,11 @@ export default function App() {
     setRoleAssignments({});
     setWhatsAppText('');
     setPreparedAttachments({});
+    setNoteEditsByDocKey({});
+    setSelectedFileIds([]);
+    setActiveBatchId('');
+    setIsFullTabScanner(false);
+    setRecoverySnapshot(null);
     jobIdRef.current += 1; // Immediately cancel running work
     customerFiles.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -513,26 +799,67 @@ export default function App() {
     setPwdPrompt(null);
     setPwdInput('');
     setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+    clearWorkspaceSnapshot();
+    const freshWs = `ws-${Date.now().toString(36)}`;
+    setWorkspaceId(freshWs);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('batch');
+      url.searchParams.delete('layout');
+      url.searchParams.delete('view');
+      url.searchParams.set('workspace', freshWs);
+      window.history.replaceState({}, '', url.toString());
+    }
+  };
+
+  const handleRecoverPreviousWork = () => {
+    const ws = recoverySnapshot;
+    if (!ws) return;
+    setRecoverySnapshot(null);
+    localFileCacheRef.current.clear();
+    croppedFilesRef.current = new Map(ws.croppedEntries || []);
+    rectifiedFilesRef.current = new Map(ws.rectifiedEntries || []);
+    setWorkspaceId(ws.workspaceId || `ws-${Date.now().toString(36)}`);
+    setCustomerFiles(ws.files || []);
+    setSelectedFileIds(ws.selectedFileIds?.length ? ws.selectedFileIds : (ws.files || []).map((f) => f.id));
+    setActiveBatchId(ws.activeBatchId || '');
+    setCroppedFileIds(ws.croppedFileIds || []);
+    setAadhaarState(ws.aadhaarState || { data: null, coRole: '', fillStatus: '', canUndo: false });
+    setPerEntryDocs(ws.perEntryDocs || []);
+    setRoleAssignments(ws.roleAssignments || {});
+    setWhatsAppText(ws.whatsAppText || '');
+    setNoteEditsByDocKey(ws.noteEditsByDocKey || {});
+    if (ws.converterMode) setConverterMode(ws.converterMode);
+    setActiveTool(ws.activeTool || 'aadhaar');
   };
 
   const handleParkCurrent = () => {
-    if (!customerFiles.length && !aadhaarState.data && !whatsAppText.trim()) return;
+    if (!customerFiles.length && !aadhaarState.data && !whatsAppText.trim() && !Object.keys(noteEditsByDocKey).length) return;
     const snap = {
       id: `cust-${Date.now()}`,
+      workspaceId,
       label: aadhaarState.data?.name || customerFiles[0]?.name || 'Customer',
       files: customerFiles,
+      selectedFileIds,
+      activeBatchId,
       aadhaarState,
       perEntryDocs,
       roleAssignments,
       whatsAppText,
       preparedAttachments,
+      noteEditsByDocKey,
+      converterMode,
       activeTool,
       croppedFileIds,
-      localCacheEntries: Array.from(localFileCacheRef.current.entries()),
       croppedEntries: Array.from(croppedFilesRef.current.entries()),
+      rectifiedEntries: Array.from(rectifiedFilesRef.current.entries()),
+      parkedAt: Date.now(),
     };
-    setParkedCustomers((prev) => [snap, ...prev]);
+    const nextParked = [snap, ...parkedCustomers];
+    setParkedCustomers(nextParked);
+    saveParkedCustomersToDb(nextParked);
     visionAbortRef.current?.abort();
+    jobIdRef.current += 1;
     readerCacheRef.current.clear();
     localFileCacheRef.current.clear();
     croppedFilesRef.current.clear();
@@ -542,25 +869,40 @@ export default function App() {
     setRoleAssignments({});
     setWhatsAppText('');
     setPreparedAttachments({});
+    setNoteEditsByDocKey({});
+    setSelectedFileIds([]);
+    setActiveBatchId('');
     setCustomerFiles([]);
     setJob({ active: false, stage: '', progress: 0, error: '' });
     setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
+    setWorkspaceId(`ws-${Date.now().toString(36)}`);
   };
 
   const handleResumeParked = (parkId) => {
     const target = parkedCustomers.find((p) => p.id === parkId);
     if (!target) return;
-    setParkedCustomers((prev) => prev.filter((p) => p.id !== parkId));
-    localFileCacheRef.current = new Map(target.localCacheEntries || []);
+    visionAbortRef.current?.abort();
+    jobIdRef.current += 1;
+    const nextParked = parkedCustomers.filter((p) => p.id !== parkId);
+    setParkedCustomers(nextParked);
+    saveParkedCustomersToDb(nextParked);
+    localFileCacheRef.current.clear();
     croppedFilesRef.current = new Map(target.croppedEntries || []);
+    rectifiedFilesRef.current = new Map(target.rectifiedEntries || []);
+    setWorkspaceId(target.workspaceId || target.id || `ws-${Date.now().toString(36)}`);
     setCustomerFiles(target.files || []);
+    setSelectedFileIds(target.selectedFileIds?.length ? target.selectedFileIds : (target.files || []).map((f) => f.id));
+    setActiveBatchId(target.activeBatchId || '');
     setAadhaarState(target.aadhaarState || { data: null, coRole: '', fillStatus: '', canUndo: false });
     setPerEntryDocs(target.perEntryDocs || []);
     setRoleAssignments(target.roleAssignments || {});
     setWhatsAppText(target.whatsAppText || '');
     setPreparedAttachments(target.preparedAttachments || {});
+    setNoteEditsByDocKey(target.noteEditsByDocKey || {});
+    if (target.converterMode) setConverterMode(target.converterMode);
     setCroppedFileIds(target.croppedFileIds || []);
     setActiveTool(target.activeTool || 'aadhaar');
+    setRecoverySnapshot(null);
   };
 
   const handleWhatsAppTextChange = (nextText) => {
@@ -648,12 +990,56 @@ export default function App() {
     setJob({ active: false, stage: '', progress: 0, error: '' });
   };
 
+  const activeCustomerFiles =
+    selectedFileIds.length > 0 && customerFiles.some((f) => selectedFileIds.includes(f.id))
+      ? customerFiles.filter((f) => selectedFileIds.includes(f.id))
+      : customerFiles;
+
+  const suggestedIntent = customerFiles.length ? inferSuggestedToolForFiles(activeCustomerFiles) : null;
+
+  const handleConfirmIntent = (toolId, mode = null) => {
+    if (mode) setConverterMode(mode);
+    handleSelectAction(toolId);
+  };
+
   const handleSelectAction = (toolId) => {
     setActiveTool(toolId);
-    if (customerFiles.length > 0) {
-      // Only run Aadhaar automatically if we don't already have extracted data
+    if (toolId !== 'scanner' && isFullTabScanner) {
+      setIsFullTabScanner(false);
+    }
+    const targetFiles = activeCustomerFiles;
+    if (targetFiles.length > 0) {
+      if (toolId === 'scanner' && !activeBatchId) {
+        (async () => {
+          try {
+            const pageEntries = [];
+            for (let i = 0; i < targetFiles.length; i++) {
+              const entry = targetFiles[i];
+              if (!entry?.file) continue;
+              const pg = await fileToBatchPageEntry(entry.file, i);
+              pg.id = entry.id;
+              pg.source = entry.source || 'local';
+              pageEntries.push(pg);
+            }
+            if (pageEntries.length) {
+              const nextBatch = {
+                id: `local-${Date.now()}`,
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                source: 'local',
+                activePageId: pageEntries[0].id,
+                pages: pageEntries,
+              };
+              await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel');
+              setActiveBatchId(nextBatch.id);
+            }
+          } catch {
+            // Non-fatal
+          }
+        })();
+      }
       if (toolId === 'aadhaar' && !aadhaarState.data) {
-        runAadhaarPipeline(customerFiles);
+        runAadhaarPipeline(targetFiles);
       } else if (toolId === 'photo') {
         setPhotoTriggerKey((k) => k + 1);
       } else if (toolId === 'pvc') {
@@ -681,21 +1067,11 @@ export default function App() {
   };
 
   const handleSendScannedToTool = (toolId, scannedFiles) => {
-    const valid = Array.from(scannedFiles || []).filter(Boolean);
-    if (!valid.length) return;
-    const newEntries = valid.map((file, idx) => ({
-      id: `${Date.now()}-scan-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-      file,
-      name: file.name,
-      isPdf: false,
-      previewUrl: URL.createObjectURL(file),
-      password: '',
-    }));
-    const nextTray = [...customerFiles, ...newEntries];
-    setCustomerFiles(nextTray);
-    setIsFullTabScanner(false);
-    setActiveTool(toolId);
-    runSelectedAction(toolId, nextTray);
+    intakeFiles(scannedFiles, {
+      targetTool: toolId,
+      selectOnly: true,
+      source: 'scanner',
+    });
   };
 
   const runAadhaarPipeline = async (tray, cropOverride = null, readingMode = aiEnabled, forceFresh = false) => {
@@ -1021,11 +1397,20 @@ export default function App() {
           readLocal: (pages) => extractAadhaarViaOcr(pages, (pct) => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
           }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }),
-          readVision: (pages) => readVisionDocument(pages, {
-            endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
-            signal: controller.signal, cache: readerCacheRef.current,
-            cacheKey: (preCroppedCanvases || singleCropOverride) ? null : tray.map(entry => entry.id).join('|'),
-          }),
+          readVision: async (pages) => {
+            try {
+              const res = await readVisionDocument(pages, {
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'http://127.0.0.1:8787/api/read-document' : '/api/read-document'),
+                signal: controller.signal, cache: readerCacheRef.current,
+                cacheKey: (preCroppedCanvases || singleCropOverride) ? null : tray.map(entry => entry.id).join('|'),
+              });
+              setReaderStatus('available');
+              return res;
+            } catch (err) {
+              if (err?.name !== 'AbortError') setReaderStatus('unavailable');
+              throw err;
+            }
+          },
           onStage: stage => {
             if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
           },
@@ -1289,19 +1674,21 @@ export default function App() {
             t={t}
             fullTab={true}
             isExtension={isExtension}
-            customerFiles={customerFiles}
+            requestedBatchId={activeBatchId}
+            onBatchChange={setActiveBatchId}
+            onIntakeFiles={(files) => intakeFiles(files, { targetTool: 'scanner', source: 'scanner' })}
             onSendToTool={handleSendScannedToTool}
-            onExitFullTab={() => {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('view');
-              window.history.replaceState({}, '', url.toString());
-              setIsFullTabScanner(false);
-            }}
+            onExitFullTab={() => setIsFullTabScanner(false)}
           />
         </main>
       </div>
     );
   }
+
+  const isMobileViewport =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)')?.matches ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
 
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
@@ -1311,21 +1698,77 @@ export default function App() {
         setLang={setLang}
         t={t}
         onClearAll={handleClearAll}
-        canPark={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim())}
+        canPark={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim() || Object.keys(noteEditsByDocKey).length)}
         parkedList={parkedCustomers}
         onParkCurrent={handleParkCurrent}
         onResumeParked={handleResumeParked}
       />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
-        {/* Persistent Upload Bar, File Tray, & 4 Action Switchers */}
+        {/* Safe Service-Worker Update Prompt (Never discards unsaved work!) */}
+        {swWaitingWorker && (
+          <div className="bg-[#ECFDF5] border border-[#6EE7B7] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[#065F46]">{t.swUpdateReady}</span>
+            <button
+              type="button"
+              disabled={job.active}
+              onClick={() => {
+                swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
+                setSwWaitingWorker(null);
+                window.location.reload();
+              }}
+              className="px-3 py-1 rounded-full bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-extrabold cursor-pointer"
+            >
+              {t.swUpdateApply}
+            </button>
+          </div>
+        )}
+
+        {/* Crash / Interrupted Session Recovery Prompt */}
+        {recoverySnapshot && (
+          <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">
+            <div className="font-bold text-[#92400E]">
+              {t.recoverWorkTitle}:{' '}
+              <span className="text-[#0F172A]">
+                {recoverySnapshot.customerLabel || 'Customer'} ({recoverySnapshot.files?.length || 0} files)
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRecoverPreviousWork}
+                className="px-3 py-1 rounded-full bg-[#D97706] hover:bg-[#B45309] text-white font-extrabold cursor-pointer"
+              >
+                {t.recoverWorkBtn}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRecoverySnapshot(null);
+                  clearWorkspaceSnapshot();
+                }}
+                className="px-3 py-1 rounded-full bg-white border border-[#CBD5E1] text-[#334155] font-bold cursor-pointer"
+              >
+                {t.startFreshBtn}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Persistent Upload Bar, File Tray, & 6 Action Switchers */}
         {activeTool === 'aadhaar' && (
           <div className="rounded-2xl border border-slate-200 bg-white px-3 py-2">
             <label className="flex items-center gap-2 text-sm font-bold cursor-pointer">
-              <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (customerFiles.length) runAadhaarPipeline(customerFiles, null, e.target.checked); }} />
+              <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (activeCustomerFiles.length) runAadhaarPipeline(activeCustomerFiles, null, e.target.checked); }} />
               {t.aiReadingLabel}
             </label>
-            <p className="text-xs text-slate-600 mt-1">{aiEnabled ? t.aiReadingDisclosure : t.localReadingDisclosure}</p>
+            <p className="text-xs text-slate-600 mt-1">
+              {aiEnabled && !isExtension && readerStatus === 'unavailable'
+                ? t.readerUnavailableNote
+                : aiEnabled
+                  ? t.aiReadingDisclosure
+                  : t.localReadingDisclosure}
+            </p>
           </div>
         )}
         <WorkspaceTop
@@ -1333,6 +1776,10 @@ export default function App() {
           activeTool={activeTool}
           onSelectAction={handleSelectAction}
           customerFiles={customerFiles}
+          selectedFileIds={selectedFileIds}
+          onToggleSelectFile={handleToggleSelectFile}
+          suggestedIntent={suggestedIntent}
+          onConfirmIntent={handleConfirmIntent}
           onUploadFiles={handleIncomingFiles}
           onRemoveFile={handleRemoveFile}
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
@@ -1482,25 +1929,51 @@ export default function App() {
             t={t}
             fullTab={false}
             isExtension={isExtension}
-            customerFiles={customerFiles}
+            requestedBatchId={activeBatchId}
+            onBatchChange={setActiveBatchId}
+            onIntakeFiles={(files) => intakeFiles(files, { targetTool: 'scanner', source: 'scanner' })}
             onSendToTool={handleSendScannedToTool}
+            onEnterFullTab={(bId) => {
+              if (bId) setActiveBatchId(bId);
+              setIsFullTabScanner(true);
+            }}
           />
         )}
         {activeTool === 'note_excel' && (
           <NoteExcelTool
             t={t}
-            customerFiles={customerFiles}
+            customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
+            mode={converterMode}
+            setMode={setConverterMode}
+            savedEditsByDocKey={noteEditsByDocKey}
+            onUpdateEdits={(docKey, editState) =>
+              setNoteEditsByDocKey((prev) => ({ ...prev, [docKey]: editState }))
+            }
+            onClearDocEdits={(docKey) =>
+              setNoteEditsByDocKey((prev) => {
+                const next = { ...prev };
+                delete next[docKey];
+                return next;
+              })
+            }
           />
         )}
 
-        {/* Bottom Extension / Pro / WhatsApp Bar */}
+        {/* Bottom Extension / Mobile / Pro / WhatsApp Bar */}
         <div className="space-y-2.5 pt-1">
-          {!isExtension && (
+          {!isExtension && isMobileViewport && (
+            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-[#1E293B]">
+              <WhatsAppIcon className="w-5 h-5 shrink-0" />
+              <span className="leading-snug">{t.mobileShareHint}</span>
+            </div>
+          )}
+
+          {!isExtension && !isMobileViewport && (
             <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
                 <ChromeLogoIcon className="w-6 h-6 shrink-0" />
-                <span className="leading-snug">{t.installExtBanner}</span>
+                <span className="leading-snug">{t.desktopWaHint || t.installExtBanner}</span>
               </div>
               <button
                 type="button"
@@ -1512,7 +1985,7 @@ export default function App() {
             </div>
           )}
 
-          {extNotice && !isExtension && (
+          {extNotice && !isExtension && !isMobileViewport && (
             <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-3.5 text-xs text-[#334155] space-y-1">
               <div className="font-bold text-[#0F172A] flex items-center gap-2">
                 <ChromeLogoIcon className="w-4 h-4" />

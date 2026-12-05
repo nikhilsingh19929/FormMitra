@@ -1,15 +1,17 @@
 /**
- * Shared batch storage & cross-view sync between Chrome Side Panel and Full Tab scanner views.
- * Both views share the same extension/app origin, so IndexedDB + BroadcastChannel keep edits live.
+ * Shared batch, workspace, OCR cache, and pending-chunk IndexedDB store (`FormMitraScanDB` v3).
+ * Used identically by Extension (sidepanel/fulltab/background) and Web/PWA (app + sw.js),
+ * with origin-isolated browser databases using the exact same schema.
  */
 
-const DB_NAME = 'FormMitraScanDB';
-const DB_VERSION = 2;
-const STORE_NAME = 'batches';
-const OCR_CACHE_STORE = 'ocrCache';
-const TRAY_STORE = 'trayState';
+export const DB_NAME = 'FormMitraScanDB';
+export const DB_VERSION = 3;
+export const STORE_NAME = 'batches';
+export const OCR_CACHE_STORE = 'ocrCache';
+export const TRAY_STORE = 'trayState';
+export const PENDING_CHUNKS_STORE = 'pendingChunks';
 const CHANNEL_NAME = 'formmitra-scanner-sync';
-const MAX_STORED_BATCHES = 5;
+const MAX_STORED_BATCHES = 8;
 
 function openScanDb() {
   return new Promise((resolve, reject) => {
@@ -29,10 +31,64 @@ function openScanDb() {
       if (!db.objectStoreNames.contains(TRAY_STORE)) {
         db.createObjectStore(TRAY_STORE, { keyPath: 'id' });
       }
+      if (!db.objectStoreNames.contains(PENDING_CHUNKS_STORE)) {
+        db.createObjectStore(PENDING_CHUNKS_STORE, { keyPath: 'batchId' });
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
   });
+}
+
+/**
+ * Computes a deterministic SHA-256 hex digest of ArrayBuffer / Uint8Array / Blob / File content.
+ */
+export async function computeContentSha256(input) {
+  let bytes;
+  if (input instanceof Uint8Array) {
+    bytes = input;
+  } else if (input instanceof ArrayBuffer) {
+    bytes = new Uint8Array(input);
+  } else if (input && typeof input.arrayBuffer === 'function') {
+    bytes = new Uint8Array(await input.arrayBuffer());
+  } else if (typeof input === 'string') {
+    bytes = new TextEncoder().encode(input);
+  } else {
+    return 'empty';
+  }
+
+  try {
+    if (globalThis.crypto?.subtle?.digest) {
+      const hashBuf = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(hashBuf))
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('');
+    }
+  } catch {
+    // Fall back to deterministic 64-bit FNV-1a mix if subtle crypto unavailable
+  }
+
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < bytes.length; i++) {
+    h1 ^= bytes[i];
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= bytes[i] ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}-${bytes.length}`;
+}
+
+export function buildOcrCacheKey({
+  contentHash,
+  pageIndex = 0,
+  crop = null,
+  lang = 'eng',
+  mode = 'default',
+  kind = 'ocr',
+}) {
+  const cropSig = crop ? JSON.stringify(crop) : 'full';
+  return `${kind}:${contentHash || 'none'}:p${pageIndex}:${cropSig}:${lang}:${mode}`;
 }
 
 export async function getBatchById(batchId) {
@@ -52,7 +108,11 @@ export async function getBatchById(batchId) {
   });
 }
 
-export async function getLatestBatch() {
+export async function getLatestBatch(preferredBatchId = null) {
+  if (preferredBatchId) {
+    const explicit = await getBatchById(preferredBatchId);
+    if (explicit) return explicit;
+  }
   const meta = await getActiveBatchMeta();
   if (meta?.batchId) {
     const direct = await getBatchById(meta.batchId);
@@ -123,7 +183,10 @@ export async function deleteBatch(batchId) {
     tx.onerror = () => resolve();
   });
   db.close();
-  await setActiveBatchMeta(null);
+  const meta = await getActiveBatchMeta();
+  if (!meta?.batchId || meta.batchId === batchId) {
+    await setActiveBatchMeta(null);
+  }
   broadcastBatchSync({ type: 'BATCH_CLEARED', batchId });
 }
 
@@ -242,11 +305,13 @@ export async function decodeImageBytesToCanvas(bytes, mimeType = 'image/jpeg', m
 
 export async function fileToBatchPageEntry(file, index = 0) {
   const bytes = await file.arrayBuffer();
+  const contentHash = await computeContentSha256(bytes);
   return {
     id: `local-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 6)}`,
     name: file.name || `scan-page-${index + 1}.jpg`,
     mimeType: file.type || 'image/jpeg',
     bytes,
+    contentHash,
     rotationDeg: 0,
     scanMode: 'magic-color',
     kind: 'document-page',
@@ -254,9 +319,6 @@ export async function fileToBatchPageEntry(file, index = 0) {
   };
 }
 
-/**
- * Caches OCR results per image/page key in IndexedDB so switching tiles or re-exporting never repeats OCR.
- */
 export async function saveCachedOcrResult(cacheKey, ocrResult) {
   if (!cacheKey || !ocrResult) return;
   try {
@@ -290,28 +352,210 @@ export async function getCachedOcrResult(cacheKey) {
   }
 }
 
+async function serializeTrayFiles(entries = []) {
+  const serialized = [];
+  for (const e of entries) {
+    if (!e?.file || typeof e.file.arrayBuffer !== 'function') continue;
+    const bytes = await e.file.arrayBuffer();
+    const contentHash = e.contentHash || (await computeContentSha256(bytes));
+    serialized.push({
+      id: e.id,
+      name: e.name || e.file.name,
+      mimeType: e.file.type || (e.isPdf ? 'application/pdf' : 'image/jpeg'),
+      isPdf: Boolean(e.isPdf),
+      password: e.password || '',
+      contentHash,
+      bytes,
+    });
+  }
+  return serialized;
+}
+
+function hydrateTrayFiles(items = []) {
+  return (items || []).map((item) => {
+    const file = new File([item.bytes], item.name, { type: item.mimeType || 'image/jpeg' });
+    return {
+      id: item.id,
+      file,
+      name: item.name,
+      isPdf: Boolean(item.isPdf),
+      previewUrl: item.isPdf ? '' : URL.createObjectURL(file),
+      password: item.password || '',
+      contentHash: item.contentHash || '',
+    };
+  });
+}
+
+async function serializeFileMapEntries(entries = []) {
+  const out = [];
+  for (const [id, file] of entries || []) {
+    if (!file || typeof file.arrayBuffer !== 'function') continue;
+    out.push({
+      id,
+      name: file.name || `${id}.jpg`,
+      mimeType: file.type || 'image/jpeg',
+      bytes: await file.arrayBuffer(),
+    });
+  }
+  return out;
+}
+
+function hydrateFileMapEntries(items = []) {
+  return (items || []).map((item) => [
+    item.id,
+    new File([item.bytes], item.name, { type: item.mimeType || 'image/jpeg' }),
+  ]);
+}
+
 /**
- * Persists Customer Files tray in IndexedDB so Android Chrome tab kills never lose loaded photos.
+ * Persists a complete isolated customer workspace snapshot in IndexedDB (`trayState` -> `'active_workspace'`).
+ * Retains original files separately from cropped/rectified files, user corrections, active tool, and batch link.
  */
-export async function saveTrayFilesToDb(entries = []) {
+export async function saveWorkspaceSnapshot(snapshot) {
+  if (!snapshot?.workspaceId) return;
+  try {
+    const files = await serializeTrayFiles(snapshot.files || []);
+    const croppedFiles = await serializeFileMapEntries(snapshot.croppedEntries || []);
+    const rectifiedFiles = await serializeFileMapEntries(snapshot.rectifiedEntries || []);
+    const record = {
+      id: 'active_workspace',
+      workspaceId: snapshot.workspaceId,
+      customerLabel: snapshot.customerLabel || '',
+      activeTool: snapshot.activeTool || 'aadhaar',
+      layout: snapshot.layout || 'panel',
+      activeBatchId: snapshot.activeBatchId || '',
+      selectedFileIds: Array.isArray(snapshot.selectedFileIds) ? snapshot.selectedFileIds : [],
+      croppedFileIds: Array.isArray(snapshot.croppedFileIds) ? snapshot.croppedFileIds : [],
+      aadhaarState: snapshot.aadhaarState || null,
+      perEntryDocs: snapshot.perEntryDocs || [],
+      roleAssignments: snapshot.roleAssignments || {},
+      whatsAppText: snapshot.whatsAppText || '',
+      noteEditsByDocKey: snapshot.noteEditsByDocKey || {},
+      converterMode: snapshot.converterMode || 'excel',
+      files,
+      croppedFiles,
+      rectifiedFiles,
+      updatedAt: Date.now(),
+    };
+
+    const db = await openScanDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readwrite');
+      tx.objectStore(TRAY_STORE).put(record);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore storage quota issues cleanly
+  }
+}
+
+export async function loadWorkspaceSnapshot() {
+  try {
+    const db = await openScanDb();
+    const rec = await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readonly');
+      const req = tx.objectStore(TRAY_STORE).get('active_workspace');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    if (!rec) return null;
+    return {
+      ...rec,
+      files: hydrateTrayFiles(rec.files || []),
+      croppedEntries: hydrateFileMapEntries(rec.croppedFiles || []),
+      rectifiedEntries: hydrateFileMapEntries(rec.rectifiedFiles || []),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function clearWorkspaceSnapshot() {
+  try {
+    const db = await openScanDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readwrite');
+      const store = tx.objectStore(TRAY_STORE);
+      store.delete('active_workspace');
+      store.delete('current_tray');
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function saveParkedCustomersToDb(parkedList = []) {
   try {
     const serialized = [];
-    for (const e of entries) {
-      if (!e?.file || typeof e.file.arrayBuffer !== 'function') continue;
-      const bytes = await e.file.arrayBuffer();
+    for (const p of parkedList) {
       serialized.push({
-        id: e.id,
-        name: e.name || e.file.name,
-        mimeType: e.file.type || 'image/jpeg',
-        isPdf: Boolean(e.isPdf),
-        password: e.password || '',
-        bytes,
+        id: p.id,
+        workspaceId: p.workspaceId || p.id,
+        label: p.label || 'Customer',
+        activeTool: p.activeTool || 'aadhaar',
+        activeBatchId: p.activeBatchId || '',
+        selectedFileIds: p.selectedFileIds || [],
+        croppedFileIds: p.croppedFileIds || [],
+        aadhaarState: p.aadhaarState || null,
+        perEntryDocs: p.perEntryDocs || [],
+        roleAssignments: p.roleAssignments || {},
+        whatsAppText: p.whatsAppText || '',
+        noteEditsByDocKey: p.noteEditsByDocKey || {},
+        converterMode: p.converterMode || 'excel',
+        files: await serializeTrayFiles(p.files || []),
+        croppedFiles: await serializeFileMapEntries(p.croppedEntries || []),
+        rectifiedFiles: await serializeFileMapEntries(p.rectifiedEntries || []),
+        parkedAt: p.parkedAt || Date.now(),
       });
     }
     const db = await openScanDb();
     await new Promise((resolve) => {
       const tx = db.transaction(TRAY_STORE, 'readwrite');
-      tx.objectStore(TRAY_STORE).put({ id: 'current_tray', items: serialized, updatedAt: Date.now() });
+      tx.objectStore(TRAY_STORE).put({ id: 'parked_customers', items: serialized, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+    db.close();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function loadParkedCustomersFromDb() {
+  try {
+    const db = await openScanDb();
+    const rec = await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readonly');
+      const req = tx.objectStore(TRAY_STORE).get('parked_customers');
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => resolve(null);
+    });
+    db.close();
+    return (rec?.items || []).map((p) => ({
+      ...p,
+      files: hydrateTrayFiles(p.files || []),
+      croppedEntries: hydrateFileMapEntries(p.croppedFiles || []),
+      rectifiedEntries: hydrateFileMapEntries(p.rectifiedFiles || []),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+// Legacy thin aliases preserved for backward compatibility
+export async function saveTrayFilesToDb(entries = []) {
+  const files = await serializeTrayFiles(entries);
+  try {
+    const db = await openScanDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction(TRAY_STORE, 'readwrite');
+      tx.objectStore(TRAY_STORE).put({ id: 'current_tray', items: files, updatedAt: Date.now() });
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -322,6 +566,8 @@ export async function saveTrayFilesToDb(entries = []) {
 }
 
 export async function loadTrayFilesFromDb() {
+  const ws = await loadWorkspaceSnapshot();
+  if (ws?.files?.length) return ws.files;
   try {
     const db = await openScanDb();
     const rec = await new Promise((resolve) => {
@@ -332,17 +578,7 @@ export async function loadTrayFilesFromDb() {
     });
     db.close();
     if (!rec?.items?.length) return [];
-    return rec.items.map((item) => {
-      const file = new File([item.bytes], item.name, { type: item.mimeType || 'image/jpeg' });
-      return {
-        id: item.id,
-        file,
-        name: item.name,
-        isPdf: Boolean(item.isPdf),
-        previewUrl: item.isPdf ? '' : URL.createObjectURL(file),
-        password: item.password || '',
-      };
-    });
+    return hydrateTrayFiles(rec.items);
   } catch {
     return [];
   }

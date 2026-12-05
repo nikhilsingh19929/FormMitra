@@ -1,20 +1,130 @@
 /**
- * Local Note / Quotation / Bill -> Structured Table Extractor
- * Runs 100% client-side by default using pure-JS projection profiling + Tesseract.js.
+ * Local Note / Quotation / Bill / Document -> Structured Word & Excel Extractor
+ * Runs 100% client-side by default using digital PDF text extraction (`pdfjs-dist`),
+ * pure-JS projection profiling, column X-coordinate geometry, and Tesseract.js.
  * Optional AI handwriting mode is strictly opt-in and uses a user-supplied Gemini API key.
  */
 
 import { prepareDocumentAsync } from './docPrep.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
+import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
 
 /**
- * Parses a single quotation / bill row line into `{ sr, item, unit, qty, rateMin, rateMax, amount, flag, flagReason }`.
+ * Parses a single quotation / bill row line (or positioned column cells)
+ * into `{ sr, item, unit, qty, rateMin, rateMax, amount, flag, flagReason }`.
+ * Normalizes Devanagari digits (०–९ -> 0–9) first and uses X-column positions when supplied.
  */
-export function parseQuotationRow(rawText, fallbackSr = 1) {
-  const t = String(rawText || '')
+export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = null, pageWidth = 1000) {
+  const normCells = Array.isArray(positionedCells)
+    ? positionedCells
+        .map((c) => ({
+          ...c,
+          text: normalizeIndicDigits(typeof c === 'string' ? c : c?.text || '').replace(/\s+/g, ' ').trim(),
+        }))
+        .filter((c) => c.text.length > 0)
+    : null;
+
+  // Column-aware extraction when distinct X-separated cells exist (Item 6: preserve column positions!)
+  if (normCells && normCells.length >= 3) {
+    let idx = 0;
+    let sr = fallbackSr;
+    if (/^\(?(\d{1,3})[\).:\-]?$/.test(normCells[0].text)) {
+      sr = Number(normCells[0].text.match(/\d{1,3}/)[0]);
+      idx = 1;
+    }
+
+    const tail = normCells.slice(idx);
+    // Find unit cell if standalone
+    let unit = '';
+    const textParts = [];
+    const numCols = [];
+
+    for (let i = 0; i < tail.length; i++) {
+      const cell = tail[i];
+      const txt = cell.text.replace(/\/-$/g, '').trim();
+      const rangeM = txt.match(/^(\d{1,6}(?:\.\d{1,2})?)\s*(?:(?:TO|T0|to)\s*[-–]?|[-–])\s*(\d{1,6}(?:\.\d{1,2})?)$/);
+      const numM = txt.match(/^\d{1,7}(?:\.\d{1,2})?$/);
+      const exactUnit = TABLE_UNITS.test(txt) && txt.replace(TABLE_UNITS, '').trim().length <= 2;
+      const xCenter = typeof cell.x0 === 'number' && typeof cell.x1 === 'number' ? (cell.x0 + cell.x1) / (2 * Math.max(1, pageWidth)) : 0.6;
+
+      if (rangeM && i > 0) {
+        numCols.push({ kind: 'range', rateMin: Number(rangeM[1]), rateMax: Number(rangeM[2]), xCenter });
+      } else if (exactUnit && i > 0) {
+        unit = txt.match(TABLE_UNITS)[1].toUpperCase().replace(/\s+/g, '');
+      } else if (numM && (i > 0 || xCenter > 0.35)) {
+        numCols.push({ kind: 'num', val: Number(numM[0]), xCenter });
+      } else {
+        const inlineUnit = !unit ? txt.match(TABLE_UNITS) : null;
+        if (inlineUnit && i === 0) {
+          unit = inlineUnit[1].toUpperCase().replace(/\s+/g, '');
+          textParts.push(txt.replace(inlineUnit[0], ' ').replace(/\s+/g, ' ').trim());
+        } else {
+          textParts.push(txt);
+        }
+      }
+    }
+
+    const item = textParts.join(' ').replace(/\s+/g, ' ').trim();
+    let qty = null;
+    let rateMin = null;
+    let rateMax = null;
+    let amount = null;
+
+    if (numCols.length === 1 && numCols[0].kind === 'range') {
+      rateMin = numCols[0].rateMin;
+      rateMax = numCols[0].rateMax;
+    } else if (numCols.length === 2 && numCols[1].kind === 'range' && numCols[0].kind === 'num') {
+      qty = numCols[0].val;
+      rateMin = numCols[1].rateMin;
+      rateMax = numCols[1].rateMax;
+    } else {
+      const nums = numCols.filter((c) => c.kind === 'num').map((c) => c.val);
+      if (nums.length >= 3) {
+        qty = nums[nums.length - 3];
+        rateMin = nums[nums.length - 2];
+        rateMax = rateMin;
+        amount = nums[nums.length - 1];
+      } else if (nums.length === 2) {
+        if (numCols[1].xCenter >= 0.72 && numCols[0].xCenter < 0.72) {
+          rateMin = nums[0];
+          rateMax = nums[0];
+          amount = nums[1];
+        } else {
+          qty = nums[0];
+          rateMin = nums[1];
+          rateMax = nums[1];
+        }
+      } else if (nums.length === 1) {
+        rateMin = nums[0];
+        rateMax = nums[0];
+      }
+    }
+
+    const reasons = [];
+    if (!item || item.length < 2) reasons.push('Missing item name');
+    if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+    if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
+    if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > 1.5) {
+      reasons.push('Qty x Rate != Amount');
+    }
+
+    return {
+      sr,
+      item,
+      unit,
+      qty,
+      rateMin,
+      rateMax,
+      amount,
+      flag: reasons.length > 0,
+      flagReason: reasons.join('; '),
+    };
+  }
+
+  const t = normalizeIndicDigits(String(rawText || ''))
     .replace(/[|_]/g, ' ')
     .replace(/\s*\/-\s*$/g, '')
     .replace(/\s+/g, ' ')
@@ -38,7 +148,6 @@ export function parseQuotationRow(rawText, fallbackSr = 1) {
     rateMin = Number(rangeMatch[1]);
     rateMax = Number(rangeMatch[2]);
   } else {
-    // Collect numeric tokens at/near end for qty, rate, amount (bills) or single rate (quotations)
     const numMatches = Array.from(body.matchAll(/\b(\d{1,7}(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]));
     if (numMatches.length >= 3) {
       qty = numMatches[numMatches.length - 3];
@@ -55,7 +164,6 @@ export function parseQuotationRow(rawText, fallbackSr = 1) {
     }
   }
 
-  // Strip unit and trailing numbers/ranges to isolate the item description (preserving Unicode Hindi/Devanagari)
   let item = body;
   if (unitMatch) item = item.replace(unitMatch[0], ' ');
   if (rangeMatch) {
@@ -90,8 +198,9 @@ export function parseQuotationRow(rawText, fallbackSr = 1) {
  * Validates grand total against sum of row amounts (or rateMin when amount isn't printed).
  */
 export function validateTableTotals(rows = [], footer = {}) {
-  const gt = footer?.grandTotal;
-  if (gt == null || !Number.isFinite(Number(gt))) return { grandTotalMismatch: false, computedSum: null };
+  const gtRaw = footer?.grandTotal;
+  const gt = gtRaw == null || gtRaw === '' ? null : Number(normalizeIndicDigits(gtRaw));
+  if (gt == null || !Number.isFinite(gt)) return { grandTotalMismatch: false, computedSum: null };
 
   const hasAmounts = rows.some((r) => r.amount != null && Number.isFinite(Number(r.amount)));
   const computedSum = rows.reduce((sum, r) => {
@@ -100,7 +209,7 @@ export function validateTableTotals(rows = [], footer = {}) {
   }, 0);
 
   return {
-    grandTotalMismatch: Math.abs(computedSum - Number(gt)) > 2.0,
+    grandTotalMismatch: Math.abs(computedSum - gt) > 2.0,
     computedSum: Number(computedSum.toFixed(2)),
   };
 }
@@ -109,7 +218,7 @@ export function validateTableTotals(rows = [], footer = {}) {
  * Extracts document header (title, date) and footer (phone, grand total) lines outside table rows.
  */
 export function extractHeaderAndFooterMeta(lines = []) {
-  const clean = (lines || []).map((l) => String(l || '').trim()).filter(Boolean);
+  const clean = (lines || []).map((l) => normalizeIndicDigits(String(l || '')).trim()).filter(Boolean);
   let date = '';
   let phone = '';
   let title = '';
@@ -164,7 +273,6 @@ export function splitRowsByHorizontalProjection(rgba, width, height, options = {
     rowDarkRatio[y] = dark / spanW;
   }
 
-  // Detect ruled table horizontal lines (dark spans >= 68% of width, thin <= 6px stroke)
   const ruledLines = [];
   for (let y = 0; y < height; y++) {
     if (rowDarkRatio[y] >= 0.68) {
@@ -185,7 +293,6 @@ export function splitRowsByHorizontalProjection(rgba, width, height, options = {
     if (ruledBands.length >= 2) return ruledBands;
   }
 
-  // Blank-gap horizontal projection splitting (for handwritten notes & unruled bills)
   const activeThresh = options.activeThresh ?? 0.012;
   const minRowH = Math.max(8, Math.round(height * 0.012));
   const minGap = Math.max(3, Math.round(height * 0.004));
@@ -282,13 +389,13 @@ function cropBandToCanvas(srcCanvas, x0, y0, x1, y1, upscaleMinH = 72) {
   return out;
 }
 
-async function runOptInAiTableReader(cleanCanvas, userApiKey) {
+async function runOptInAiTableReader(cleanCanvas, userApiKey, signal) {
   const dataUrl = cleanCanvas.toDataURL('image/jpeg', 0.90);
   const base64 = dataUrl.split(',')[1] || '';
   const prompt = [
     'Extract this handwritten or printed quotation/bill into strict JSON:',
     '{"header":{"title":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
-    'Preserve Hindi/Devanagari item names in Unicode Devanagari script. Return JSON only.',
+    'Preserve Hindi/Devanagari item names in Unicode Devanagari script. Convert Devanagari digits to 0-9. Return JSON only.',
   ].join('\n');
 
   const resp = await fetch(
@@ -296,6 +403,7 @@ async function runOptInAiTableReader(cleanCanvas, userApiKey) {
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: base64 } }] }],
         generationConfig: { responseMimeType: 'application/json' },
@@ -307,7 +415,7 @@ async function runOptInAiTableReader(cleanCanvas, userApiKey) {
   const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
   const parsed = JSON.parse(txt);
   return {
-    header: { title: parsed?.header?.title || 'Quotation / Bill', date: parsed?.header?.date || '' },
+    header: { title: parsed?.header?.title || 'Quotation / Bill', date: normalizeIndicDigits(parsed?.header?.date || '') },
     rows: (parsed?.rows || []).map((r, i) => ({
       sr: Number(r.sr) || i + 1,
       item: String(r.item || '').trim(),
@@ -320,21 +428,57 @@ async function runOptInAiTableReader(cleanCanvas, userApiKey) {
       flagReason: !r.item ? 'Missing item name' : r.rateMin == null ? 'Missing rate' : '',
     })),
     footer: {
-      phone: parsed?.footer?.phone || '',
+      phone: normalizeIndicDigits(parsed?.footer?.phone || ''),
       grandTotal: parsed?.footer?.grandTotal != null ? Number(parsed.footer.grandTotal) : null,
     },
   };
 }
 
+function linesToTableAndBlocks(positionedLines, pageNum, pageWidth, pageHeight) {
+  const rows = [];
+  const rawLines = [];
+  for (const ln of positionedLines || []) {
+    const cleanText = normalizeIndicDigits(ln.text || '').replace(/\s+/g, ' ').trim();
+    if (!cleanText) continue;
+    rawLines.push(cleanText);
+
+    const looksLikeItemRow =
+      /^\(?\d{1,3}[\).:\-\s]/.test(cleanText) ||
+      TABLE_UNITS.test(cleanText) ||
+      /\d{2,6}\s*(?:TO|T0|-|–)\s*\d{2,6}/i.test(cleanText) ||
+      (Array.isArray(ln.positionedCells) && ln.positionedCells.length >= 3 && /\d/.test(cleanText));
+
+    if (
+      looksLikeItemRow &&
+      !/(?<![A-Za-z0-9\u0900-\u097F])(?:grand\s*total|total\s*amount|net\s*amount|कुल\s*राशि)(?![A-Za-z0-9\u0900-\u097F])/i.test(cleanText)
+    ) {
+      const parsed = parseQuotationRow(cleanText, rows.length + 1, ln.positionedCells, pageWidth);
+      rows.push({
+        ...parsed,
+        id: `p${pageNum}-row-${rows.length + 1}`,
+        rawText: cleanText,
+        cropUrl: ln.cropUrl || '',
+        pageNum,
+        bbox: {
+          x0: Math.max(0, Math.min(1, (ln.x0 ?? 0) / Math.max(1, pageWidth))),
+          y0: Math.max(0, Math.min(1, (ln.y0 ?? 0) / Math.max(1, pageHeight))),
+          x1: Math.max(0, Math.min(1, (ln.x1 ?? pageWidth) / Math.max(1, pageWidth))),
+          y1: Math.max(0, Math.min(1, (ln.y1 ?? pageHeight) / Math.max(1, pageHeight))),
+        },
+      });
+    }
+  }
+  const docBlocks = reconstructEditableWordBlocks(positionedLines, { pageWidth, pageHeight });
+  return { rows, docBlocks, rawLines };
+}
+
 /**
- * Full browser pipeline for Note / Quotation / Bill -> Editable Table.
- * Crops, flattens shadows, splits rows via horizontal projection, attaches each row's image crop,
- * runs local per-cell OCR (numbers whitelisted, text in hin+eng), and validates totals.
+ * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, userApiKey = '', onProgress = null } = options;
+  const { ocrLang = 'eng+hin', useAi = false, userApiKey = '', onProgress = null, signal = null, pageNum = 1 } = options;
 
-  onProgress?.('Cropping & cleaning shadows…');
+  onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
   const prep = await prepareDocumentAsync(sourceCanvas, 'document-page', {
     scanMode: 'magic-color',
     enhanceOptions: { gentleSharpen: true },
@@ -355,16 +499,31 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
   });
 
   if (useAi && userApiKey?.trim()) {
-    onProgress?.('Reading handwriting with your AI key…');
+    onProgress?.(`Page ${pageNum}: reading handwriting with your AI key…`);
     try {
-      const aiRes = await runOptInAiTableReader(cleanCanvas, userApiKey.trim());
+      const aiRes = await runOptInAiTableReader(cleanCanvas, userApiKey.trim(), signal);
       const rowsWithCrops = aiRes.rows.map((r, i) => ({
         ...r,
-        id: `row-${i + 1}`,
+        id: `p${pageNum}-row-${i + 1}`,
+        pageNum,
         cropUrl: rowCrops[i]?.cropUrl || '',
+        bbox: rowCrops[i] ? { x0: 0, y0: rowCrops[i].y0 / h, x1: 1, y1: rowCrops[i].y1 / h } : null,
       }));
+      const docBlocks = [
+        { id: `p${pageNum}-hdr`, type: 'heading', level: 1, text: aiRes.header?.title || 'Document', pageNum },
+        ...(rowsWithCrops.length
+          ? [
+              {
+                id: `p${pageNum}-tbl`,
+                type: 'table',
+                pageNum,
+                rows: rowsWithCrops.map((r) => [String(r.sr), r.item, r.unit, String(r.qty ?? ''), String(r.rateMin ?? ''), String(r.amount ?? '')]),
+              },
+            ]
+          : []),
+      ];
       const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
-      return { ...aiRes, rows: rowsWithCrops, ...totals, croppedPreviewUrl, usedAi: true };
+      return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl, usedAi: true, pageNum };
     } finally {
       if (cleanCanvas !== sourceCanvas) {
         cleanCanvas.width = 0;
@@ -373,18 +532,19 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     }
   }
 
-  onProgress?.('Loading local OCR…');
+  onProgress?.(`Page ${pageNum}: loading local OCR…`);
   const worker = await getWarmOcrWorker(ocrLang);
-  const rawLines = [];
-  const parsedRows = [];
+  const positionedLines = [];
 
   try {
     for (let i = 0; i < rowCrops.length; i++) {
-      onProgress?.(`Reading row ${i + 1}/${rowCrops.length}…`);
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      onProgress?.(`Page ${pageNum}: reading row ${i + 1}/${rowCrops.length}…`);
       const band = rowCrops[i];
       const cells = splitRowCellsByXGaps(rgba, w, h, band.y0, band.y1);
 
       let lineText = '';
+      const positionedCells = [];
       if (cells.length >= 2) {
         const parts = [];
         for (let cIdx = 0; cIdx < cells.length; cIdx++) {
@@ -397,7 +557,11 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
           const res = await worker.recognize(cellCanvas);
           cellCanvas.width = 0;
           cellCanvas.height = 0;
-          if (res?.data?.text) parts.push(res.data.text.replace(/\s+/g, ' ').trim());
+          const cellTxt = (res?.data?.text || '').replace(/\s+/g, ' ').trim();
+          if (cellTxt) {
+            parts.push(cellTxt);
+            positionedCells.push({ text: cellTxt, x0: cell.x0, x1: cell.x1 });
+          }
         }
         await worker.setParameters({ tessedit_char_whitelist: '' });
         lineText = parts.join(' ').trim();
@@ -410,23 +574,18 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
       }
 
       if (!lineText) continue;
-      rawLines.push(lineText);
-
-      // Treat rows containing serial prefix, unit, or rate numbers as table items; otherwise keep for header/footer
-      const looksLikeItemRow =
-        /^\(?\d{1,3}[\).:\-\s]/.test(lineText) ||
-        TABLE_UNITS.test(lineText) ||
-        /\d{2,6}\s*(?:TO|T0|-|–)\s*\d{2,6}/i.test(lineText);
-
-      if (looksLikeItemRow && !/\b(?:grand\s*total|total\s*amount|कुल\s*राशि)\b/i.test(lineText)) {
-        const parsed = parseQuotationRow(lineText, parsedRows.length + 1);
-        parsedRows.push({
-          ...parsed,
-          id: `row-${parsedRows.length + 1}`,
-          rawText: lineText,
-          cropUrl: band.cropUrl,
-        });
-      }
+      positionedLines.push({
+        text: lineText,
+        x0: cells[0]?.x0 ?? 0,
+        x1: cells[cells.length - 1]?.x1 ?? w,
+        y0: band.y0,
+        y1: band.y1,
+        height: band.y1 - band.y0,
+        pageNum,
+        cropUrl: band.cropUrl,
+        positionedCells: positionedCells.length >= 2 ? positionedCells : null,
+        cells: positionedCells.length >= 2 ? positionedCells.map((c) => c.text) : null,
+      });
     }
   } finally {
     await worker.setParameters({ tessedit_char_whitelist: '' }).catch(() => {});
@@ -436,15 +595,193 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     }
   }
 
+  const { rows, docBlocks, rawLines } = linesToTableAndBlocks(positionedLines, pageNum, w, h);
   const meta = extractHeaderAndFooterMeta(rawLines);
-  const totals = validateTableTotals(parsedRows, meta.footer);
+  const totals = validateTableTotals(rows, meta.footer);
 
   return {
     header: meta.header,
-    rows: parsedRows,
+    rows,
+    docBlocks,
     footer: meta.footer,
     ...totals,
     croppedPreviewUrl,
     usedAi: false,
+    pageNum,
+    rawLines,
+  };
+}
+
+/**
+ * Multi-file, multi-page hybrid extractor for Images + PDFs.
+ * - Reuses `pdfjs-dist` digital vector text + coordinates before falling back to OCR.
+ * - Tracks every page explicitly in `pageReports` (including blank/locked/unsupported/error).
+ * - Returns both Excel `rows` and Word `docBlocks` + per-page preview URLs so UI shows evidence boxes.
+ */
+export async function extractStructuredDocumentFromFiles(fileEntries = [], options = {}) {
+  const { ocrLang = 'eng+hin', useAi = false, userApiKey = '', signal = null, onProgress = null, loadImageFn = null } = options;
+
+  const allRows = [];
+  const allBlocks = [];
+  const allRawLines = [];
+  const pageReports = [];
+  const pagePreviews = {}; // pageNum (global 1..N) -> dataUrl
+  let globalPage = 0;
+  let usedAiAny = false;
+
+  for (const entry of fileEntries || []) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    if (!entry?.file) continue;
+
+    const isPdf = Boolean(entry.isPdf || entry.file.type === 'application/pdf' || /\.pdf$/i.test(entry.name || ''));
+    const isImage = !isPdf && (entry.file.type?.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(entry.name || ''));
+
+    if (!isPdf && !isImage) {
+      globalPage += 1;
+      pageReports.push({
+        fileName: entry.name || 'file',
+        pageNum: globalPage,
+        status: 'unsupported',
+        message: 'Unsupported file format (use PNG, JPG, WebP, or PDF).',
+      });
+      continue;
+    }
+
+    if (isPdf) {
+      try {
+        onProgress?.(`Opening PDF: ${entry.name}…`);
+        const { openPdfDocument, renderSinglePdfPage, extractDigitalPdfStructuredPages } = await import('./pdfRenderer.js');
+        const opened = await openPdfDocument(entry.file, entry.password || '');
+        if (opened.needsPassword) {
+          globalPage += 1;
+          pageReports.push({
+            fileName: entry.name,
+            pageNum: globalPage,
+            status: 'locked',
+            message: 'Password-protected PDF (unlock first to extract).',
+          });
+          continue;
+        }
+
+        const digitalPages = await extractDigitalPdfStructuredPages(opened.pdf, opened.totalPages);
+        for (const dp of digitalPages) {
+          if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          globalPage += 1;
+          const previewCanvas = await renderSinglePdfPage(opened.pdf, dp.pageNum, 1.5);
+          pagePreviews[globalPage] = previewCanvas.toDataURL('image/jpeg', 0.84);
+
+          if (dp.hasDigitalText && !useAi) {
+            previewCanvas.width = 0;
+            previewCanvas.height = 0;
+            const { rows, docBlocks, rawLines } = linesToTableAndBlocks(dp.lines, globalPage, dp.width, dp.height);
+            allRows.push(...rows);
+            allBlocks.push(...docBlocks);
+            allRawLines.push(...rawLines);
+            pageReports.push({
+              fileName: entry.name,
+              pageNum: globalPage,
+              pdfPage: dp.pageNum,
+              status: rows.length || docBlocks.length ? 'digital-pdf' : 'blank',
+              message: rows.length || docBlocks.length ? 'Reused digital PDF text directly (no OCR needed).' : 'Page contained minimal text.',
+            });
+          } else {
+            const hiCanvas = await renderSinglePdfPage(opened.pdf, dp.pageNum, 2.1);
+            previewCanvas.width = 0;
+            previewCanvas.height = 0;
+            const res = await extractNoteOrBillTable(hiCanvas, {
+              ocrLang,
+              useAi,
+              userApiKey,
+              signal,
+              onProgress,
+              pageNum: globalPage,
+            });
+            hiCanvas.width = 0;
+            hiCanvas.height = 0;
+            if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
+            if (res.usedAi) usedAiAny = true;
+            allRows.push(...(res.rows || []));
+            allBlocks.push(...(res.docBlocks || []));
+            allRawLines.push(...(res.rawLines || []));
+            pageReports.push({
+              fileName: entry.name,
+              pageNum: globalPage,
+              pdfPage: dp.pageNum,
+              status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
+              message:
+                res.rows?.length || res.docBlocks?.length
+                  ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.`
+                  : 'No readable text found on this scanned page.',
+            });
+          }
+        }
+        await opened.pdf.destroy?.();
+      } catch (err) {
+        if (err?.name === 'AbortError') throw err;
+        globalPage += 1;
+        pageReports.push({
+          fileName: entry.name,
+          pageNum: globalPage,
+          status: 'error',
+          message: err?.message || 'Could not decode PDF page.',
+        });
+      }
+      continue;
+    }
+
+    // Image file
+    globalPage += 1;
+    try {
+      if (!loadImageFn) throw new Error('Image loader unavailable');
+      const canvas = await loadImageFn(entry.file, 2200);
+      const res = await extractNoteOrBillTable(canvas, {
+        ocrLang,
+        useAi,
+        userApiKey,
+        signal,
+        onProgress,
+        pageNum: globalPage,
+      });
+      canvas.width = 0;
+      canvas.height = 0;
+      if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
+      if (res.usedAi) usedAiAny = true;
+      allRows.push(...(res.rows || []));
+      allBlocks.push(...(res.docBlocks || []));
+      allRawLines.push(...(res.rawLines || []));
+      pageReports.push({
+        fileName: entry.name,
+        pageNum: globalPage,
+        status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
+        message:
+          res.rows?.length || res.docBlocks?.length
+            ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.`
+            : 'No readable text detected on image.',
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      pageReports.push({
+        fileName: entry.name,
+        pageNum: globalPage,
+        status: 'error',
+        message: err?.message || 'Failed to read image.',
+      });
+    }
+  }
+
+  const renumberedRows = allRows.map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
+  const meta = extractHeaderAndFooterMeta(allRawLines);
+  const totals = validateTableTotals(renumberedRows, meta.footer);
+
+  return {
+    header: meta.header,
+    rows: renumberedRows,
+    docBlocks: allBlocks,
+    footer: meta.footer,
+    ...totals,
+    pageReports,
+    pagePreviews,
+    croppedPreviewUrl: pagePreviews[1] || '',
+    usedAi: usedAiAny,
   };
 }

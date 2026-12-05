@@ -79,6 +79,97 @@ export async function extractDigitalPdfText(pdf, maxPages = 2) {
 }
 
 /**
+ * Extracts structured vector lines with top-down coordinates & tab-column splits for ALL pages (or `maxPages`)
+ * of a PDF so Word & Excel conversion reuses digital PDF text directly without OCR when present.
+ */
+export async function extractDigitalPdfStructuredPages(pdf, maxPages = null) {
+  if (!pdf) return [];
+  const total = maxPages ? Math.min(pdf.numPages || 1, maxPages) : pdf.numPages || 1;
+  const pages = [];
+
+  for (let p = 1; p <= total; p++) {
+    try {
+      const page = await pdf.getPage(p);
+      const viewport = page.getViewport({ scale: 1.0 });
+      const tc = await page.getTextContent();
+      const rows = new Map();
+
+      for (const item of tc?.items || []) {
+        const str = String(item?.str || '').trim();
+        if (!str) continue;
+        const x = Number(item.transform?.[4] || 0);
+        const yBottom = Number(item.transform?.[5] || 0);
+        const h = Math.max(8, Math.abs(Number(item.height || item.transform?.[3] || 12)));
+        const w = Math.max(4, Number(item.width || str.length * h * 0.45));
+        const yTop = Math.max(0, viewport.height - yBottom - h);
+        const yBucket = Math.round(yTop / 6) * 6;
+        if (!rows.has(yBucket)) rows.set(yBucket, []);
+        rows.get(yBucket).push({ x0: x, x1: x + w, y0: yTop, y1: yTop + h, height: h, str });
+      }
+
+      const sortedYs = Array.from(rows.keys()).sort((a, b) => a - b);
+      const lines = sortedYs.map((yb) => {
+        const tokens = rows.get(yb).sort((a, b) => a.x0 - b.x0);
+        const colThreshold = Math.max(18, viewport.width * 0.032);
+        const cells = [];
+        let curCellTokens = [];
+        for (let i = 0; i < tokens.length; i++) {
+          const tk = tokens[i];
+          if (i > 0 && tk.x0 - tokens[i - 1].x1 > colThreshold) {
+            cells.push({
+              text: curCellTokens.map((t) => t.str).join(' ').trim(),
+              x0: curCellTokens[0].x0,
+              x1: curCellTokens[curCellTokens.length - 1].x1,
+            });
+            curCellTokens = [];
+          }
+          curCellTokens.push(tk);
+        }
+        if (curCellTokens.length) {
+          cells.push({
+            text: curCellTokens.map((t) => t.str).join(' ').trim(),
+            x0: curCellTokens[0].x0,
+            x1: curCellTokens[curCellTokens.length - 1].x1,
+          });
+        }
+        return {
+          text: tokens.map((t) => t.str).join(' ').replace(/\s+/g, ' ').trim(),
+          x0: tokens[0].x0,
+          x1: tokens[tokens.length - 1].x1,
+          y0: Math.min(...tokens.map((t) => t.y0)),
+          y1: Math.max(...tokens.map((t) => t.y1)),
+          height: Math.max(...tokens.map((t) => t.height)),
+          pageNum: p,
+          cells: cells.length >= 2 ? cells.map((c) => c.text) : null,
+          positionedCells: cells,
+        };
+      });
+
+      const plain = lines.map((l) => l.text).join('\n').trim();
+      const nonWsLen = plain.replace(/\s+/g, '').length;
+      pages.push({
+        pageNum: p,
+        width: viewport.width,
+        height: viewport.height,
+        hasDigitalText: nonWsLen >= 20,
+        text: plain,
+        lines,
+      });
+    } catch {
+      pages.push({
+        pageNum: p,
+        width: 595,
+        height: 842,
+        hasDigitalText: false,
+        text: '',
+        lines: [],
+      });
+    }
+  }
+  return pages;
+}
+
+/**
  * Renders pages of a PDF up to an explicit caller limit (default: ALL pages, never silent truncation).
  */
 export async function renderPdfToCanvases(file, password = '', scale = 2.5, limitPages = null) {

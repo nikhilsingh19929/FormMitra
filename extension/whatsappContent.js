@@ -17,6 +17,7 @@
   // Ordered map of selected blob URLs -> { src, label }
   const selectedImages = new Map();
   let scanTimer = null;
+  let lastFailedTransfer = null; // { batchId, blobUrls, error }
 
   function ensureStyles() {
     if (document.getElementById(STYLE_ID)) return;
@@ -199,9 +200,9 @@
     });
   }
 
-  async function sendBatchToFormMitra(blobUrls, triggerBtn) {
+  async function sendBatchToFormMitra(blobUrls, triggerBtn, resumeBatchId = null) {
     if (!blobUrls.length) return;
-    // Open side panel immediately while the user click gesture is active
+    // Open side panel synchronously on user gesture
     try {
       chrome.runtime.sendMessage({ type: 'FM_OPEN_SIDE_PANEL' });
     } catch {
@@ -209,12 +210,21 @@
     }
 
     if (triggerBtn) triggerBtn.disabled = true;
-    const batchId = `wa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const batchId = resumeBatchId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
     try {
+      let alreadyReceived = new Set();
+      if (resumeBatchId) {
+        const q = await sendRuntimeMessage({ type: 'FM_WA_QUERY_PENDING', batchId }).catch(() => null);
+        if (q?.ok && Array.isArray(q.receivedIndices)) {
+          alreadyReceived = new Set(q.receivedIndices);
+        }
+      }
+
       for (let i = 0; i < blobUrls.length; i++) {
+        if (alreadyReceived.has(i)) continue;
         const page = await readWhatsAppBlobImage(blobUrls[i], i);
-        await sendRuntimeMessage({
+        const ack = await sendRuntimeMessage({
           type: 'FM_WA_ADD_PAGE',
           batchId,
           index: i,
@@ -223,19 +233,32 @@
           mimeType: page.mimeType,
           base64: page.base64,
         });
+        if (!ack?.ok) {
+          throw new Error(ack?.error || `Failed to save page ${i + 1}`);
+        }
       }
-      await sendRuntimeMessage({
+
+      const commitResp = await sendRuntimeMessage({
         type: 'FM_WA_COMMIT_BATCH',
         batchId,
         total: blobUrls.length,
         source: 'whatsapp',
       });
+      if (!commitResp?.ok) {
+        throw new Error(commitResp?.error || 'Could not finalize WhatsApp scan batch');
+      }
 
+      lastFailedTransfer = null;
       selectedImages.clear();
       syncAllCheckboxes();
       renderTray();
     } catch (err) {
-      console.warn('[FormMitra WhatsApp] Failed to forward images:', err);
+      lastFailedTransfer = {
+        batchId,
+        blobUrls: [...blobUrls],
+        error: err?.message || 'WhatsApp transfer interrupted',
+      };
+      renderTray();
     } finally {
       if (triggerBtn) triggerBtn.disabled = false;
     }
@@ -251,7 +274,7 @@
   function renderTray() {
     let tray = document.getElementById(TRAY_ID);
     const count = selectedImages.size;
-    if (count === 0) {
+    if (count === 0 && !lastFailedTransfer) {
       tray?.remove();
       return;
     }
@@ -262,6 +285,38 @@
       document.body.appendChild(tray);
     }
     tray.innerHTML = '';
+
+    if (lastFailedTransfer) {
+      const errSpan = document.createElement('span');
+      errSpan.style.fontWeight = '700';
+      errSpan.style.color = '#FCA5A5';
+      errSpan.textContent = lastFailedTransfer.error;
+
+      const retryBtn = document.createElement('button');
+      retryBtn.type = 'button';
+      retryBtn.className = 'fm-wa-tray-btn';
+      retryBtn.textContent = 'Retry Transfer';
+      retryBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pending = lastFailedTransfer;
+        if (pending) sendBatchToFormMitra(pending.blobUrls, retryBtn, pending.batchId);
+      });
+
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'fm-wa-tray-clear';
+      dismissBtn.textContent = 'Dismiss';
+      dismissBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        lastFailedTransfer = null;
+        renderTray();
+      });
+
+      tray.append(errSpan, retryBtn, dismissBtn);
+      return;
+    }
 
     const label = document.createElement('span');
     label.style.fontWeight = '700';

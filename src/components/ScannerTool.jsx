@@ -34,6 +34,8 @@ import {
   fileToBatchPageEntry,
   getCachedOcrResult,
   saveCachedOcrResult,
+  buildOcrCacheKey,
+  computeContentSha256,
 } from '../utils/whatsappBatchStore';
 import {
   exportPagesToPdf,
@@ -100,8 +102,11 @@ export default function ScannerTool({
   t,
   fullTab = false,
   isExtension = false,
-  customerFiles = [],
+  requestedBatchId = '',
+  onBatchChange = null,
+  onIntakeFiles = null,
   onSendToTool = null,
+  onEnterFullTab = null,
   onExitFullTab = null,
 }) {
   const [batch, setBatch] = useState(null);
@@ -172,10 +177,10 @@ export default function ScannerTool({
     [getRotatedCanvasForPage]
   );
 
-  const loadBatchFromStore = useCallback(async () => {
+  const loadBatchFromStore = useCallback(async (explicitId = requestedBatchId) => {
     setLoadingBatch(true);
     try {
-      const latest = await getLatestBatch();
+      const latest = await getLatestBatch(explicitId || null);
       if (!latest?.pages?.length) {
         setBatch(null);
         setActivePageId(null);
@@ -256,6 +261,7 @@ export default function ScannerTool({
       }
       setPageThumbs(nextThumbs);
       setBatch(finalBatch);
+      onBatchChange?.(finalBatch.id);
       setActivePageId((prev) =>
         finalBatch.pages.some((p) => p.id === prev) ? prev : finalBatch.activePageId || finalBatch.pages[0]?.id || null
       );
@@ -264,18 +270,18 @@ export default function ScannerTool({
     } finally {
       setLoadingBatch(false);
     }
-  }, [getRotatedCanvasForPage]);
+  }, [getRotatedCanvasForPage, requestedBatchId, onBatchChange]);
 
   useEffect(() => {
-    loadBatchFromStore();
+    loadBatchFromStore(requestedBatchId);
     const unsub = subscribeBatchSync((ev) => {
       if (!ev || ev.sender === VIEW_TAG) return;
       if (ev.type === 'BATCH_UPDATED' || ev.type === 'BATCH_CLEARED') {
-        loadBatchFromStore();
+        loadBatchFromStore(ev.batchId || requestedBatchId);
       }
     });
     return unsub;
-  }, [loadBatchFromStore]);
+  }, [loadBatchFromStore, requestedBatchId]);
 
   useEffect(() => {
     refreshActivePreviews(activePage);
@@ -290,14 +296,20 @@ export default function ScannerTool({
   };
 
   const handleAddFiles = async (fileList) => {
-    const files = Array.from(fileList || []).filter((f) => f && f.type.startsWith('image/'));
+    const files = Array.from(fileList || []).filter((f) => f && (f.type?.startsWith('image/') || f.type === 'application/pdf' || /\.pdf$/i.test(f.name || '')));
     if (!files.length) return;
+    if (typeof onIntakeFiles === 'function') {
+      await onIntakeFiles(files, 'scanner');
+      return;
+    }
+    const imageOnly = files.filter((f) => f.type?.startsWith('image/'));
+    if (!imageOnly.length) return;
     setErrorMsg('');
     setBusyMsg('Loading photos…');
     try {
       const added = [];
-      for (let i = 0; i < files.length; i++) {
-        const entry = await fileToBatchPageEntry(files[i], i);
+      for (let i = 0; i < imageOnly.length; i++) {
+        const entry = await fileToBatchPageEntry(imageOnly[i], i);
         const canvas = await getRotatedCanvasForPage(entry);
         if (canvas) {
           const det = await detectDocumentCornersAsync(canvas, 'document-page').catch(() => null);
@@ -325,16 +337,12 @@ export default function ScannerTool({
       setBatch(nextBatch);
       setActivePageId(added[0].id);
       await saveBatch(nextBatch, VIEW_TAG);
+      onBatchChange?.(nextBatch.id);
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to add image(s)');
     } finally {
       setBusyMsg('');
     }
-  };
-
-  const handleImportFromTray = async () => {
-    const imgFiles = (customerFiles || []).map((c) => c.file).filter((f) => f && f.type?.startsWith('image/'));
-    if (imgFiles.length) await handleAddFiles(imgFiles);
   };
 
   const handleRotatePage = async (pageId, deltaDeg = 90) => {
@@ -425,11 +433,17 @@ export default function ScannerTool({
 
   const handleExpandFullTab = () => {
     if (isExtension && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-      chrome.runtime.sendMessage({ type: 'FM_OPEN_SCANNER_TAB' });
+      chrome.runtime.sendMessage({ type: 'FM_OPEN_SCANNER_TAB', batchId: batchRef.current?.id || '' });
+      return;
+    }
+    if (typeof onEnterFullTab === 'function') {
+      onEnterFullTab(batchRef.current?.id || '');
       return;
     }
     const url = new URL(window.location.href);
-    url.searchParams.set('view', 'scanner');
+    url.searchParams.set('tool', 'scanner');
+    url.searchParams.set('layout', 'fulltab');
+    if (batchRef.current?.id) url.searchParams.set('batch', batchRef.current.id);
     window.open(url.toString(), '_blank', 'noopener');
   };
 
@@ -555,8 +569,16 @@ export default function ScannerTool({
   const handleRunActiveOcr = async () => {
     if (!activePage) return;
     setErrorMsg('');
-    const cacheKey = `scan:${activePage.id}:${activePage.rotationDeg || 0}:${activePage.scanMode || 'magic-color'}:${ocrLang}:${JSON.stringify(activePage.corners || [])}`;
-    if (activePage.ocrResult?.text) {
+    const contentHash = activePage.contentHash || (activePage.bytes ? await computeContentSha256(activePage.bytes) : activePage.id);
+    const cacheKey = buildOcrCacheKey({
+      contentHash,
+      pageIndex: 0,
+      crop: { rot: activePage.rotationDeg || 0, corners: activePage.corners || [] },
+      lang: ocrLang,
+      mode: activePage.scanMode || 'magic-color',
+      kind: 'scan-ocr',
+    });
+    if (activePage.ocrResult?.text && activePage.ocrResult?.cacheKey === cacheKey) {
       setOcrPreviewText(activePage.ocrResult.text);
       return;
     }
@@ -565,7 +587,7 @@ export default function ScannerTool({
       setOcrPreviewText(cached.text);
       await persistBatchUpdate((curr) => ({
         ...curr,
-        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, ocrResult: cached } : p)),
+        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, contentHash, ocrResult: { ...cached, cacheKey } } : p)),
       }));
       return;
     }
@@ -577,11 +599,12 @@ export default function ScannerTool({
     if (!processed) return;
     try {
       const res = await recognizeCanvasWithWordBoxes(processed, { ocrLang, upscale: true });
+      const enriched = { ...res, cacheKey };
       setOcrPreviewText(res.text || '(No text detected)');
-      await saveCachedOcrResult(cacheKey, res);
+      await saveCachedOcrResult(cacheKey, enriched);
       await persistBatchUpdate((curr) => ({
         ...curr,
-        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, ocrResult: res } : p)),
+        pages: curr.pages.map((p) => (p.id === activePage.id ? { ...p, contentHash, ocrResult: enriched } : p)),
       }));
     } catch (err) {
       setErrorMsg(err?.message || 'OCR failed');
@@ -757,15 +780,6 @@ export default function ScannerTool({
               <Upload className="w-4 h-4" />
               <span>{t.scannerDropBtn}</span>
             </button>
-            {customerFiles.some((c) => c.file?.type?.startsWith('image/')) && (
-              <button
-                type="button"
-                onClick={handleImportFromTray}
-                className="px-4 py-2.5 rounded-2xl bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-extrabold cursor-pointer"
-              >
-                {t.scannerImportTrayBtn}
-              </button>
-            )}
           </div>
         </div>
       ) : (
@@ -977,12 +991,13 @@ export default function ScannerTool({
                   <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#64748B]">
                     {t.scannerSendToTitle || 'Send Scanned Pages to FormMitra:'}
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                     {[
                       { id: 'aadhaar', label: t.cardAadhaarTitle || 'Read & Fill' },
                       { id: 'pvc', label: t.cardPvcTitle || 'PVC Print' },
                       { id: 'photo', label: t.cardPhotoTitle || 'Photo & Sign' },
                       { id: 'pdf', label: t.cardPdfTitle || 'Shrink PDF' },
+                      { id: 'note_excel', label: t.cardNoteExcelTitle || 'Word / Excel' },
                     ].map((tool) => (
                       <button
                         key={tool.id}

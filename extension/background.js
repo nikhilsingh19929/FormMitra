@@ -3,11 +3,9 @@ chrome.sidePanel
   .catch((error) => console.error(error));
 
 const DB_NAME = 'FormMitraScanDB';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_NAME = 'batches';
-
-// Temporary staging buffer while chunks for a batch arrive from whatsappContent.js
-const pendingBatches = new Map();
+const PENDING_CHUNKS_STORE = 'pendingChunks';
 
 function openScanDb() {
   return new Promise((resolve, reject) => {
@@ -22,6 +20,9 @@ function openScanDb() {
       }
       if (!db.objectStoreNames.contains('trayState')) {
         db.createObjectStore('trayState', { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(PENDING_CHUNKS_STORE)) {
+        db.createObjectStore(PENDING_CHUNKS_STORE, { keyPath: 'batchId' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -39,12 +40,76 @@ function base64ToArrayBuffer(b64) {
   return bytes.buffer;
 }
 
+async function putPendingChunk(batchId, index, total, source, pageObj) {
+  const db = await openScanDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PENDING_CHUNKS_STORE, 'readwrite');
+    const store = tx.objectStore(PENDING_CHUNKS_STORE);
+    const getReq = store.get(batchId);
+    let finalCount = 0;
+    getReq.onsuccess = () => {
+      const existing = getReq.result || {
+        batchId,
+        total: Number(total) || 0,
+        source: source || 'whatsapp',
+        pagesByIndex: {},
+        createdAt: Date.now(),
+      };
+      existing.total = Number(total) || existing.total;
+      existing.updatedAt = Date.now();
+      existing.pagesByIndex = existing.pagesByIndex || {};
+      existing.pagesByIndex[index] = pageObj;
+      finalCount = Object.keys(existing.pagesByIndex).length;
+      store.put(existing);
+    };
+    tx.oncomplete = () => {
+      db.close();
+      resolve(finalCount);
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function getPendingBatch(batchId) {
+  const db = await openScanDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(PENDING_CHUNKS_STORE, 'readonly');
+    const req = tx.objectStore(PENDING_CHUNKS_STORE).get(batchId);
+    req.onsuccess = () => {
+      db.close();
+      resolve(req.result || null);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function deletePendingBatch(batchId) {
+  const db = await openScanDb();
+  return new Promise((resolve) => {
+    const tx = db.transaction(PENDING_CHUNKS_STORE, 'readwrite');
+    tx.objectStore(PENDING_CHUNKS_STORE).delete(batchId);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      resolve();
+    };
+  });
+}
+
 async function saveBatchToDb(batch) {
   const db = await openScanDb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
-    const store = tx.objectStore(STORE_NAME);
-    store.put(batch);
+    tx.objectStore(STORE_NAME).put(batch);
     tx.oncomplete = () => {
       db.close();
       resolve();
@@ -87,11 +152,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'FM_OPEN_SCANNER_TAB') {
-    const url = chrome.runtime.getURL('index.html?view=scanner');
-    chrome.tabs.query({ url }, (tabs) => {
-      if (tabs && tabs.length > 0 && tabs[0].id) {
-        chrome.tabs.update(tabs[0].id, { active: true });
-        if (tabs[0].windowId) chrome.windows.update(tabs[0].windowId, { focused: true });
+    const suffix = msg.batchId
+      ? `index.html?view=scanner&tool=scanner&layout=fulltab&batch=${encodeURIComponent(msg.batchId)}`
+      : 'index.html?view=scanner&tool=scanner&layout=fulltab';
+    const url = chrome.runtime.getURL(suffix);
+    chrome.tabs.query({ url: chrome.runtime.getURL('index.html*') }, (tabs) => {
+      const existing = (tabs || []).find((t) => t.url && t.url.includes('view=scanner'));
+      if (existing?.id) {
+        chrome.tabs.update(existing.id, { url, active: true });
+        if (existing.windowId) chrome.windows.update(existing.windowId, { focused: true });
         sendResponse({ ok: true, reused: true });
       } else {
         chrome.tabs.create({ url }, () => sendResponse({ ok: true, reused: false }));
@@ -100,55 +169,94 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'FM_WA_QUERY_PENDING') {
+    const { batchId } = msg;
+    if (!batchId) {
+      sendResponse({ ok: false, error: 'Missing batchId' });
+      return false;
+    }
+    getPendingBatch(batchId)
+      .then((pending) => {
+        const received = pending ? Object.keys(pending.pagesByIndex || {}).map(Number) : [];
+        sendResponse({ ok: true, batchId, receivedIndices: received, total: pending?.total || 0 });
+      })
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Query failed' }));
+    return true;
+  }
+
   if (msg.type === 'FM_WA_ADD_PAGE') {
-    const { batchId, index, name, mimeType, base64 } = msg;
-    if (!batchId || !base64) {
+    const { batchId, index, total, name, mimeType, base64, contentHash = '', source = 'whatsapp' } = msg;
+    if (!batchId || typeof index !== 'number' || !base64) {
       sendResponse({ ok: false, error: 'Invalid page payload' });
       return false;
     }
-    if (!pendingBatches.has(batchId)) {
-      pendingBatches.set(batchId, []);
-    }
-    pendingBatches.get(batchId)[index] = {
+    const pageObj = {
       id: `${batchId}-p${index + 1}`,
       name: name || `whatsapp-page-${index + 1}.jpg`,
       mimeType: mimeType || 'image/jpeg',
       bytes: base64ToArrayBuffer(base64),
+      contentHash,
       rotationDeg: 0,
       scanMode: 'magic-color',
       kind: 'document-page',
-      source: 'whatsapp',
+      source,
     };
-    sendResponse({ ok: true });
-    return false;
+
+    // Persist incoming chunk BEFORE sending ack so MV3 worker restarts never drop accepted pages
+    putPendingChunk(batchId, index, total, source, pageObj)
+      .then((receivedCount) => sendResponse({ ok: true, batchId, index, receivedCount }))
+      .catch((err) => sendResponse({ ok: false, error: err?.message || 'Chunk persist failed' }));
+    return true;
   }
 
   if (msg.type === 'FM_WA_COMMIT_BATCH') {
-    const { batchId, source = 'whatsapp' } = msg;
-    const pages = (pendingBatches.get(batchId) || []).filter(Boolean);
-    pendingBatches.delete(batchId);
-    if (!pages.length) {
-      sendResponse({ ok: false, error: 'Empty batch' });
+    const { batchId, total, source = 'whatsapp' } = msg;
+    if (!batchId) {
+      sendResponse({ ok: false, error: 'Missing batchId' });
       return false;
     }
 
-    const batch = {
-      id: batchId,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      source,
-      activePageId: pages[0].id,
-      pages,
-    };
+    getPendingBatch(batchId)
+      .then(async (pending) => {
+        if (!pending) {
+          sendResponse({ ok: false, incomplete: true, missingIndices: [], error: 'Pending batch missing in storage' });
+          return;
+        }
+        const expectedTotal = Number(total || pending.total || 0);
+        const byIdx = pending.pagesByIndex || {};
+        const missingIndices = [];
+        const pages = [];
+        for (let i = 0; i < expectedTotal; i++) {
+          if (byIdx[i]) pages.push(byIdx[i]);
+          else missingIndices.push(i);
+        }
 
-    saveBatchToDb(batch)
-      .then(async () => {
+        if (!expectedTotal || missingIndices.length > 0 || pages.length !== expectedTotal) {
+          sendResponse({
+            ok: false,
+            incomplete: true,
+            missingIndices,
+            error: `Incomplete WhatsApp batch (${pages.length}/${expectedTotal} received)`,
+          });
+          return;
+        }
+
+        const batch = {
+          id: batchId,
+          createdAt: pending.createdAt || Date.now(),
+          updatedAt: Date.now(),
+          source,
+          activePageId: pages[0].id,
+          pages,
+        };
+        await saveBatchToDb(batch);
+        await deletePendingBatch(batchId);
         await setActiveBatchMeta({ batchId, count: pages.length, updatedAt: batch.updatedAt, source });
         chrome.runtime.sendMessage({ type: 'FM_WA_BATCH_READY', batchId }).catch(() => {});
         sendResponse({ ok: true, batchId, count: pages.length });
       })
       .catch((err) => {
-        sendResponse({ ok: false, error: err?.message || 'IndexedDB save failed' });
+        sendResponse({ ok: false, error: err?.message || 'Commit failed' });
       });
     return true;
   }

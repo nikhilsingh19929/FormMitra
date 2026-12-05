@@ -5,9 +5,29 @@ import { resolve } from 'path'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { transformSync } from 'esbuild'
 
+const TESSERACT_ASSET_MAP = {
+  'worker.min.js': ['node_modules/tesseract.js/dist/worker.min.js', 'application/javascript'],
+  'tesseract-core-lstm.wasm.js': ['node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js', 'application/javascript'],
+  'tesseract-core-lstm.wasm': ['node_modules/tesseract.js-core/tesseract-core-lstm.wasm', 'application/wasm'],
+  'eng.traineddata.gz': ['node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', 'application/gzip'],
+  'hin.traineddata.gz': ['node_modules/@tesseract.js-data/hin/4.0.0_best_int/hin.traineddata.gz', 'application/gzip'],
+}
+
 function copyRuntimeAssets(isExt) {
   return {
     name: 'copy-runtime-assets',
+    configureServer(server) {
+      // Serve local Tesseract worker/WASM/traineddata assets directly during `vite dev` too
+      server.middlewares.use('/tesseract', (req, res, next) => {
+        const cleanName = String(req.url || '').replace(/^\//, '').split('?')[0]
+        const hit = TESSERACT_ASSET_MAP[cleanName]
+        if (!hit) return next()
+        const full = resolve(__dirname, hit[0])
+        if (!existsSync(full)) return next()
+        res.setHeader('Content-Type', hit[1])
+        res.end(readFileSync(full))
+      })
+    },
     closeBundle() {
       const targetDir = resolve(__dirname, isExt ? 'dist-extension' : 'dist')
       if (!existsSync(targetDir)) mkdirSync(targetDir, { recursive: true })
@@ -16,18 +36,22 @@ function copyRuntimeAssets(isExt) {
       const tessDir = resolve(targetDir, 'tesseract')
       if (!existsSync(tessDir)) mkdirSync(tessDir, { recursive: true })
 
-      const tessFiles = [
-        [resolve(__dirname, 'node_modules/tesseract.js/dist/worker.min.js'), 'worker.min.js'],
-        [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm.js'), 'tesseract-core-lstm.wasm.js'],
-        [resolve(__dirname, 'node_modules/tesseract.js-core/tesseract-core-lstm.wasm'), 'tesseract-core-lstm.wasm'],
-        [resolve(__dirname, 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz'), 'eng.traineddata.gz'],
-        [resolve(__dirname, 'node_modules/@tesseract.js-data/hin/4.0.0_best_int/hin.traineddata.gz'), 'hin.traineddata.gz'],
-      ]
-      for (const [src, name] of tessFiles) {
+      for (const [name, [relPath]] of Object.entries(TESSERACT_ASSET_MAP)) {
+        const src = resolve(__dirname, relPath)
         if (existsSync(src)) copyFileSync(src, resolve(tessDir, name))
       }
 
-      if (!isExt) return
+      if (!isExt) {
+        // Stamp build-specific cache version into dist/sw.js so stale offline assets never linger
+        const swDest = resolve(targetDir, 'sw.js')
+        if (existsSync(swDest)) {
+          const stamp = Date.now().toString(36)
+          const swCode = readFileSync(swDest, 'utf8').replace(/__FM_BUILD_VERSION__/g, stamp)
+          writeFileSync(swDest, swCode, 'utf8')
+        }
+        return
+      }
+
       // Keep web-only PWA files out of the Chrome extension bundle
       for (const webOnly of ['manifest.webmanifest', 'sw.js']) {
         const stale = resolve(targetDir, webOnly)
