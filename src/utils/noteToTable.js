@@ -495,29 +495,117 @@ function canvasToBase64Jpeg(canvas, longSide, quality) {
   return b64;
 }
 
+function parseFtIn(part) {
+  const t = String(part || '').trim();
+  if (!/['"]/.test(t)) return null; // a bare number is not a size
+  const m = t.match(/^(\d+(?:\.\d+)?)\s*'?\s*(?:-?\s*(\d+(?:\.\d+)?)\s*"?)?$/);
+  if (!m) return null;
+  return Number(m[1]) + (m[2] ? Number(m[2]) / 12 : 0);
+}
+
+/** `9'-6" x 2'-6"` -> 23.75 (sq ft), `58'-6"` -> 58.5 (ft). null when the text is not a feet-inches size. */
+export function measureToFeet(measure) {
+  const s = String(measure || '').replace(/[‘’′`´]/g, "'").replace(/[“”″]/g, '"');
+  const parts = s.split(/\s*[x×X*]\s*/).filter((x) => x.trim() !== '');
+  if (!parts.length || parts.length > 3) return null;
+  const vals = parts.map(parseFtIn);
+  if (vals.some((v) => v == null)) return null;
+  return Math.round(vals.reduce((a, v) => a * v, 1) * 100) / 100;
+}
+
+/** Why a quotation row should be double-checked by a person (empty array = row looks consistent). */
+export function rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount }) {
+  const reasons = [];
+  if (!String(item || '').trim()) reasons.push('Missing item name');
+  if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+  if (qty != null && rateMin != null && amount != null) {
+    const lo = Math.round(qty * rateMin);
+    const hi = rateMax != null ? Math.round(qty * rateMax) : lo;
+    // Contractors round amounts (13062 is written as 13000), so only clear differences are flagged.
+    const tol = Math.max(100, Math.abs(amount) * 0.02);
+    const ok = Math.abs(lo - amount) <= tol || (rateMax != null && amount >= lo - tol && amount <= hi + tol);
+    if (!ok) reasons.push(`Written ${amount}, but ${qty} x ${rateMin}${rateMax != null ? `-${rateMax}` : ''} = ${lo}${rateMax != null ? `-${hi}` : ''}`);
+  }
+  const fromSize = measureToFeet(measure);
+  if (fromSize != null && qty != null && Math.abs(fromSize - qty) > Math.max(0.3, fromSize * 0.03)) {
+    reasons.push(`Size ${measure} = ${fromSize}, but qty is ${qty}`);
+  }
+  return reasons;
+}
+
+const wait = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+    const id = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(id); reject(new DOMException('Aborted', 'AbortError')); }, { once: true });
+  });
+
+function withTimeout(signal, ms) {
+  const timeout = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(ms) : null;
+  if (signal && timeout && typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout]);
+  return signal || timeout || undefined;
+}
+
+async function callAiReaderOnce(images, signal, lastSection) {
+  let resp;
+  try {
+    resp = await fetch(AI_READER_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: withTimeout(signal, 70_000),
+      body: JSON.stringify({ images, mime: 'image/jpeg', lastSection }),
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' && signal?.aborted) throw err;
+    const e = new Error(err?.name === 'TimeoutError' || err?.name === 'AbortError' ? 'AI reader timed out' : 'No internet / AI server unreachable');
+    e.status = 0;
+    throw e;
+  }
+  if (!resp.ok) {
+    let body = {};
+    try { body = await resp.json(); } catch { /* non-JSON error page (e.g. Vercel protection) */ }
+    const tried = Array.isArray(body?.attempts) && body.attempts.length
+      ? ` (${body.attempts.map((a) => `${a.provider}: ${a.reason}`).join(', ')})`
+      : '';
+    const e = new Error(`AI reader HTTP ${resp.status}${body?.error ? `: ${body.error}` : ''}${tried}`);
+    e.status = resp.status;
+    e.limited = resp.status === 429;
+    throw e;
+  }
+  return resp.json();
+}
+
 /**
  * Reads one or more consecutive pages of the SAME note in a single AI request, so a continuation page
  * (no title, section heading missing) is understood in the context of the page before it.
+ * Transient failures (busy server, timeout, network blip) are retried up to 3 times; the server itself already
+ * rotates across providers / keys / models.
  * `rows[].pageIdx` is the 0-based position in `canvases`.
  */
 async function runOptInAiTableReader(canvases, signal, lastSection = '') {
   const list = Array.isArray(canvases) ? canvases : [canvases];
   let images = list.map((c) => canvasToBase64Jpeg(c, 1600, 0.85));
   if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1300, 0.78));
-  const resp = await fetch(AI_READER_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    signal,
-    body: JSON.stringify({ images, mime: 'image/jpeg', lastSection }),
-  });
-  if (!resp.ok) {
-    let detail = '';
-    try { detail = (await resp.json())?.error || ''; } catch { /* non-JSON error page (e.g. Vercel protection) */ }
-    throw new Error(`AI reader HTTP ${resp.status}${detail ? `: ${detail}` : ''}`);
+
+  let reply = null;
+  let lastErr = null;
+  for (let attempt = 0; attempt < 3 && !reply; attempt++) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    try {
+      const r = await callAiReaderOnce(images, signal, lastSection);
+      if (!r?.data || !Array.isArray(r.data.rows)) throw Object.assign(new Error('AI reader returned no table'), { status: 502 });
+      reply = r;
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      lastErr = err;
+      // Our own hourly cap or a rejected request will not get better by retrying.
+      if (err.limited || err.status === 400 || err.status === 403) break;
+      if (attempt < 2) await wait(1500 * (attempt + 1), signal);
+    }
   }
-  const reply = await resp.json();
-  const parsed = reply?.data;
-  if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
+  if (!reply) throw lastErr || new Error('AI reader failed');
+
+  const parsed = reply.data;
   const lastIdx = list.length - 1;
   return {
     provider: String(reply?.provider || ''),
@@ -528,28 +616,38 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '') {
       subtitle: parsed?.header?.subtitle,
       date: cleanDate(normalizeIndicDigits(parsed?.header?.date || '')),
     }),
-    rows: (parsed?.rows || []).map((r, i) => ({
-      pageIdx: Math.min(lastIdx, Math.max(0, (Number(r.page) || 1) - 1)),
-      sr: Number(r.sr) || i + 1,
-      item: String(r.item || '').trim(),
-      ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
-      section: String(r.section || '').trim(),
-      ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
-      measure: String(r.measure || '').trim(),
-      unit: String(r.unit || '').trim(),
-      qty: r.qty != null ? Number(r.qty) : null,
-      rateMin: r.rateMin != null ? Number(r.rateMin) : null,
-      rateMax: rangeUpper(r.rateMin, r.rateMax),
-      amount: r.amount != null ? Number(r.amount) : null,
-      flag: !r.item || r.rateMin == null,
-      flagReason: !r.item ? 'Missing item name' : r.rateMin == null ? 'Missing rate' : '',
-    })),
+    rows: (parsed?.rows || []).map((r, i) => {
+      const measure = String(r.measure || '').trim();
+      const item = String(r.item || '').trim();
+      const rateMin = r.rateMin != null && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
+      const rateMax = rangeUpper(r.rateMin, r.rateMax);
+      const fromSize = measureToFeet(measure);
+      const qty = r.qty != null && Number.isFinite(Number(r.qty)) ? Number(r.qty) : fromSize;
+      const amount = r.amount != null && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
+      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount });
+      return {
+        pageIdx: Math.min(lastIdx, Math.max(0, (Number(r.page) || 1) - 1)),
+        sr: Number(r.sr) || i + 1,
+        item,
+        ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
+        section: String(r.section || '').trim(),
+        ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
+        measure,
+        unit: String(r.unit || '').trim(),
+        qty,
+        rateMin,
+        rateMax,
+        amount,
+        flag: reasons.length > 0,
+        flagReason: reasons.join('; '),
+      };
+    }),
     sectionTotals: (Array.isArray(parsed?.sectionTotals) ? parsed.sectionTotals : [])
       .map((t) => ({ section: String(t?.section || '').trim(), total: t?.total != null && Number.isFinite(Number(t.total)) ? Number(t.total) : null }))
       .filter((t) => t.section && t.total != null),
     footer: {
       phone: normalizeIndicDigits(parsed?.footer?.phone || ''),
-      grandTotal: parsed?.footer?.grandTotal != null ? Number(parsed.footer.grandTotal) : null,
+      grandTotal: parsed?.footer?.grandTotal != null && Number.isFinite(Number(parsed.footer.grandTotal)) ? Number(parsed.footer.grandTotal) : null,
     },
   };
 }
@@ -617,24 +715,11 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     }
   }
   const croppedPreviewUrl = cleanCanvas.toDataURL('image/jpeg', 0.88);
-  const w = cleanCanvas.width;
-  const h = cleanCanvas.height;
-  const rgba = cleanCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
-
-  const bands = splitRowsByHorizontalProjection(rgba, w, h);
-  const rowCrops = bands.map((b) => {
-    const rc = cropBandToCanvas(cleanCanvas, 0, b.y0, w - 1, b.y1, 54);
-    const url = rc.toDataURL('image/jpeg', 0.84);
-    rc.width = 0;
-    rc.height = 0;
-    return { ...b, cropUrl: url };
-  });
-
   const canUseAi = Boolean(useAi);
   let aiNote = '';
-  // Spends the user's API quota: called at most once per page, and only when local OCR looks unreliable.
-  const readWithAi = async (why) => {
-    onProgress?.(`Page ${pageNum}: ${why} — reading with AI…`);
+  // Spends the user's API quota: called once per page (the server rotates providers; the client retries transient errors).
+  const readWithAi = async () => {
+    onProgress?.(`Page ${pageNum}: reading with AI…`);
     try {
       const aiRes = await runOptInAiTableReader(cleanCanvas, signal);
       const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
@@ -657,7 +742,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
       console.error('[FormMitra] AI reader failed:', AI_READER_URL, err);
-      aiNote = `AI unavailable (${err?.message || 'error'}); used local OCR.`;
+      aiNote = `AI unavailable (${err?.message || 'error'}).`;
       return null;
     }
   };
@@ -668,36 +753,32 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     }
   };
 
+  // AI FIRST: handwriting is exactly what local OCR cannot read, and loading + probing Tesseract first only
+  // made every page slower. Local OCR is now the fallback, used when the AI could not be reached.
+  if (canUseAi) {
+    const aiFirst = await readWithAi();
+    if (aiFirst) {
+      releaseCanvas();
+      return { ...aiFirst, aiNote: '' };
+    }
+  }
+
+  const w = cleanCanvas.width;
+  const h = cleanCanvas.height;
+  const rgba = cleanCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+
+  const bands = splitRowsByHorizontalProjection(rgba, w, h);
+  const rowCrops = bands.map((b) => {
+    const rc = cropBandToCanvas(cleanCanvas, 0, b.y0, w - 1, b.y1, 54);
+    const url = rc.toDataURL('image/jpeg', 0.84);
+    rc.width = 0;
+    rc.height = 0;
+    return { ...b, cropUrl: url };
+  });
+
   onProgress?.(`Page ${pageNum}: loading local OCR…`);
   const worker = await getWarmOcrWorker(ocrLang);
   const positionedLines = [];
-
-  // AI is allowed but not automatic: sample a few rows locally first (free) and only spend API quota
-  // when the OCR clearly cannot read this page (typical for handwriting).
-  if (canUseAi && rowCrops.length) {
-    let confSum = 0;
-    let confN = 0;
-    const sampleIdx = [0, 1, 2, 3].map((k) => Math.floor((k * rowCrops.length) / 4)).filter((v, i, arr) => arr.indexOf(v) === i);
-    for (const i of sampleIdx) {
-      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const band = rowCrops[i];
-      const probe = cropBandToCanvas(cleanCanvas, 0, band.y0, w - 1, band.y1, 68);
-      const res = await worker.recognize(probe);
-      probe.width = 0;
-      probe.height = 0;
-      if ((res?.data?.text || '').trim()) {
-        confSum += Number(res?.data?.confidence) || 0;
-        confN += 1;
-      }
-    }
-    if (confN === 0 || confSum / confN < 80) {
-      const aiFirst = await readWithAi('handwriting detected');
-      if (aiFirst) {
-        releaseCanvas();
-        return { ...aiFirst, aiNote: '' };
-      }
-    }
-  }
 
   try {
     for (let i = 0; i < rowCrops.length; i++) {
@@ -761,13 +842,11 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
   const meta = extractHeaderAndFooterMeta(rawLines);
   const totals = validateTableTotals(rows, meta.footer);
 
-  // Second chance for AI only if the local table is mostly unusable.
-  if (canUseAi && !aiNote && (rows.length < 3 || rows.filter((r) => r.flag).length / rows.length > 0.5)) {
-    const aiAfter = await readWithAi('local OCR unreliable');
-    if (aiAfter) {
-      releaseCanvas();
-      return { ...aiAfter, aiNote: '' };
-    }
+  // The AI already had its turn. If it failed AND offline reading produced mostly garbage (typical for
+  // handwriting), say so instead of silently showing wrong text.
+  if (canUseAi && aiNote && (rows.length < 3 || rows.filter((r) => r.flag).length / rows.length > 0.5)) {
+    releaseCanvas();
+    throw new Error(`${aiNote} Offline reading cannot read this page, so nothing is shown. Press Re-Scan in a moment.`);
   }
   releaseCanvas();
 
@@ -1052,6 +1131,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         pageNum: globalPage,
         status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
         aiProvider: res.provider || '',
+        aiNote: res.aiNote || '',
         message:
           res.rows?.length || res.docBlocks?.length
             ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`

@@ -96,3 +96,38 @@ test('each failed attempt is logged with provider and error, without the key', a
   assert.equal((await handleReadNote(req(), env, fetchImpl)).json.provider, 'groq');
   assert.match(lines[0], /gemini#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
 });
+
+test('a retired model name falls through to the next model of the SAME key instead of killing the provider', async () => {
+  resetRotationState();
+  const seen = [];
+  const fetchImpl = async (url) => {
+    seen.push(url);
+    return url.includes('gemini-3.8-flash') ? { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' } : geminiOk;
+  };
+  const r = await handleReadNote(req(), ENV, fetchImpl);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.provider, 'gemini');
+  assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-2.5-flash'));
+});
+
+test('hedging: a slow first provider is raced by the next one and the faster answer wins', async () => {
+  resetRotationState();
+  const env = { ...ENV, AI_PROVIDER_ORDER: 'gemini,groq', AI_HEDGE_MS: '20' };
+  const fetchImpl = (url, opt) =>
+    url.includes('groq')
+      ? Promise.resolve(chatOk)
+      : new Promise((resolve, reject) => opt.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  const r = await handleReadNote(req(), env, fetchImpl);
+  assert.equal(r.status, 200);
+  assert.equal(r.json.provider, 'groq');
+});
+
+test('when every provider fails the reply lists what failed, without keys', async () => {
+  resetRotationState();
+  const fetchImpl = async () => ({ ok: false, status: 429, headers: new Headers(), text: async () => 'quota' });
+  const r = await handleReadNote(req(), { ...ENV, GEMINI_API_KEYS: 'g1', CLOUDFLARE_API_TOKENS: '' }, fetchImpl);
+  assert.equal(r.status, 503);
+  assert.ok(r.json.attempts.length >= 1);
+  assert.deepEqual(Object.keys(r.json.attempts[0]).sort(), ['model', 'provider', 'reason']);
+  assert.equal(JSON.stringify(r.json).includes('g1'), false);
+});

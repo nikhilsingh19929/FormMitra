@@ -8,11 +8,12 @@
  */
 
 const BASE_PROMPT = [
+  'This image is a business quotation / estimate / bill / note (often handwritten in Hindi). It is NEVER an identity document: do not look for PAN, Aadhaar or ID fields.',
   'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
   '{"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
   'Sections: notes are often split into groups under an underlined or circled sub-heading such as a room or area (for example "मास्टर बेडरूम", "किचन", "हॉल"). Read EVERY such sub-heading, copy it exactly, and repeat it in row.section on every row that sits under it (and its English meaning in row.sectionEn). Use "" only when the note has no groups. A sub-heading is never a row, and a subtotal written under a group is never a row either; the row numbering may restart in each group.',
-  'Measurements: when a row shows a size such as 9\'-6" x 9\' or 58\'-6" x 600, put the size text exactly as written in row.measure and the resulting total feet (e.g. 58\'-6" = 58.5) in qty; the number after x is the rate. amount is the figure written after the = sign.',
+  'Measurements: sizes are feet and inches (9\'-6" = 9.5 ft). Put the size exactly as written (e.g. 9\'-6" x 2\'-6" or 58\'-6") in row.measure. qty = the result written after the = sign, converted to decimal feet (23\'-9" = 23.75, 35\'-9" = 35.75, 58\'-6" = 58.5); if no result is written, multiply the size out yourself. The number after the following x is the rate. amount = the LAST number at the right end of the row; if several numbers are written there, the struck-through ones are old and the clean one is current.',
   'sectionTotals: the subtotal written under or beside a group (for example 96250 under \"मास्टर बेडरूम\"), one entry per group that has one, with the group name copied exactly as in row.section. These are not rows. Use [] when none are written.',
   'Corrections: ignore struck-through (crossed-out) numbers or words and use the corrected value written beside them. Read every line down to the bottom of the page, including lines after the last group.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
@@ -98,10 +99,14 @@ export function buildPool(env = process.env) {
   return pool;
 }
 
-function modelFor(provider, env) {
-  const override = env[`${provider.toUpperCase()}_MODEL`];
-  if (override) return override;
-  return provider === 'gemini' ? 'gemini-3.8-flash' : OPENAI_COMPAT[provider].model;
+const MODEL_FALLBACKS = { gemini: ['gemini-3.8-flash', 'gemini-2.5-flash'] };
+
+/** Models tried (in order) for one key. `<PROVIDER>_MODEL` may hold one name or a comma separated list. */
+function modelsFor(provider, env) {
+  const override = splitList(env[`${provider.toUpperCase()}_MODEL`]);
+  if (override.length) return override;
+  if (MODEL_FALLBACKS[provider]) return MODEL_FALLBACKS[provider];
+  return [OPENAI_COMPAT[provider].model];
 }
 
 /** Pulls the first JSON object out of a model reply (tolerates code fences / chatter). */
@@ -133,10 +138,10 @@ class ProviderError extends Error {
   }
 }
 
-async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
+async function callProvider(entry, model, task, env, fetchImpl, timeoutMs, outerSignal = null) {
   const { prompt, images, parse } = task;
-  const signal = AbortSignal.timeout(timeoutMs);
-  const model = modelFor(entry.provider, env);
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = outerSignal && typeof AbortSignal.any === 'function' ? AbortSignal.any([timeoutSignal, outerSignal]) : timeoutSignal;
   let url;
   let headers;
   let body;
@@ -193,46 +198,124 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
 function cooldownFor(err) {
   if (err.status === 401 || err.status === 403) return 60 * 60 * 1000; // bad / revoked key
   if (err.status === 402 || /insufficient_quota/.test(err.message)) return 60 * 60 * 1000; // out of credit
-  if (err.status === 404) return 60 * 60 * 1000; // wrong or retired model name
+  if (err.status === 404) return 10 * 60 * 1000; // wrong or retired model name: only that model is skipped
   if (err.status === 429) return Math.min(Math.max(err.retryAfterMs, 60_000), 10 * 60_000);
   if (err.status >= 500 || err.status === 0) return 30_000;
   return 15_000;
 }
 
-/** Tries pool entries in rotation until one returns valid rows. */
+/** Errors that say the whole key / provider is unavailable; anything else only skips that one model. */
+function isKeyLevel(err) {
+  return [401, 402, 403, 429].includes(err.status) || err.status >= 500 || /insufficient_quota/.test(err.message) || err.message === 'network error';
+}
+
+function shortReason(err) {
+  const m = String(err?.message || 'error');
+  return (/^HTTP \d+/.exec(m)?.[0] || m).slice(0, 32);
+}
+
+function hedgeTimer(ms) {
+  let id;
+  const p = new Promise((resolve) => { id = setTimeout(() => resolve({ hedge: true }), ms); });
+  return { p, cancel: () => clearTimeout(id) };
+}
+
+/**
+ * Tries pool entries in rotation until one returns valid rows.
+ * - Each key tries its models in order (a retired model name no longer disables the whole provider).
+ * - Hedging: if an attempt is still running after `hedgeMs`, the next provider is started in parallel and the
+ *   first valid answer wins, so one slow provider no longer costs the whole timeout.
+ */
 async function runWithRotation(task, env, fetchImpl) {
   const pool = buildPool(env);
   if (!pool.length) return { ok: false, status: 503, error: 'AI reader is not configured' };
   const mode = (env.AI_ROTATION || 'failover').toLowerCase();
-  const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || 4, pool.length));
-  const timeoutMs = Number(env.AI_ATTEMPT_TIMEOUT_MS) || task.timeoutMs || 20_000;
-  const now = Date.now();
+  const begin = Date.now();
   const start = mode === 'failover' ? 0 : state.cursor++ % pool.length;
+  const ordered = pool.map((_, i) => pool[(start + i) % pool.length]);
 
-  let attempts = 0;
+  // Every key tries all of its models (best first) before the next key; a key-level error (429, bad key) skips the rest of that key.
+  const candidates = [];
+  for (const entry of ordered) {
+    for (const model of modelsFor(entry.provider, env)) candidates.push({ entry, model });
+  }
+  const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || 4, candidates.length));
+  const hedgeMs = Number(env.AI_HEDGE_MS ?? task.hedgeMs ?? 0) || 0;
+
+  const controller = new AbortController();
+  const pending = new Map();
+  const providerOf = new Map(); // attempt id -> provider currently running
+  const used = new Set();
   const tried = [];
-  for (let step = 0; step < pool.length && attempts < maxAttempts; step++) {
-    const entry = pool[(start + step) % pool.length];
-    if ((state.cooldown.get(entry.id) || 0) > now) continue;
-    // Handwriting needs Gemini's full thinking time; the whole request must still finish within the function limit.
-    const wanted = Number(env.AI_ATTEMPT_TIMEOUT_MS) || (entry.provider === 'gemini' && task.geminiTimeoutMs) || timeoutMs;
-    const remaining = task.deadlineMs ? task.deadlineMs - (Date.now() - now) : wanted;
-    if (remaining < 3_000) break;
-    attempts++;
-    const label = `${task.name} ${entry.id} ${modelFor(entry.provider, env)}`;
-    const startedAt = Date.now();
-    try {
-      const data = await callProvider(entry, task, env, fetchImpl, Math.min(wanted, remaining));
-      console.log(`[ai-rotation] ${label} ok in ${Date.now() - startedAt}ms`);
-      return { ok: true, status: 200, provider: entry.provider, data };
-    } catch (err) {
-      state.cooldown.set(entry.id, Date.now() + cooldownFor(err));
-      tried.push(`${entry.id}:${err.message}`);
-      console.warn(`[ai-rotation] ${label} failed after ${Date.now() - startedAt}ms: ${err.message}`);
+  const attempts = [];
+  let launched = 0;
+
+  const isCooled = ({ entry, model }) => {
+    const now = Date.now();
+    return (state.cooldown.get(entry.id) || 0) > now || (state.cooldown.get(`${entry.id}@${model}`) || 0) > now;
+  };
+
+  // A hedge prefers a provider that is not already running, so a slow provider is really raced by another one.
+  const pick = (hedging) => {
+    const busy = new Set(providerOf.values());
+    let fallback = -1;
+    for (let i = 0; i < candidates.length; i++) {
+      if (used.has(i) || isCooled(candidates[i])) continue;
+      if (!hedging || !busy.has(candidates[i].entry.provider)) return i;
+      if (fallback < 0) fallback = i;
     }
+    return fallback;
+  };
+
+  const launch = (hedging = false) => {
+    if (launched >= maxAttempts) return false;
+    const idx = pick(hedging);
+    if (idx < 0) return false;
+    const cand = candidates[idx];
+    // Handwriting needs Gemini's full thinking time; the whole request must still finish within the function limit.
+    const wanted = Number(env.AI_ATTEMPT_TIMEOUT_MS) || (cand.entry.provider === 'gemini' && task.geminiTimeoutMs) || task.timeoutMs || 20_000;
+    const remaining = task.deadlineMs ? task.deadlineMs - (Date.now() - begin) : wanted;
+    if (remaining < 3_000) return false;
+    used.add(idx);
+    launched++;
+    const id = launched;
+    const label = `${task.name} ${cand.entry.id} ${cand.model}`;
+    const t0 = Date.now();
+    providerOf.set(id, cand.entry.provider);
+    pending.set(
+      id,
+      callProvider(cand.entry, cand.model, task, env, fetchImpl, Math.min(wanted, remaining), controller.signal).then(
+        (data) => ({ id, ok: true, data, cand, label, t0 }),
+        (err) => ({ id, ok: false, err, cand, label, t0 })
+      )
+    );
+    return true;
+  };
+
+  launch();
+  while (pending.size) {
+    const timer = hedgeMs ? hedgeTimer(hedgeMs) : null;
+    const r = await Promise.race(timer ? [...pending.values(), timer.p] : [...pending.values()]);
+    timer?.cancel();
+    if (r.hedge) {
+      launch(true);
+      continue;
+    }
+    pending.delete(r.id);
+    providerOf.delete(r.id);
+    if (r.ok) {
+      controller.abort(); // drop slower parallel attempts
+      console.log(`[ai-rotation] ${r.label} ok in ${Date.now() - r.t0}ms`);
+      return { ok: true, status: 200, provider: r.cand.entry.provider, data: r.data };
+    }
+    state.cooldown.set(isKeyLevel(r.err) ? r.cand.entry.id : `${r.cand.entry.id}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
+    tried.push(`${r.cand.entry.id}:${r.err.message}`);
+    attempts.push({ provider: r.cand.entry.provider, model: r.cand.model, reason: shortReason(r.err) });
+    console.warn(`[ai-rotation] ${r.label} failed after ${Date.now() - r.t0}ms: ${r.err.message}`);
+    if (!pending.size) launch();
   }
   console.warn('[ai-rotation] all attempts failed:', tried.join(' | ') || 'every key cooling down');
-  return { ok: false, status: 503, error: 'AI reader is busy, please try again shortly' };
+  return { ok: false, status: 503, error: 'AI reader is busy, please try again shortly', attempts };
 }
 
 function allowedOrigins(env) {
@@ -280,12 +363,13 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
     parse: parseModelJson,
     timeoutMs: 14_000 + extra * 6_000,
     geminiTimeoutMs: 35_000 + extra * 6_000,
+    hedgeMs: 14_000,
     deadlineMs: 55_000,
   }, env, fetchImpl);
 }
 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ name: 'document', prompt: DOC_PROMPT, images, parse: parseDocumentJson }, env, fetchImpl);
+  return runWithRotation({ name: 'document', prompt: DOC_PROMPT, images, parse: parseDocumentJson, hedgeMs: 12_000 }, env, fetchImpl);
 }
 
 /** Framework-neutral request handler (used by api/read-note.js and the tests). */
@@ -308,7 +392,7 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests' } };
 
   const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
-  if (!result.ok) return { status: result.status, headers, json: { error: result.error } };
+  if (!result.ok) return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
   return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data } };
 }
 
@@ -329,6 +413,6 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests. Local reading will be used.' } };
 
   const result = await readDocumentWithRotation(parsed, env, fetchImpl);
-  if (!result.ok) return { status: result.status, headers, json: { error: result.error } };
+  if (!result.ok) return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
   return { status: 200, headers, json: result.data };
 }

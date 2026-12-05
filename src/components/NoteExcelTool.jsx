@@ -145,7 +145,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v8', // v8: sections + pages read together (older cached reads have no sections)
+        kind: 'doc-structured-v9', // v9: AI-first reading + row math checks (older cached reads may hold wrong offline text)
       }),
     };
   };
@@ -185,7 +185,8 @@ export default function NoteExcelTool({
       if (jobIdRef.current !== myJobId || controller.signal.aborted) return;
 
       applyExtractedAndEdits(res, combinedHash);
-      await saveCachedOcrResult(cacheKey, res);
+      // A page the AI could not read must be retried next time, so it is never cached.
+      if (!(res.pageReports || []).some((p) => p.aiNote || p.status === 'error')) await saveCachedOcrResult(cacheKey, res);
     } catch (err) {
       if (err?.name === 'AbortError' || jobIdRef.current !== myJobId) return;
       setErrorMsg(err?.message || 'Could not extract document contents');
@@ -234,8 +235,8 @@ export default function NoteExcelTool({
       if (!String(next.item || '').trim()) reasons.push('Missing item name');
       if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
       if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
-      if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > 1.5) {
-        reasons.push('Qty x Rate != Amount');
+      if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > Math.max(2, Math.abs(amount) * 0.005)) {
+        reasons.push(`Written ${amount}, but ${qty} x ${rateMin} = ${Math.round(qty * rateMin)}`);
       }
       return { ...next, flag: reasons.length > 0, flagReason: reasons.join('; ') };
     });
@@ -410,6 +411,22 @@ export default function NoteExcelTool({
           </div>
         )}
 
+        {pageReports.some((pr) => pr.aiNote) && !busyMsg && (
+          <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3 py-2 text-xs font-bold text-[#92400E] flex items-center justify-between gap-2">
+            <span className="min-w-0">
+              {ui('AI could not read some pages, so the offline reading is shown. Check every row carefully.', 'कुछ पेज AI नहीं पढ़ सका, इसलिए ऑफ़लाइन पाठ दिख रहा है। हर पंक्ति ध्यान से जाँचें।')}
+              <span className="block font-semibold opacity-80 truncate">{pageReports.find((pr) => pr.aiNote)?.aiNote}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => runExtraction(supportedEntries, true)}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-[#D97706] text-[#78350F] text-[10px] font-extrabold cursor-pointer"
+            >
+              {t.aiRetryBtn || 'Retry with AI'}
+            </button>
+          </div>
+        )}
+
         {busyMsg && (
           <div className="bg-[#F5F3FF] border border-[#DDD6FE] rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold text-[#6D28D9]">
             <div className="flex items-center gap-2 min-w-0">
@@ -503,6 +520,24 @@ export default function NoteExcelTool({
                       </span>
                     </div>
                   ))}
+
+                  {rows.some((r) => r.flag && r.flagReason) && (
+                    <div className="rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] font-bold text-[#92400E] space-y-0.5">
+                      <div className="inline-flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        {ui('Please check these rows (highlighted below):', 'इन पंक्तियों को जाँचें (नीचे पीले रंग में):')}
+                      </div>
+                      {rows
+                        .map((r, i) => ({ r, i }))
+                        .filter(({ r }) => r.flag && r.flagReason)
+                        .slice(0, 6)
+                        .map(({ r, i }) => (
+                          <div key={r.id || i} className="font-semibold">
+                            {ui('Row', 'पंक्ति')} {r.sr ?? i + 1}{r.section ? ` (${r.section})` : ''}: {r.flagReason}
+                          </div>
+                        ))}
+                    </div>
+                  )}
 
                   {/* Review table: click a row to highlight it on the Original View when its position is known */}
                   <div className="max-h-[54vh] overflow-auto rounded-xl border border-[#CBD5E1] bg-white">

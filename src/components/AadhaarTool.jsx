@@ -25,6 +25,7 @@ export default function AadhaarTool({
   onRunAadhaar,
   onAdjustCrop,
   onSwitchDocType,
+  onOpenNote,
   onFill,
   onUndo,
   isBusy,
@@ -364,6 +365,15 @@ export default function AadhaarTool({
             {/* Document Type Selector Banner (Prominent when Unknown, compact pill bar otherwise) */}
             {docType === 'unknown' ? (
               <div className="p-3.5 bg-[#FFFBEB] border-2 border-[#F59E0B] rounded-2xl space-y-2.5">
+                {onOpenNote && (
+                  <button
+                    type="button"
+                    onClick={onOpenNote}
+                    className="w-full py-3 px-3 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white text-xs sm:text-sm font-extrabold cursor-pointer active:scale-[0.98] transition-all"
+                  >
+                    {t.notAnIdOpenNote || 'Not an ID card? Open in Note → Excel / Word'}
+                  </button>
+                )}
                 <p className="text-xs sm:text-sm font-extrabold text-[#92400E]">
                   {t.unknownDocPrompt}
                 </p>

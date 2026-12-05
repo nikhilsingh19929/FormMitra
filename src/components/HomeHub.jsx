@@ -40,18 +40,13 @@ export default function WorkspaceTop({
   };
 
   const handleCameraClick = () => {
-    const isTouchDevice =
-      typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)')?.matches ||
-        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
     const hasGetUserMedia = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-
-    // On phones/tablets or in-app browsers, trigger native OS Camera sheet directly (never getUserMedia errors)
-    if (isTouchDevice || !hasGetUserMedia) {
+    // Live in-app camera on every device: it stays open so several pages can be shot back to back.
+    // The native one-photo camera sheet is only the fallback (in-app browsers, blocked permission).
+    if (!hasGetUserMedia) {
       cameraInputRef.current?.click();
       return;
     }
-    // On desktop PCs, try webcam with automatic fallback to native file picker if blocked
     onOpenCamera(() => cameraInputRef.current?.click());
   };
 

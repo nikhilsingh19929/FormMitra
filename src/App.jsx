@@ -248,6 +248,10 @@ export default function App() {
   const [proOpen, setProOpen] = useState(false);
   const [extNotice, setExtNotice] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [cameraShots, setCameraShots] = useState([]); // thumbnails of photos taken in this camera session
+  const pendingShotsRef = useRef(0);
+  const toolSigRef = useRef({}); // tool id -> signature of the files it last ran on (so switching tools never shows stale results)
+  const cameraTargetRef = useRef('aadhaar');
   const [aadhaarCropState, setAadhaarCropState] = useState(null); // { fileId, isPdf, canvas }
   const [croppedFileIds, setCroppedFileIds] = useState([]);
   const videoRef = useRef(null);
@@ -597,9 +601,11 @@ export default function App() {
 
   const openCamera = async (fallbackNativePicker) => {
     setJob((j) => ({ ...j, error: '' }));
+    cameraTargetRef.current = autoRouteRef.current ? 'aadhaar' : activeTool;
+    setCameraShots([]);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+        video: { facingMode: 'environment', width: { ideal: 2560 }, height: { ideal: 1440 } },
       });
       streamRef.current = stream;
       const track = stream.getVideoTracks?.()[0];
@@ -655,34 +661,53 @@ export default function App() {
     }
   };
 
-  const snapCamera = async () => {
-    if (imageCaptureRef.current?.takePhoto) {
-      try {
-        const photoBlob = await imageCaptureRef.current.takePhoto();
-        stopCamera();
-        setCameraOpen(false);
-        if (photoBlob) {
-          const file = new File([photoBlob], `camera-${Date.now()}.jpg`, { type: photoBlob.type || 'image/jpeg' });
-          handleIncomingFiles([file]);
+  // Takes a photo from the live preview and keeps the camera open, so several pages can be shot back to back.
+  // Photos are added to the tray instantly (no OCR is started until "Done"), so there is nothing to wait for.
+  const snapCamera = () => {
+    const video = videoRef.current;
+    if (!video || !video.videoWidth) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const thumb = (() => {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = Math.round((64 * canvas.height) / canvas.width);
+      c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.6);
+    })();
+    setCameraShots((prev) => [...prev, thumb]);
+    pendingShotsRef.current += 1;
+    canvas.toBlob(
+      (blob) => {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (!blob) {
+          pendingShotsRef.current -= 1;
           return;
         }
-      } catch {
-        // Fallback to video frame capture below
-      }
-    }
-    const video = videoRef.current;
-    if (!video) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+        const file = new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
+        intakeFiles([file], { targetTool: cameraTargetRef.current, source: 'camera', skipRun: true }).finally(() => {
+          pendingShotsRef.current -= 1;
+        });
+      },
+      'image/jpeg',
+      0.9
+    );
+  };
+
+  const closeCamera = async () => {
+    const shots = cameraShots.length;
     stopCamera();
     setCameraOpen(false);
-    canvas.toBlob((blob) => {
-      if (!blob) return;
-      const file = new File([blob], `camera-${Date.now()}.jpg`, { type: 'image/jpeg' });
-      handleIncomingFiles([file]);
-    }, 'image/jpeg', 0.92);
+    setCameraShots([]);
+    if (shots === 0) return;
+    // One single run for everything shot in this session, once the last photo has been stored.
+    for (let i = 0; i < 100 && pendingShotsRef.current > 0; i++) await new Promise((r) => setTimeout(r, 30));
+    await intakeQueueRef.current;
+    const tray = customerFilesRef.current;
+    if (tray.length) runSelectedAction(cameraTargetRef.current, tray);
   };
 
   /**
@@ -789,6 +814,7 @@ export default function App() {
       return;
     }
 
+    if (opts.skipRun) return; // camera session: one run when the camera is closed
     const targetedEntries = selectOnly ? newEntries : nextTray.filter((e) => nextSelectedIds.includes(e.id));
     runSelectedAction(targetTool, targetedEntries.length ? targetedEntries : nextTray);
   };
@@ -1075,7 +1101,10 @@ export default function App() {
 
   const handleSelectAction = (toolId) => {
     autoRouteRef.current = false;
+    autoRouteIntakeRef.current = false;
     setRouteNotice(null);
+    // A running ID read must not keep the screen busy (or jump to another tool) after the operator picked something else.
+    if (toolId !== 'aadhaar' && job.active) cancelJob();
     setActiveTool(toolId);
     if (toolId !== 'scanner' && isFullTabScanner) {
       setIsFullTabScanner(false);
@@ -1113,22 +1142,16 @@ export default function App() {
           }
         })();
       }
-      if (toolId === 'aadhaar' && !aadhaarState.data) {
-        runAadhaarPipeline(targetFiles);
-      } else if (toolId === 'photo' && !openedToolsRef.current.has('photo')) {
-        setPhotoTriggerKey((k) => k + 1);
-      } else if (toolId === 'pvc' && !openedToolsRef.current.has('pvc')) {
-        setPvcTriggerKey((k) => k + 1);
-      } else if (toolId === 'pdf' && !openedToolsRef.current.has('pdf')) {
-        setPdfTriggerKey((k) => k + 1);
-      } else if (toolId === 'note_excel' && !noteToolOpenedRef.current) {
-        // Already-opened tools keep their results when you come back; Re-Scan / new files re-run them.
-        setNoteTriggerKey((k) => k + 1);
-      }
+      // Run a tool only when the files it last saw differ from the files selected now. This replaces the old
+      // "first time only" checks, which showed old results for new photos after switching tools.
+      const sig = targetFiles.map((f) => f.id).join(',');
+      const stale = toolSigRef.current[toolId] !== sig;
+      if (stale && toolId !== 'scanner') runSelectedAction(toolId, targetFiles);
     }
   };
 
   const runSelectedAction = (toolId, tray) => {
+    toolSigRef.current[toolId] = tray.map((f) => f.id).join(',');
     if (toolId === 'aadhaar') {
       runAadhaarPipeline(tray);
     } else if (toolId === 'photo') {
@@ -1572,9 +1595,13 @@ export default function App() {
 
       // Not an ID? Open Note -> Excel instead (unless the operator has picked a tool meanwhile).
       const ID_TYPES = ['aadhaar', 'pan', 'passport', 'birth_certificate', 'passing_certificate'];
-      const anyIdFound =
-        ID_TYPES.includes(finalData?.docType) ||
-        latestPerEntryDocs.some((d) => ID_TYPES.includes(d?.docType));
+      // An ID needs an actual identifier. A handwritten page that merely defaults to "aadhaar" is not an ID.
+      const hasIdentity = (d) =>
+        Boolean(d) &&
+        ID_TYPES.includes(d.docType) &&
+        (['birth_certificate', 'passing_certificate'].includes(d.docType) ||
+          d.aadhaarNumber || d.panNumber || d.passportNumber || d.maskedAadhaar || (d.dob && d.name));
+      const anyIdFound = hasIdentity(finalData) || latestPerEntryDocs.some(hasIdentity);
       if (shouldAutoRoute && autoRouteRef.current && !anyIdFound) {
         setActiveTool('note_excel');
         setNoteTriggerKey((k) => k + 1);
@@ -1978,6 +2005,7 @@ export default function App() {
             onRunAadhaar={() => runAadhaarPipeline(customerFiles, null, aiEnabled, true)}
             onAdjustCrop={handleOpenAadhaarCrop}
             onSwitchDocType={handleSwitchDocType}
+            onOpenNote={() => handleSelectAction('note_excel')}
             onFill={handleTriggerFill}
             onUndo={handleUndoFill}
             isBusy={job.active}
@@ -2056,7 +2084,7 @@ export default function App() {
             lang={lang}
             customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
-            active={activeTool === 'note_excel'}
+            active={activeTool === 'note_excel' && !cameraOpen}
             mode={converterMode}
             setMode={setConverterMode}
             savedEditsByDocKey={noteEditsByDocKey}
@@ -2147,10 +2175,7 @@ export default function App() {
               <span className="text-sm font-extrabold text-[#0F172A]">{t.cameraTitle}</span>
               <button
                 type="button"
-                onClick={() => {
-                  stopCamera();
-                  setCameraOpen(false);
-                }}
+                onClick={closeCamera}
                 className="p-1.5 rounded-full bg-[#F1F5F9] text-[#0F172A] cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -2186,13 +2211,29 @@ export default function App() {
                 )}
               </div>
             )}
-            <button
-              type="button"
-              onClick={snapCamera}
-              className="w-full py-3.5 px-4 rounded-2xl bg-[#2563EB] text-white text-sm font-extrabold cursor-pointer"
-            >
-              {t.cameraCaptureBtn}
-            </button>
+            {cameraShots.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto px-1">
+                {cameraShots.map((src, i) => (
+                  <img key={i} src={src} alt={`Photo ${i + 1}`} className="h-10 w-auto rounded-md border border-[#CBD5E1] shrink-0" />
+                ))}
+              </div>
+            )}
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={snapCamera}
+                className="col-span-2 py-3.5 px-4 rounded-2xl bg-[#2563EB] text-white text-sm font-extrabold cursor-pointer active:scale-[0.98]"
+              >
+                {t.cameraCaptureBtn}{cameraShots.length > 0 ? ` (${cameraShots.length})` : ''}
+              </button>
+              <button
+                type="button"
+                onClick={closeCamera}
+                className="py-3.5 px-2 rounded-2xl bg-[#059669] text-white text-sm font-extrabold cursor-pointer active:scale-[0.98]"
+              >
+                {t.cameraDoneBtn || 'Done'}
+              </button>
+            </div>
           </div>
         </div>
       )}

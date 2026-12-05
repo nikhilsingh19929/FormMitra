@@ -196,3 +196,23 @@ test('content-hash OCR keys, intent inference, chunked SW/WA guards are wired cl
   assert.ok(swCode.includes('status: 503'));
   assert.ok(!readFileSync(join(process.cwd(), 'src/components/ScannerTool.jsx'), 'utf8').includes('scannerImportTrayBtn'));
 });
+
+import { measureToFeet, rowCheckReasons } from '../../src/utils/noteToTable.js';
+
+test('feet-inches sizes become decimal feet / square feet', () => {
+  assert.equal(measureToFeet(`58'-6"`), 58.5);
+  assert.equal(measureToFeet(`9'-6" x 2'-6"`), 23.75);
+  assert.equal(measureToFeet(`7' x 2'-9"`), 19.25);
+  assert.equal(measureToFeet(`5'x4'`), 20);
+  assert.equal(measureToFeet('600'), null);
+  assert.equal(measureToFeet(''), null);
+});
+
+test('row check flags wrong amounts and size/qty disagreement, accepts rate ranges', () => {
+  assert.deepEqual(rowCheckReasons({ item: 'wardrobe', measure: `58'-6"`, qty: 58.5, rateMin: 600, amount: 35100 }), []);
+  assert.deepEqual(rowCheckReasons({ item: 'a', qty: 23.75, rateMin: 550, amount: 13000 }), []); // rounded by the writer
+  assert.match(rowCheckReasons({ item: 'a', qty: 23.75, rateMin: 550, amount: 15000 })[0], /Written 15000, but 23.75 x 550 = 13063/);
+  assert.equal(rowCheckReasons({ item: 'a', qty: 10, rateMin: 500, rateMax: 600, amount: 5500 }).length, 0);
+  assert.match(rowCheckReasons({ item: 'a', measure: `9'-6" x 9'`, qty: 9, rateMin: 600, amount: 5400 })[0], /Size/);
+  assert.deepEqual(rowCheckReasons({ item: '', qty: null, rateMin: null }), ['Missing item name', 'Missing rate']);
+});

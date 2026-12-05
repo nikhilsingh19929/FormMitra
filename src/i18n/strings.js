@@ -54,6 +54,9 @@ export const STRINGS = {
     unknownDocTitle: 'Document Not Clearly Recognized',
     unknownDocSub: 'Reflections, tilt, or glare blurred key headers. Pick the card type once or verify against the card crop below.',
     unknownDocPrompt: 'Select document type once:',
+    notAnIdOpenNote: 'Not an ID card? Open in Note → Excel / Word',
+    cameraDoneBtn: 'Done',
+    aiRetryBtn: 'Retry with AI',
     switchTypeLabel: 'Card type:',
     typePanBtn: 'PAN Card',
     typeAadhaarBtn: 'Aadhaar',
@@ -126,7 +129,7 @@ export const STRINGS = {
     fillReloadTab: 'Refresh this portal tab once (F5) or click the FormMitra icon, then try again.',
     fillNoMatch: '0 matching fields found on this page — use Copy buttons.',
     cameraTitle: 'Point Camera at Document / Photo',
-    cameraCaptureBtn: 'Capture & Process Now',
+    cameraCaptureBtn: 'Take photo',
 
     // Document Fields
     fieldFullName: 'Full Name',
@@ -342,6 +345,9 @@ export const STRINGS = {
     unknownDocTitle: 'दस्तावेज़ स्पष्ट नहीं पहचाना गया',
     unknownDocSub: 'चमक या तिरछी फोटो से कार्ड टाइप समझ नहीं आया। नीचे से कार्ड चुनें या फोटो देखकर सही करें।',
     unknownDocPrompt: 'यह कौन सा दस्तावेज़ है? एक बार चुनें:',
+    notAnIdOpenNote: 'ID कार्ड नहीं है? Note → Excel / Word में खोलें',
+    cameraDoneBtn: 'पूरा हुआ',
+    aiRetryBtn: 'AI से फिर पढ़ें',
     switchTypeLabel: 'कार्ड प्रकार:',
     typePanBtn: 'पैन कार्ड (PAN)',
     typeAadhaarBtn: 'आधार कार्ड',
@@ -414,7 +420,7 @@ export const STRINGS = {
     fillReloadTab: 'कृपया इस पोर्टल टैब को एक बार Refresh (F5) करें या FormMitra आइकन दबाएं, फिर पुनः प्रयास करें।',
     fillNoMatch: 'इस पेज पर मिलते-जुलते बॉक्स नहीं मिले — ऊपर से कॉपी करके डालें।',
     cameraTitle: 'कार्ड या फोटो के सामने कैमरा रखें',
-    cameraCaptureBtn: 'फोटो खींचें और आगे बढ़ें',
+    cameraCaptureBtn: 'फोटो खींचें',
 
     // Document Fields
     fieldFullName: 'पूरा नाम',
