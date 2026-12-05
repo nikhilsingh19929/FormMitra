@@ -8,6 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
+import { mergePageMeta, rangeUpper } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
@@ -86,21 +87,17 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
       if (nums.length >= 3) {
         qty = nums[nums.length - 3];
         rateMin = nums[nums.length - 2];
-        rateMax = rateMin;
         amount = nums[nums.length - 1];
       } else if (nums.length === 2) {
         if (numCols[1].xCenter >= 0.72 && numCols[0].xCenter < 0.72) {
           rateMin = nums[0];
-          rateMax = nums[0];
           amount = nums[1];
         } else {
           qty = nums[0];
           rateMin = nums[1];
-          rateMax = nums[1];
         }
       } else if (nums.length === 1) {
         rateMin = nums[0];
-        rateMax = nums[0];
       }
     }
 
@@ -153,15 +150,12 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
     if (numMatches.length >= 3) {
       qty = numMatches[numMatches.length - 3];
       rateMin = numMatches[numMatches.length - 2];
-      rateMax = rateMin;
       amount = numMatches[numMatches.length - 1];
     } else if (numMatches.length === 2) {
       qty = numMatches[0];
       rateMin = numMatches[1];
-      rateMax = rateMin;
     } else if (numMatches.length === 1) {
       rateMin = numMatches[0];
-      rateMax = rateMin;
     }
   }
 
@@ -246,7 +240,7 @@ export function extractHeaderAndFooterMeta(lines = []) {
   }
 
   return {
-    header: { title: title || 'Quotation / Bill', date },
+    header: { title, date },
     footer: { phone, grandTotal },
   };
 }
@@ -510,14 +504,14 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
   const parsed = (await resp.json())?.data;
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
-    header: { title: parsed?.header?.title || 'Quotation / Bill', date: normalizeIndicDigits(parsed?.header?.date || '') },
+    header: { title: String(parsed?.header?.title || '').trim(), date: normalizeIndicDigits(parsed?.header?.date || '').trim() },
     rows: (parsed?.rows || []).map((r, i) => ({
       sr: Number(r.sr) || i + 1,
       item: String(r.item || '').trim(),
       unit: String(r.unit || '').trim(),
       qty: r.qty != null ? Number(r.qty) : null,
       rateMin: r.rateMin != null ? Number(r.rateMin) : null,
-      rateMax: r.rateMax != null ? Number(r.rateMax) : (r.rateMin != null ? Number(r.rateMin) : null),
+      rateMax: rangeUpper(r.rateMin, r.rateMax),
       amount: r.amount != null ? Number(r.amount) : null,
       flag: !r.item || r.rateMin == null,
       flagReason: !r.item ? 'Missing item name' : r.rateMin == null ? 'Missing rate' : '',
@@ -776,7 +770,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
 
   const allRows = [];
   const allBlocks = [];
-  const allRawLines = [];
+  const pageMetas = []; // one { header, footer } per page, in page order
   const pageReports = [];
   const pagePreviews = {}; // pageNum (global 1..N) -> dataUrl
   let globalPage = 0;
@@ -829,7 +823,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
             const { rows, docBlocks, rawLines } = linesToTableAndBlocks(dp.lines, globalPage, dp.width, dp.height);
             allRows.push(...rows);
             allBlocks.push(...docBlocks);
-            allRawLines.push(...rawLines);
+            pageMetas.push(extractHeaderAndFooterMeta(rawLines));
             pageReports.push({
               fileName: entry.name,
               pageNum: globalPage,
@@ -854,7 +848,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
             if (res.usedAi) usedAiAny = true;
             allRows.push(...(res.rows || []));
             allBlocks.push(...(res.docBlocks || []));
-            allRawLines.push(...(res.rawLines || []));
+            pageMetas.push({ header: res.header, footer: res.footer });
             pageReports.push({
               fileName: entry.name,
               pageNum: globalPage,
@@ -899,7 +893,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       if (res.usedAi) usedAiAny = true;
       allRows.push(...(res.rows || []));
       allBlocks.push(...(res.docBlocks || []));
-      allRawLines.push(...(res.rawLines || []));
+      pageMetas.push({ header: res.header, footer: res.footer });
       pageReports.push({
         fileName: entry.name,
         pageNum: globalPage,
@@ -921,7 +915,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
   }
 
   const renumberedRows = allRows.map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
-  const meta = extractHeaderAndFooterMeta(allRawLines);
+  const meta = mergePageMeta(pageMetas);
   const totals = validateTableTotals(renumberedRows, meta.footer);
 
   return {

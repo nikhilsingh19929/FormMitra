@@ -24,6 +24,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
+import { noteFileName } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 
 const blocksToText = (blocks = []) =>
@@ -50,7 +51,7 @@ export default function NoteExcelTool({
   };
 
   const [docKey, setDocKey] = useState('');
-  const [header, setHeader] = useState({ title: 'Quotation / Bill', date: '' });
+  const [header, setHeader] = useState({ title: '', date: '' });
   const [rows, setRows] = useState([]);
   const [docBlocks, setDocBlocks] = useState([]);
   const [footer, setFooter] = useState({ phone: '', grandTotal: '' });
@@ -84,7 +85,7 @@ export default function NoteExcelTool({
     rawResultRef.current = raw;
     const savedEdit = overrideEdits || savedEditsByDocKey[currentDocKey] || null;
 
-    setHeader(savedEdit?.header || raw.header || { title: activeMode === 'word' ? 'Extracted Document' : 'Quotation / Bill', date: '' });
+    setHeader(savedEdit?.header || raw.header || { title: '', date: '' });
     setRows(savedEdit?.rows || raw.rows || []);
     setDocBlocks(savedEdit?.docBlocks || raw.docBlocks || []);
     setWordText(blocksToText(savedEdit?.docBlocks || raw.docBlocks || []));
@@ -123,7 +124,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v3',
+        kind: 'doc-structured-v4',
       }),
     };
   };
@@ -202,7 +203,7 @@ export default function NoteExcelTool({
       if (i !== idx) return r;
       const next = { ...r, [field]: value };
       const rateMin = next.rateMin === '' || next.rateMin == null ? null : Number(next.rateMin);
-      const rateMax = next.rateMax === '' || next.rateMax == null ? rateMin : Number(next.rateMax);
+      const rateMax = next.rateMax === '' || next.rateMax == null ? null : Number(next.rateMax);
       const qty = next.qty === '' || next.qty == null ? null : Number(next.qty);
       const amount = next.amount === '' || next.amount == null ? null : Number(next.amount);
       const reasons = [];
@@ -268,16 +269,17 @@ export default function NoteExcelTool({
     };
     try {
       if (kind === 'xlsx') {
-        const { blob } = exportTableToXlsx(payload);
-        downloadBlob(blob, `FormMitra-Table-${Date.now()}.xlsx`);
+        setBusyMsg('Building Excel (.xlsx)…');
+        const { blob } = await exportTableToXlsx(payload);
+        downloadBlob(blob, noteFileName(header, 'xlsx'));
       } else if (kind === 'docx') {
         setBusyMsg('Building editable Word (.docx)…');
         const { blob } = await exportTableToDocx(payload);
-        downloadBlob(blob, `FormMitra-${activeMode === 'word' ? 'Document' : 'Table'}-${Date.now()}.docx`);
+        downloadBlob(blob, noteFileName(header, 'docx', activeMode === 'word' ? 'Document' : 'Table'));
       } else if (kind === 'pdf') {
         setBusyMsg('Embedding Devanagari font & building PDF…');
         const { blob } = await exportTableToPdf(payload);
-        downloadBlob(blob, `FormMitra-${activeMode === 'word' ? 'Document' : 'Table'}-${Date.now()}.pdf`);
+        downloadBlob(blob, noteFileName(header, 'pdf', activeMode === 'word' ? 'Document' : 'Table'));
       }
     } catch (err) {
       setErrorMsg(err?.message || `Failed to export ${kind.toUpperCase()}`);
@@ -441,6 +443,7 @@ export default function NoteExcelTool({
                   <input
                     type="text"
                     value={header.title || ''}
+                    placeholder="No heading found - type one"
                     onChange={(e) => {
                       const nextH = { ...header, title: e.target.value };
                       setHeader(nextH);

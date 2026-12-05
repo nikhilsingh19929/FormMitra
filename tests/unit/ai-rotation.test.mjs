@@ -28,11 +28,12 @@ test('round robin rotates keys and fails over on 429 / bad output', async () => 
     used.push(opt.headers['x-goog-api-key'] || opt.headers.Authorization);
     return used.length === 1 ? { ok: false, status: 429, headers: new Headers() } : url.includes('groq') ? chatOk : geminiOk;
   };
-  const r1 = await handleReadNote(req(), ENV, fetchImpl);
+  const rr = { ...ENV, AI_ROTATION: 'round_robin' };
+  const r1 = await handleReadNote(req(), rr, fetchImpl);
   assert.equal(r1.status, 200);
   assert.equal(used[0], 'g1');
   assert.equal(used[1], 'g2'); // g1 rate-limited -> next key
-  const r2 = await handleReadNote(req(), ENV, fetchImpl);
+  const r2 = await handleReadNote(req(), rr, fetchImpl);
   assert.equal(r2.json.ok, true);
   assert.notEqual(used.at(-1), 'g1'); // g1 is cooling down
 });
@@ -72,4 +73,26 @@ test('document endpoint validates images, rotates, and returns the document JSON
   const r = await handleReadDocument({ ...base, body: { images: [img, img] } }, ENV, ok);
   assert.equal(r.status, 200);
   assert.equal(r.json.docType, 'pan');
+});
+
+test('default is failover from the first key, with low Gemini thinking for notes only', async () => {
+  resetRotationState();
+  const sent = [];
+  const fetchImpl = async (url, opt) => { sent.push({ key: opt.headers['x-goog-api-key'], body: JSON.parse(opt.body) }); return geminiOk; };
+  await handleReadNote(req(), ENV, fetchImpl);
+  await handleReadNote(req(), ENV, fetchImpl);
+  assert.deepEqual(sent.map((s) => s.key), ['g1', 'g1']);
+  assert.equal(sent[0].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.3', body: { images: ['data:image/jpeg;base64,AAAA'] } }, ENV, fetchImpl);
+  assert.equal(sent[2].body.generationConfig.thinkingConfig, undefined);
+});
+
+test('each failed attempt is logged with provider and error, without the key', async (t) => {
+  resetRotationState();
+  const lines = [];
+  t.mock.method(console, 'warn', (m) => lines.push(m));
+  const env = { ...ENV, GEMINI_API_KEYS: 'secretkey123' };
+  const fetchImpl = async (url) => (url.includes('groq') ? chatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
+  assert.equal((await handleReadNote(req(), env, fetchImpl)).json.provider, 'groq');
+  assert.match(lines[0], /gemini#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
 });

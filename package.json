@@ -21,6 +21,7 @@
     "@tesseract.js-data/eng": "^1.0.0",
     "@tesseract.js-data/hin": "^1.0.0",
     "docx": "^9.16.2",
+    "exceljs": "^4.4.0",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.469.0",
     "onnxruntime-web": "^1.31.1",
@@ -29,8 +30,7 @@
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tesseract.js": "^7.0.0",
-    "xlsx": "^0.18.5"
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.0.0",

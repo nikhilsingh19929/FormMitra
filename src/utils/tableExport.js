@@ -5,7 +5,6 @@
  * - PDF (.pdf): Unicode Devanagari-safe PDF (`NotoSansDevanagari-Regular.ttf` via `@pdf-lib/fontkit` + `StandardFonts.Helvetica`) supporting both Word blocks and Excel tables.
  */
 
-import * as XLSX from 'xlsx';
 import {
   BorderStyle,
   Document,
@@ -21,6 +20,7 @@ import {
 } from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { noteDetailsLine, rangeUpper } from './noteMeta.js';
 
 
 const DOCX_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' };
@@ -76,89 +76,96 @@ function toFiniteNumOrEmpty(val) {
   return Number.isFinite(n) ? n : '';
 }
 
-function makeExcelCell(val, forceText = false) {
-  if (val === '' || val == null) return { t: 's', v: '' };
-  if (!forceText && typeof val === 'number' && Number.isFinite(val)) {
-    return { t: 'n', v: val, z: '#,##0.##' };
-  }
-  return { t: 's', v: String(val), z: '@' };
-}
-
 /**
- * Exports `{ header, rows, footer }` to an Excel `.xlsx` buffer & Blob.
- * Quantities, rates, and amounts become true numeric cells; phones and identifiers stay formatted as text (`@`).
+ * Exports `{ header, rows, footer }` to an Excel `.xlsx` buffer & Blob (ExcelJS):
+ * bold merged heading, bold shaded column row, frozen top rows, wrapped text and column widths.
+ * Quantities, rates, and amounts become true numeric cells; phones and identifiers stay text.
  */
-export function exportTableToXlsx({ header = {}, rows = [], footer = {}, includeFormulas = false }) {
-  const aoa = [];
-  if (header.title || header.date) {
-    // Title spans A:F (merged), date sits in G, so data rows keep their original positions.
-    aoa.push([
-      makeExcelCell(header.title || 'Quotation / Bill', true),
-      makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true),
-      makeExcelCell(header.date ? `Date: ${header.date}` : '', true),
-    ]);
-    aoa.push([]);
-  }
+export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, includeFormulas = false }) {
+  // Loaded on demand so the Excel library is only downloaded when someone exports.
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  let sheetName = (header.title || '').replace(/[\\/?*\[\]:]/g, '').slice(0, 31).replace(/^['\s]+|['\s]+$/g, '') || 'Quotation';
+  if (sheetName.toLowerCase() === 'history') sheetName = 'Quotation'; // reserved by Excel
+  const ws = wb.addWorksheet(sheetName, { pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 } });
+  const widths = [6, 44, 10, 10, 12, 12, 14];
+  ws.columns = widths.map((width) => ({ width }));
 
-  const headerRowIdx = aoa.length;
-  aoa.push(['#', 'Item', 'Unit', 'Qty', 'Rate From', 'Rate To', 'Amount'].map((h) => makeExcelCell(h, true)));
+  const thin = { style: 'thin', color: { argb: 'FF94A3B8' } };
+  const border = { top: thin, left: thin, bottom: thin, right: thin };
 
-  const firstDataExcelRow = headerRowIdx + 2; // 1-indexed in Excel
+  // Heading, then date and phone, each merged across A:G at the top of the sheet.
+  const topLines = [header.title, noteDetailsLine(header, footer)].filter(Boolean);
+  topLines.forEach((line, i) => {
+    const rowNum = i + 1;
+    ws.mergeCells(rowNum, 1, rowNum, 7);
+    const cell = ws.getCell(rowNum, 1);
+    const isTitle = Boolean(header.title) && i === 0;
+    cell.value = String(line);
+    cell.font = { bold: true, size: isTitle ? 14 : 11 };
+    cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    // Excel does not auto-fit merged cells, so give a long heading extra height.
+    if (isTitle) ws.getRow(rowNum).height = 22 * Math.max(1, Math.ceil(String(line).length / 75));
+  });
+
+  const headerRowNum = topLines.length ? 3 : 1;
+  ['#', 'Item', 'Unit', 'Qty', 'Rate From', 'Rate To', 'Amount'].forEach((label, c) => {
+    const cell = ws.getCell(headerRowNum, c + 1);
+    cell.value = label;
+    cell.font = { bold: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE2E8F0' } };
+    cell.alignment = { vertical: 'middle', wrapText: true };
+    cell.border = border;
+  });
+
+  const writeRow = (rowNum, values, { bold = false } = {}) => {
+    values.forEach((value, c) => {
+      const cell = ws.getCell(rowNum, c + 1);
+      if (value !== '') cell.value = value;
+      const num = typeof value === 'number' ? value : value?.result;
+      if (typeof num === 'number') cell.numFmt = Number.isInteger(num) ? '#,##0' : '#,##0.00';
+      cell.alignment = { vertical: 'top', wrapText: true };
+      cell.border = border;
+      if (bold) cell.font = { bold: true };
+    });
+  };
+
+  const firstDataRow = headerRowNum + 1;
   rows.forEach((r, i) => {
-    const excelRowNum = firstDataExcelRow + i;
+    const rowNum = firstDataRow + i;
     const srVal = toFiniteNumOrEmpty(r.sr ?? i + 1);
     const qtyVal = toFiniteNumOrEmpty(r.qty);
     const rateMinVal = toFiniteNumOrEmpty(r.rateMin);
-    const rateMaxVal = toFiniteNumOrEmpty(r.rateMax);
     const amtVal = toFiniteNumOrEmpty(r.amount);
-
-    let amtCell = makeExcelCell(amtVal);
+    let amount = amtVal;
     if (includeFormulas && qtyVal !== '' && rateMinVal !== '') {
-      amtCell = { t: 'n', v: typeof amtVal === 'number' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)), f: `D${excelRowNum}*E${excelRowNum}` };
+      amount = { formula: `D${rowNum}*E${rowNum}`, result: amtVal !== '' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)) };
     }
-
-    aoa.push([
-      makeExcelCell(srVal === '' ? i + 1 : srVal),
-      makeExcelCell(r.item || '', true),
-      makeExcelCell(r.unit || '', true),
-      makeExcelCell(qtyVal),
-      makeExcelCell(rateMinVal),
-      makeExcelCell(rateMaxVal),
-      amtCell,
+    writeRow(rowNum, [
+      srVal === '' ? i + 1 : srVal,
+      String(r.item || ''),
+      String(r.unit || ''),
+      qtyVal,
+      rateMinVal,
+      toFiniteNumOrEmpty(rangeUpper(r.rateMin, r.rateMax)),
+      amount,
     ]);
   });
 
-  if (footer.grandTotal != null && footer.grandTotal !== '' || footer.phone) {
+  const lastDataRow = firstDataRow + Math.max(0, rows.length - 1);
+  if (footer.grandTotal != null && footer.grandTotal !== '') {
     const gtVal = toFiniteNumOrEmpty(footer.grandTotal);
-    const lastDataExcelRow = firstDataExcelRow + Math.max(0, rows.length - 1);
-    const sumCell =
-      includeFormulas && rows.length > 0
-        ? { t: 'n', v: typeof gtVal === 'number' ? gtVal : 0, f: `SUM(G${firstDataExcelRow}:G${lastDataExcelRow})` }
-        : makeExcelCell(gtVal);
-
-    aoa.push([
-      makeExcelCell('', true),
-      makeExcelCell(footer.phone ? `Phone: ${footer.phone}` : 'Grand Total', true),
-      makeExcelCell('', true),
-      makeExcelCell('', true),
-      makeExcelCell('', true),
-      makeExcelCell('Total', true),
-      sumCell,
-    ]);
+    const total = includeFormulas && rows.length > 0
+      ? { formula: `SUM(G${firstDataRow}:G${lastDataRow})`, result: typeof gtVal === 'number' ? gtVal : 0 }
+      : gtVal;
+    writeRow(firstDataRow + rows.length, ['', 'Grand Total', '', '', '', 'Total', total], { bold: true });
   }
 
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  if (headerRowIdx > 0) {
-    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }];
-  }
-  ws['!autofilter'] = { ref: `A${headerRowIdx + 1}:G${headerRowIdx + 1 + Math.max(rows.length, 1)}` };
-  ws['!cols'] = [{ wch: 6 }, { wch: 36 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 14 }];
-  const wb = XLSX.utils.book_new();
-  const sheetName = (header.title || 'Quotation').replace(/[\\/?*\[\]:]/g, '').slice(0, 31) || 'Quotation';
-  XLSX.utils.book_append_sheet(wb, ws, sheetName);
+  ws.views = [{ state: 'frozen', ySplit: headerRowNum }];
+  ws.autoFilter = `A${headerRowNum}:G${Math.max(lastDataRow, firstDataRow)}`;
+  ws.pageSetup.printTitlesRow = `${headerRowNum}:${headerRowNum}`;
 
-  const arrayOut = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-  const bytes = new Uint8Array(arrayOut);
+  const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
   return {
     bytes,
     blob: new Blob([bytes], {
@@ -185,14 +192,13 @@ export async function exportDocumentToDocx({ header = {}, docBlocks = [], footer
       children: [new Paragraph({ children: [makeRun(text, { bold, size: 20 })] })],
     });
 
-  const children = [
-    new Paragraph({
-      heading: HeadingLevel.HEADING_1,
-      children: [makeRun(header.title || 'Extracted Document', { bold: true, size: 30 })],
-    }),
-  ];
-  if (header.date) {
-    children.push(new Paragraph({ children: [makeRun(`Date: ${header.date}`, { size: 20 })] }));
+  const children = [];
+  if (header.title) {
+    children.push(new Paragraph({ heading: HeadingLevel.HEADING_1, children: [makeRun(header.title, { bold: true, size: 30 })] }));
+  }
+  const details = noteDetailsLine(header, footer);
+  if (details) {
+    children.push(new Paragraph({ children: [makeRun(details, { size: 20 })] }));
   }
 
   for (const blk of docBlocks || []) {
@@ -216,10 +222,6 @@ export async function exportDocumentToDocx({ header = {}, docBlocks = [], footer
     } else if (blk.text) {
       children.push(new Paragraph({ children: [makeRun(blk.text, { size: 22 })] }));
     }
-  }
-
-  if (footer.phone) {
-    children.push(new Paragraph({ children: [makeRun(`Phone: ${footer.phone}`, { size: 20 })] }));
   }
 
   const doc = new Document({ sections: [{ children }] });
@@ -258,20 +260,18 @@ export async function exportTableToDocx({ header = {}, rows = [], docBlocks = []
     ...rows.map((r, i) => [String(r.sr ?? i + 1), r.item || '', r.unit || '', r.qty != null ? String(r.qty) : '', formatRateCell(r), r.amount != null ? String(r.amount) : '']),
   ];
 
-  const children = [
-    new Paragraph({ children: [makeRun(header.title || 'Quotation / Bill', { bold: true, size: 28 })] }),
-  ];
-  if (header.date) {
-    children.push(new Paragraph({ children: [makeRun(`Date: ${header.date}`, { size: 20 })] }));
+  const children = [];
+  if (header.title) {
+    children.push(new Paragraph({ heading: HeadingLevel.HEADING_1, children: [makeRun(header.title, { bold: true, size: 28 })] }));
+  }
+  const details = noteDetailsLine(header, footer);
+  if (details) {
+    children.push(new Paragraph({ children: [makeRun(details, { size: 20 })] }));
   }
   children.push(docxTable(matrix));
   if (footer.grandTotal != null && footer.grandTotal !== '') {
     children.push(new Paragraph({ children: [makeRun(`Grand Total: ${footer.grandTotal}`, { bold: true, size: 22 })] }));
   }
-  if (footer.phone) {
-    children.push(new Paragraph({ children: [makeRun(`Phone: ${footer.phone}`, { size: 20 })] }));
-  }
-
   const doc = new Document({ sections: [{ children }] });
   const ab = await Packer.toArrayBuffer(doc);
   const bytes = new Uint8Array(ab);
@@ -322,10 +322,16 @@ export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [],
     }
   };
 
-  drawTextLine(header.title || (mode === 'word' ? 'Extracted Document' : 'Quotation / Bill'), 40, 16);
-  y -= 20;
-  if (header.date) {
-    drawTextLine(`Date: ${header.date}`, 40, 10, rgb(0.28, 0.33, 0.41));
+  if (header.title) {
+    pdfDoc.setTitle(String(header.title), { showInWindowTitleBar: true });
+    // Shrink a long heading so it stays on the page.
+    const titleWidth = devFont.widthOfTextAtSize(String(header.title).replace(/[^\x20-\x7E\u0900-\u097F]/g, ' '), 16);
+    drawTextLine(header.title, 40, Math.min(16, (16 * (pageW - 80)) / Math.max(1, titleWidth)));
+    y -= 20;
+  }
+  const details = noteDetailsLine(header, footer);
+  if (details) {
+    drawTextLine(details, 40, 10, rgb(0.28, 0.33, 0.41));
     y -= 18;
   }
 
@@ -378,10 +384,6 @@ export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [],
   y -= 8;
   if (footer.grandTotal != null && footer.grandTotal !== '') {
     drawTextLine(`Grand Total: ${footer.grandTotal}`, 40, 12);
-    y -= 16;
-  }
-  if (footer.phone) {
-    drawTextLine(`Phone: ${footer.phone}`, 40, 10, rgb(0.28, 0.33, 0.41));
   }
 
   const bytes = await pdfDoc.save();

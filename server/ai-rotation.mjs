@@ -3,7 +3,7 @@
  * Secrets live ONLY in server environment variables (never VITE_*). See .env.example.
  *
  * Each provider accepts a comma-separated list of keys, e.g. GROQ_API_KEYS=key1,key2.
- * Requests rotate across every configured key (round robin) and fail over on quota,
+ * Requests start at the first configured key and fail over (AI_ROTATION=round_robin spreads load) on quota,
  * auth, timeout or bad-output errors, cooling down keys that just failed.
  */
 
@@ -11,7 +11,8 @@ const PROMPT = [
   'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
   '{"header":{"title":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
-  'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin=rateMax.',
+  'header.title is the heading exactly as written on the note, in its own language ("" if there is none; never make one up). Put the written date in header.date and any phone number in footer.phone.',
+  'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
   'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
   'Do not invent rows or values; use null/"" when unreadable. Return JSON only.',
 ].join('\n');
@@ -28,10 +29,10 @@ const DOC_PROMPT = [
 
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
-  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', jsonMode: true },
   openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-3.8-flash' },
   nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
-  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-4-Maverick-17B-128E-Instruct' },
+  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'gemma-4-31B-it' },
   cloudflare: {
     base: (env) => `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID || '')}/ai/v1`,
     model: '@cf/meta/llama-3.2-11b-vision-instruct',
@@ -48,7 +49,7 @@ const ENV_KEYS = {
   cloudflare: ['CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_API_TOKEN'],
 };
 
-const DEFAULT_ORDER = 'gemini,openai,openrouter,sambanova,groq,nvidia,cloudflare';
+const DEFAULT_ORDER = 'gemini,groq,openrouter,sambanova,nvidia,cloudflare,openai';
 const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
 
 export function resetRotationState() {
@@ -124,9 +125,12 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
       contents: [{ parts: [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))] }],
       // Gemini 3.x models think by default and reject thinkingBudget:0 on some tiers, so only the older 2.5 line gets it.
       // Thinking tokens count toward maxOutputTokens, so 3.x gets extra headroom to avoid truncated JSON.
+      // Note reading asks 3.x for "low" thinking (the default is "medium"); Google also advises dropping temperature there.
       generationConfig: model.startsWith('gemini-2.5')
         ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } }
-        : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
+        : task.thinkingLevel && model.startsWith('gemini-3')
+          ? { responseMimeType: 'application/json', maxOutputTokens: 8192, thinkingConfig: { thinkingLevel: task.thinkingLevel } }
+          : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
     };
   } else {
     const cfg = OPENAI_COMPAT[entry.provider];
@@ -139,6 +143,7 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } }))] }],
     };
     if (cfg.jsonMode) body.response_format = { type: 'json_object' };
+    if (entry.provider === 'groq' && model.startsWith('qwen/')) body.reasoning_effort = 'none';
   }
 
   let resp;
@@ -149,7 +154,11 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
   }
   if (!resp.ok) {
     const ra = Number(resp.headers?.get?.('retry-after'));
-    throw new ProviderError(`HTTP ${resp.status}`, { status: resp.status, retryAfterMs: Number.isFinite(ra) ? ra * 1000 : 0 });
+    let detail = '';
+    try {
+      detail = String(await resp.text()).split(entry.key).join('[key]').replace(/\b(sk|gsk|AIza)[\w*-]{6,}/g, '[key]').replace(/\s+/g, ' ').trim().slice(0, 200);
+    } catch { /* no error body */ }
+    throw new ProviderError(`HTTP ${resp.status}${detail ? ` ${detail}` : ''}`, { status: resp.status, retryAfterMs: Number.isFinite(ra) ? ra * 1000 : 0 });
   }
   const json = await resp.json();
   const text = entry.provider === 'gemini'
@@ -164,7 +173,8 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
 
 function cooldownFor(err) {
   if (err.status === 401 || err.status === 403) return 60 * 60 * 1000; // bad / revoked key
-  if (err.status === 402) return 60 * 60 * 1000; // out of credit
+  if (err.status === 402 || /insufficient_quota/.test(err.message)) return 60 * 60 * 1000; // out of credit
+  if (err.status === 404) return 60 * 60 * 1000; // wrong or retired model name
   if (err.status === 429) return Math.min(Math.max(err.retryAfterMs, 60_000), 10 * 60_000);
   if (err.status >= 500 || err.status === 0) return 30_000;
   return 15_000;
@@ -174,9 +184,9 @@ function cooldownFor(err) {
 async function runWithRotation(task, env, fetchImpl) {
   const pool = buildPool(env);
   if (!pool.length) return { ok: false, status: 503, error: 'AI reader is not configured' };
-  const mode = (env.AI_ROTATION || 'round_robin').toLowerCase();
+  const mode = (env.AI_ROTATION || 'failover').toLowerCase();
   const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || 4, pool.length));
-  const timeoutMs = Number(env.AI_ATTEMPT_TIMEOUT_MS) || 20_000;
+  const timeoutMs = Number(env.AI_ATTEMPT_TIMEOUT_MS) || task.timeoutMs || 20_000;
   const now = Date.now();
   const start = mode === 'failover' ? 0 : state.cursor++ % pool.length;
 
@@ -186,12 +196,16 @@ async function runWithRotation(task, env, fetchImpl) {
     const entry = pool[(start + step) % pool.length];
     if ((state.cooldown.get(entry.id) || 0) > now) continue;
     attempts++;
+    const label = `${task.name} ${entry.id} ${modelFor(entry.provider, env)}`;
+    const startedAt = Date.now();
     try {
       const data = await callProvider(entry, task, env, fetchImpl, timeoutMs);
+      console.log(`[ai-rotation] ${label} ok in ${Date.now() - startedAt}ms`);
       return { ok: true, status: 200, provider: entry.provider, data };
     } catch (err) {
       state.cooldown.set(entry.id, Date.now() + cooldownFor(err));
       tried.push(`${entry.id}:${err.message}`);
+      console.warn(`[ai-rotation] ${label} failed after ${Date.now() - startedAt}ms: ${err.message}`);
     }
   }
   console.warn('[ai-rotation] all attempts failed:', tried.join(' | ') || 'every key cooling down');
@@ -234,11 +248,11 @@ function rateLimited(ip, env) {
 }
 
 export function readNoteWithRotation({ image, mime }, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson }, env, fetchImpl);
+  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 12_000, thinkingLevel: 'low' }, env, fetchImpl);
 }
 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ prompt: DOC_PROMPT, images, parse: parseDocumentJson }, env, fetchImpl);
+  return runWithRotation({ name: 'document', prompt: DOC_PROMPT, images, parse: parseDocumentJson }, env, fetchImpl);
 }
 
 /** Framework-neutral request handler (used by api/read-note.js and the tests). */

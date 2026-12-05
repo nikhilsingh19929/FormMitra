@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 import {
   extractHeaderAndFooterMeta,
   parseQuotationRow,
@@ -27,7 +27,7 @@ test('parseQuotationRow handles quotation rate ranges, units, Devanagari digits,
   assert.equal(lsRow.sr, 2);
   assert.equal(lsRow.unit, 'L/S');
   assert.equal(lsRow.rateMin, 2500);
-  assert.equal(lsRow.rateMax, 2500);
+  assert.equal(lsRow.rateMax, null);
   assert.equal(lsRow.flag, false);
 
   const hindiNumRow = parseQuotationRow('३. प्लाईवुड दरवाजा नग ४ १२०० ४८००', 3);
@@ -154,17 +154,22 @@ test('exportTableToXlsx emits true numeric cells, text phones/codes, formulas, a
     includeFormulas: true,
   };
 
-  const xlsx = exportTableToXlsx(tableData);
+  const xlsx = await exportTableToXlsx(tableData);
   assert.ok(xlsx.bytes.length > 500);
-  const wb = XLSX.read(xlsx.bytes, { type: 'array' });
-  const ws = wb.Sheets[wb.SheetNames[0]];
-  // Row 4 in AOA (title, blank, header, data): D4=qty (number), E4=rate (number), G4=formula + number
-  assert.equal(ws.D4.t, 'n');
-  assert.equal(ws.D4.v, 10);
-  assert.equal(ws.G4.f, 'D4*E4');
-  // Phone row keeps string format so spreadsheet never converts phone to scientific notation
-  assert.equal(ws.B5.t, 's');
-  assert.match(ws.B5.v, /9820112233/);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(xlsx.bytes));
+  const ws = wb.worksheets[0];
+  // Rows: heading, date/phone, column names, data
+  assert.equal(ws.getCell('A1').value, 'अनुमान बिल - Shree Ganesh');
+  assert.equal(ws.getCell('A1').font.bold, true);
+  assert.equal(ws.getCell('G1').master.address, 'A1');
+  // Phone stays text under the heading, so it never turns into scientific notation
+  assert.match(ws.getCell('A2').value, /14\/02\/2026.*9820112233/);
+  assert.equal(ws.getCell('A3').font.bold, true);
+  assert.equal(ws.views[0].ySplit, 3);
+  assert.equal(ws.getCell('D4').value, 10);
+  assert.equal(ws.getCell('F4').value, 650);
+  assert.equal(ws.getCell('G4').value.formula, 'D4*E4');
 
   const docx = await exportTableToDocx(tableData);
   assert.ok(docx.bytes.length > 500);
