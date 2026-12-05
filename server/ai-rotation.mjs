@@ -9,9 +9,11 @@
 
 const PROMPT = [
   'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
-  '{"header":{"title":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
+  '{"header":{"invocation":"","title":"","subtitle":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
-  'header.title is the heading exactly as written on the note, in its own language ("" if there is none; never make one up). Put the written date in header.date and any phone number in footer.phone.',
+  'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
+  'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
+  'Put the written date in header.date and any phone number in footer.phone. footer.grandTotal only when a total is written.',
   'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
   'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
   'Do not invent rows or values; use null/"" when unreadable. Return JSON only.',

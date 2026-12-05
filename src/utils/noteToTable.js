@@ -8,7 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { mergePageMeta, rangeUpper } from './noteMeta.js';
+import { mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
@@ -504,7 +504,12 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
   const parsed = (await resp.json())?.data;
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
-    header: { title: String(parsed?.header?.title || '').trim(), date: normalizeIndicDigits(parsed?.header?.date || '').trim() },
+    header: splitInvocation({
+      invocation: parsed?.header?.invocation,
+      title: parsed?.header?.title,
+      subtitle: parsed?.header?.subtitle,
+      date: normalizeIndicDigits(parsed?.header?.date || '').trim(),
+    }),
     rows: (parsed?.rows || []).map((r, i) => ({
       sr: Number(r.sr) || i + 1,
       item: String(r.item || '').trim(),
@@ -610,8 +615,8 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
         pageNum,
-        cropUrl: rowCrops[i]?.cropUrl || '',
-        bbox: rowCrops[i] ? { x0: 0, y0: rowCrops[i].y0 / h, x1: 1, y1: rowCrops[i].y1 / h } : null,
+        cropUrl: '', // the AI does not say where a row is on the page, so no photo strip is guessed
+        bbox: null,
       }));
       const fmtRate = (r) =>
         r.rateMin == null ? '' : r.rateMax != null && r.rateMax !== r.rateMin ? `${r.rateMin} TO ${r.rateMax}/-` : `${r.rateMin}/-`;

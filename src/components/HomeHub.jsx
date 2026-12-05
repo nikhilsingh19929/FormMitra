@@ -235,12 +235,12 @@ export default function WorkspaceTop({
                   {[
                     { id: 'aadhaar', mode: null, label: t.intentReadId || 'Read ID' },
                     { id: 'scanner', mode: null, label: t.intentScannedPdf || 'Scanned PDF' },
-                    { id: 'note_excel', mode: 'excel', label: t.intentExcelTable || 'Excel Table' },
-                    { id: 'note_excel', mode: 'word', label: t.intentEditableWord || 'Editable Word' },
+                    // One chip only: the Note tool has its own Excel / Word switch.
+                    { id: 'note_excel', mode: suggestedIntent.mode || 'excel', label: 'Excel / Word' },
                   ].map((opt) => {
                     const isSuggested =
                       suggestedIntent.toolId === opt.id &&
-                      (!opt.mode || suggestedIntent.mode === opt.mode);
+                      (!opt.mode || !suggestedIntent.mode || suggestedIntent.mode === opt.mode);
                     return (
                       <button
                         key={`${opt.id}-${opt.mode || 'default'}`}

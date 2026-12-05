@@ -24,7 +24,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
-import { noteFileName } from '../utils/noteMeta';
+import { computeTotals, noteFileName } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 
 const blocksToText = (blocks = []) =>
@@ -32,6 +32,16 @@ const blocksToText = (blocks = []) =>
     .map((b) => (b.type === 'table' ? (b.rows || []).map((r) => r.filter(Boolean).join('  ')).join('\n') : b.text || ''))
     .filter((t) => t !== '')
     .join('\n');
+
+const REVIEW_COLUMNS = [
+  ['sr', '#', 'w-9'],
+  ['item', 'Item', 'w-[190px]'],
+  ['unit', 'Unit', 'w-12'],
+  ['qty', 'Qty', 'w-11'],
+  ['rateMin', 'Rate', 'w-16'],
+  ['rateMax', 'To', 'w-16'],
+  ['amount', 'Amount', 'w-16'],
+];
 
 export default function NoteExcelTool({
   t,
@@ -59,6 +69,13 @@ export default function NoteExcelTool({
   const [pagePreviews, setPagePreviews] = useState({});
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
+  const [downloadLang, setDownloadLang] = useState(() => {
+    try { return localStorage.getItem('fm_note_download_lang') === 'hi' ? 'hi' : 'en'; } catch { return 'en'; }
+  });
+  const changeDownloadLang = (value) => {
+    setDownloadLang(value);
+    try { localStorage.setItem('fm_note_download_lang', value); } catch { /* storage blocked */ }
+  };
 
   const [wordText, setWordText] = useState('');
   const [busyMsg, setBusyMsg] = useState('');
@@ -124,7 +141,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v4',
+        kind: 'doc-structured-v5',
       }),
     };
   };
@@ -266,6 +283,7 @@ export default function NoteExcelTool({
       footer: parsedFooter,
       mode: activeMode,
       includeFormulas,
+      lang: downloadLang,
     };
     try {
       if (kind === 'xlsx') {
@@ -287,6 +305,8 @@ export default function NoteExcelTool({
       setBusyMsg('');
     }
   };
+
+  const totals = computeTotals(rows, parsedFooter);
 
   const activePreviewPageNum = focusedEvidence?.pageNum || Number(Object.keys(pagePreviews)[0] || 1);
   const activePreviewUrl = pagePreviews[activePreviewPageNum] || '';
@@ -437,35 +457,28 @@ export default function NoteExcelTool({
                 )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">Title</label>
-                  <input
-                    type="text"
-                    value={header.title || ''}
-                    placeholder="No heading found - type one"
-                    onChange={(e) => {
-                      const nextH = { ...header, title: e.target.value };
-                      setHeader(nextH);
-                      persistUserEdits({ header: nextH });
-                    }}
-                    className="w-full px-3 py-1.5 text-xs font-bold bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-[#0F172A]"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">Date</label>
-                  <input
-                    type="text"
-                    value={header.date || ''}
-                    onChange={(e) => {
-                      const nextH = { ...header, date: e.target.value };
-                      setHeader(nextH);
-                      persistUserEdits({ header: nextH });
-                    }}
-                    placeholder="DD/MM/YYYY"
-                    className="w-full px-3 py-1.5 text-xs font-bold bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-[#0F172A]"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {[
+                  ['invocation', 'Top line (श्री … नमः)', 'Blessing line, if any'],
+                  ['title', 'Title', 'No heading found - type one'],
+                  ['subtitle', 'Sub-heading', 'Second heading line, if any'],
+                  ['date', 'Date', 'DD/MM/YYYY'],
+                ].map(([key, label, hint]) => (
+                  <div key={key}>
+                    <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{label}</label>
+                    <input
+                      type="text"
+                      value={header[key] || ''}
+                      placeholder={hint}
+                      onChange={(e) => {
+                        const nextH = { ...header, [key]: e.target.value };
+                        setHeader(nextH);
+                        persistUserEdits({ header: nextH });
+                      }}
+                      className="w-full px-3 py-1.5 text-xs font-bold bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-[#0F172A]"
+                    />
+                  </div>
+                ))}
               </div>
 
               {activeMode === 'excel' ? (
@@ -479,99 +492,65 @@ export default function NoteExcelTool({
                     </div>
                   )}
 
-                  {/* Review Grid: Click any row to highlight evidence box on Original View */}
-                  <div className="space-y-2.5 max-h-[54vh] overflow-y-auto pr-1">
-                    {rows.map((r, idx) => (
-                      <div
-                        key={r.id || idx}
-                        onClick={() => r.bbox && setFocusedEvidence({ pageNum: r.pageNum || 1, bbox: r.bbox })}
-                        className={`p-2.5 rounded-2xl border space-y-2 cursor-pointer transition-all ${
-                          r.flag ? 'bg-[#FFFBEB] border-[#FCD34D]' : 'bg-[#F8FAFC] border-[#CBD5E1]'
-                        }`}
-                      >
-                        {r.cropUrl && (
-                          <img
-                            src={r.cropUrl}
-                            alt={`Row ${idx + 1} crop`}
-                            className="w-full max-h-14 object-contain rounded-lg bg-white border border-[#E2E8F0]"
-                          />
-                        )}
-                        <div className="flex flex-wrap items-center justify-between gap-1.5">
-                          <span className="text-[10px] font-extrabold text-[#475569]">
-                            Row #{idx + 1} (P{r.pageNum || 1})
-                            {r.flag && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded bg-[#FEF3C7] text-[#92400E]">
-                                {r.flagReason || 'Check'}
-                              </span>
-                            )}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const nextRows = rows.filter((_, i) => i !== idx);
-                              setRows(nextRows);
-                              persistUserEdits({ rows: nextRows });
-                            }}
-                            className="text-[#BE123C] hover:underline text-[10px] font-bold inline-flex items-center gap-0.5 cursor-pointer"
+                  {/* Review table: click a row to highlight it on the Original View when its position is known */}
+                  <div className="max-h-[54vh] overflow-auto rounded-xl border border-[#CBD5E1] bg-white">
+                    <table className="w-full min-w-[520px] table-fixed border-collapse text-xs">
+                      <thead className="sticky top-0 bg-[#E2E8F0] text-[10px] uppercase text-[#334155]">
+                        <tr>
+                          {REVIEW_COLUMNS.map(([key, label, width]) => (
+                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{label}</th>
+                          ))}
+                          <th className="w-8 border border-[#CBD5E1]" aria-label="Remove" />
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((r, idx) => (
+                          <tr
+                            key={r.id || idx}
+                            onClick={() => r.bbox && setFocusedEvidence({ pageNum: r.pageNum || 1, bbox: r.bbox })}
+                            title={r.flag ? r.flagReason || 'Check this row' : ''}
+                            className={r.flag ? 'bg-[#FFFBEB]' : ''}
                           >
-                            <Trash2 className="w-3 h-3" /> Remove
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-12 gap-1.5">
-                          <input
-                            type="text"
-                            value={r.sr ?? ''}
-                            onChange={(e) => updateRowField(idx, 'sr', e.target.value)}
-                            placeholder="#"
-                            className="col-span-2 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.item || ''}
-                            onChange={(e) => updateRowField(idx, 'item', e.target.value)}
-                            placeholder="Item description (Hindi/English)"
-                            className="col-span-10 px-2.5 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.unit || ''}
-                            onChange={(e) => updateRowField(idx, 'unit', e.target.value)}
-                            placeholder="Unit"
-                            className="col-span-3 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.qty ?? ''}
-                            onChange={(e) => updateRowField(idx, 'qty', e.target.value)}
-                            placeholder="Qty"
-                            className="col-span-2 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.rateMin ?? ''}
-                            onChange={(e) => updateRowField(idx, 'rateMin', e.target.value)}
-                            placeholder="Rate"
-                            className="col-span-2 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.rateMax ?? ''}
-                            onChange={(e) => updateRowField(idx, 'rateMax', e.target.value)}
-                            placeholder="Max"
-                            className="col-span-2 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={r.amount ?? ''}
-                            onChange={(e) => updateRowField(idx, 'amount', e.target.value)}
-                            placeholder="Amt"
-                            className="col-span-3 px-2 py-1 text-xs font-bold bg-white border border-[#CBD5E1] rounded-lg"
-                          />
-                        </div>
-                      </div>
-                    ))}
+                            {REVIEW_COLUMNS.map(([key, label]) => (
+                              <td key={key} className="border border-[#E2E8F0] p-0 align-top">
+                                <input
+                                  type="text"
+                                  aria-label={`${label}, row ${idx + 1}`}
+                                  value={r[key] ?? ''}
+                                  title={String(r[key] ?? '')}
+                                  onChange={(e) => updateRowField(idx, key, e.target.value)}
+                                  className="w-full bg-transparent px-1 py-1.5 font-bold text-[#0F172A] focus:bg-[#F5F3FF]"
+                                />
+                              </td>
+                            ))}
+                            <td className="border border-[#E2E8F0] text-center">
+                              <button
+                                type="button"
+                                aria-label={`Remove row ${idx + 1}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const nextRows = rows.filter((_, i) => i !== idx);
+                                  setRows(nextRows);
+                                  persistUserEdits({ rows: nextRows });
+                                }}
+                                className="text-[#BE123C] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
+
+                  {totals && (
+                    <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-2 text-xs font-extrabold text-[#065F46]">
+                      {totals.kind === 'rates'
+                        ? `Total of rates: ${totals.low}${totals.high !== totals.low ? ` - ${totals.high}` : ''} (rates added up, not a bill amount)`
+                        : `Grand Total: ${totals.amount}`}
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
@@ -647,6 +626,17 @@ export default function NoteExcelTool({
               </div>
 
               {/* Export Bar */}
+              <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#334155]">
+                <span>Download headings in</span>
+                <select
+                  value={downloadLang}
+                  onChange={(e) => changeDownloadLang(e.target.value)}
+                  className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-white"
+                >
+                  <option value="en">English</option>
+                  <option value="hi">हिंदी</option>
+                </select>
+              </label>
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <button
                   type="button"
@@ -673,7 +663,7 @@ export default function NoteExcelTool({
                   className="py-2.5 px-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
-                  <span>Hindi PDF</span>
+                  <span>PDF</span>
                 </button>
               </div>
             </div>

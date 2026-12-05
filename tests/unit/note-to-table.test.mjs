@@ -159,17 +159,17 @@ test('exportTableToXlsx emits true numeric cells, text phones/codes, formulas, a
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(Buffer.from(xlsx.bytes));
   const ws = wb.worksheets[0];
-  // Rows: heading, date/phone, column names, data
+  // Rows: heading, date/phone, blank, column names, data
   assert.equal(ws.getCell('A1').value, 'अनुमान बिल - Shree Ganesh');
   assert.equal(ws.getCell('A1').font.bold, true);
   assert.equal(ws.getCell('G1').master.address, 'A1');
   // Phone stays text under the heading, so it never turns into scientific notation
   assert.match(ws.getCell('A2').value, /14\/02\/2026.*9820112233/);
-  assert.equal(ws.getCell('A3').font.bold, true);
-  assert.equal(ws.views[0].ySplit, 3);
-  assert.equal(ws.getCell('D4').value, 10);
-  assert.equal(ws.getCell('F4').value, 650);
-  assert.equal(ws.getCell('G4').value.formula, 'D4*E4');
+  assert.equal(ws.getCell('A4').font.bold, true);
+  assert.equal(ws.views[0].ySplit, 4);
+  assert.equal(ws.getCell('D5').value, 10);
+  assert.equal(ws.getCell('F5').value, 650);
+  assert.equal(ws.getCell('G5').value.formula, 'D5*E5');
 
   const docx = await exportTableToDocx(tableData);
   assert.ok(docx.bytes.length > 500);
