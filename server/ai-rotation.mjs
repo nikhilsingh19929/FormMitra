@@ -29,7 +29,7 @@ const DOC_PROMPT = [
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
   groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
-  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-3.8-flash' },
   nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
   sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-4-Maverick-17B-128E-Instruct' },
   cloudflare: {
@@ -78,7 +78,7 @@ export function buildPool(env = process.env) {
 function modelFor(provider, env) {
   const override = env[`${provider.toUpperCase()}_MODEL`];
   if (override) return override;
-  return provider === 'gemini' ? 'gemini-2.5-flash' : OPENAI_COMPAT[provider].model;
+  return provider === 'gemini' ? 'gemini-3.8-flash' : OPENAI_COMPAT[provider].model;
 }
 
 /** Pulls the first JSON object out of a model reply (tolerates code fences / chatter). */
@@ -122,7 +122,11 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
     headers = { 'Content-Type': 'application/json', 'x-goog-api-key': entry.key };
     body = {
       contents: [{ parts: [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))] }],
-      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } },
+      // Gemini 3.x models think by default and reject thinkingBudget:0 on some tiers, so only the older 2.5 line gets it.
+      // Thinking tokens count toward maxOutputTokens, so 3.x gets extra headroom to avoid truncated JSON.
+      generationConfig: model.startsWith('gemini-2.5')
+        ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } }
+        : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
     };
   } else {
     const cfg = OPENAI_COMPAT[entry.provider];
