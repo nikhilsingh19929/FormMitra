@@ -14,6 +14,7 @@ const PROMPT = [
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
   'The fields ending in "En" are English versions of the matching field: translate the meaning of item names and headings into plain trade English; write blessings and proper names in English letters (for example "Shri Ganeshaya Namah"). Leave "En" empty when the original is empty.',
+  'Read each handwritten word carefully and use the rest of the page as context for unclear letters. header.date is only a date written in digits; never put other words there.',
   'Put the written date in header.date and any phone number in footer.phone. footer.grandTotal only when a total is written.',
   'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
   'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
@@ -52,7 +53,7 @@ const ENV_KEYS = {
   cloudflare: ['CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_API_TOKEN'],
 };
 
-const DEFAULT_ORDER = 'gemini,groq,openrouter,sambanova,nvidia,cloudflare,openai';
+const DEFAULT_ORDER = 'gemini,openrouter,groq,sambanova,nvidia,cloudflare,openai';
 const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
 
 export function resetRotationState() {
@@ -128,12 +129,9 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
       contents: [{ parts: [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))] }],
       // Gemini 3.x models think by default and reject thinkingBudget:0 on some tiers, so only the older 2.5 line gets it.
       // Thinking tokens count toward maxOutputTokens, so 3.x gets extra headroom to avoid truncated JSON.
-      // Note reading asks 3.x for "low" thinking (the default is "medium"); Google also advises dropping temperature there.
       generationConfig: model.startsWith('gemini-2.5')
         ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } }
-        : task.thinkingLevel && model.startsWith('gemini-3')
-          ? { responseMimeType: 'application/json', maxOutputTokens: 8192, thinkingConfig: { thinkingLevel: task.thinkingLevel } }
-          : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
+        : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
     };
   } else {
     const cfg = OPENAI_COMPAT[entry.provider];
@@ -198,11 +196,15 @@ async function runWithRotation(task, env, fetchImpl) {
   for (let step = 0; step < pool.length && attempts < maxAttempts; step++) {
     const entry = pool[(start + step) % pool.length];
     if ((state.cooldown.get(entry.id) || 0) > now) continue;
+    // Handwriting needs Gemini's full thinking time; the whole request must still finish within the function limit.
+    const wanted = Number(env.AI_ATTEMPT_TIMEOUT_MS) || (entry.provider === 'gemini' && task.geminiTimeoutMs) || timeoutMs;
+    const remaining = task.deadlineMs ? task.deadlineMs - (Date.now() - now) : wanted;
+    if (remaining < 3_000) break;
     attempts++;
     const label = `${task.name} ${entry.id} ${modelFor(entry.provider, env)}`;
     const startedAt = Date.now();
     try {
-      const data = await callProvider(entry, task, env, fetchImpl, timeoutMs);
+      const data = await callProvider(entry, task, env, fetchImpl, Math.min(wanted, remaining));
       console.log(`[ai-rotation] ${label} ok in ${Date.now() - startedAt}ms`);
       return { ok: true, status: 200, provider: entry.provider, data };
     } catch (err) {
@@ -251,7 +253,7 @@ function rateLimited(ip, env) {
 }
 
 export function readNoteWithRotation({ image, mime }, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 14_000, thinkingLevel: 'low' }, env, fetchImpl);
+  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 14_000, geminiTimeoutMs: 35_000, deadlineMs: 55_000 }, env, fetchImpl);
 }
 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {

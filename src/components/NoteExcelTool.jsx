@@ -24,7 +24,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
-import { computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName } from '../utils/noteMeta';
+import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 
 const blocksToText = (blocks = []) =>
@@ -45,6 +45,7 @@ const REVIEW_COLUMNS = [
 
 export default function NoteExcelTool({
   t,
+  lang = 'en',
   customerFiles = [],
   triggerKey = 0,
   mode = 'excel',
@@ -69,13 +70,10 @@ export default function NoteExcelTool({
   const [pagePreviews, setPagePreviews] = useState({});
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
-  const [downloadLang, setDownloadLang] = useState(() => {
-    try { return localStorage.getItem('fm_note_download_lang') === 'hi' ? 'hi' : 'en'; } catch { return 'en'; }
-  });
-  const changeDownloadLang = (value) => {
-    setDownloadLang(value);
-    try { localStorage.setItem('fm_note_download_lang', value); } catch { /* storage blocked */ }
-  };
+  // The note's language follows the app's EN / हिंदी switch, and can still be changed here for one note.
+  const [downloadLang, setDownloadLang] = useState(lang === 'hi' ? 'hi' : 'en');
+  useEffect(() => setDownloadLang(lang === 'hi' ? 'hi' : 'en'), [lang]);
+  const ui = (en, hi) => (lang === 'hi' ? hi : en);
 
   const [wordText, setWordText] = useState('');
   const [busyMsg, setBusyMsg] = useState('');
@@ -141,7 +139,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v6',
+        kind: 'doc-structured-v7',
       }),
     };
   };
@@ -403,7 +401,7 @@ export default function NoteExcelTool({
                         : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
                   }`}
                 >
-                  <span>P{pr.pageNum}: {pr.status}</span>
+                  <span>P{pr.pageNum}: {pr.aiProvider ? `AI (${pr.aiProvider})` : pr.status}</span>
                 </button>
               );
             })}
@@ -444,7 +442,7 @@ export default function NoteExcelTool({
               {/* Header Title & Date + Separate User Edits Reset */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-extrabold text-[#475569]">
-                  {activeMode === 'word' ? 'Editable Text' : `Table Rows (${rows.length})`}
+                  {activeMode === 'word' ? ui('Editable Text', 'टेक्स्ट बदलें') : `${ui('Table Rows', 'पंक्तियाँ')} (${rows.length})`}
                 </span>
                 {hasSavedUserEdits && rawResultRef.current && (
                   <button
@@ -462,10 +460,10 @@ export default function NoteExcelTool({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
-                  ['invocation', 'Top line (श्री … नमः)', 'Blessing line, if any'],
-                  ['title', 'Title', 'No heading found - type one'],
-                  ['subtitle', 'Sub-heading', 'Second heading line, if any'],
-                  ['date', 'Date', 'DD/MM/YYYY'],
+                  ['invocation', ui('Top line (श्री … नमः)', 'ऊपर की पंक्ति (श्री … नमः)'), ui('Blessing line, if any', 'यदि लिखी हो')],
+                  ['title', ui('Title', 'शीर्षक'), ui('No heading found - type one', 'शीर्षक नहीं मिला - लिखें')],
+                  ['subtitle', ui('Sub-heading', 'उप-शीर्षक'), ui('Second heading line, if any', 'दूसरी पंक्ति, यदि हो')],
+                  ['date', ui('Date', 'दिनांक'), 'DD/MM/YYYY'],
                 ].map(([key, label, hint]) => (
                   <div key={key}>
                     <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{label}</label>
@@ -501,7 +499,7 @@ export default function NoteExcelTool({
                       <thead className="sticky top-0 bg-[#E2E8F0] text-[10px] uppercase text-[#334155]">
                         <tr>
                           {REVIEW_COLUMNS.map(([key, label, width]) => (
-                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{label}</th>
+                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{key === 'sr' ? '#' : labelsFor(lang)[key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key]}</th>
                           ))}
                           <th className="w-8 border border-[#CBD5E1]" aria-label="Remove" />
                         </tr>
@@ -549,9 +547,8 @@ export default function NoteExcelTool({
 
                   {totals && (
                     <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-2 text-xs font-extrabold text-[#065F46]">
-                      {totals.kind === 'rates'
-                        ? `Total of rates: ${totals.low}${totals.high !== totals.low ? ` - ${totals.high}` : ''} (rates added up, not a bill amount)`
-                        : `Grand Total: ${totals.amount}`}
+                      {totalLine(rows, parsedFooter, lang)}
+                      {totals.kind === 'rates' && ui(' (rates added up, not a bill amount)', ' (केवल दरें जोड़ी गई हैं, बिल राशि नहीं)')}
                     </div>
                   )}
 
@@ -561,7 +558,7 @@ export default function NoteExcelTool({
                       onClick={addEmptyRow}
                       className="px-3 py-1.5 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
                     >
-                      <Plus className="w-3.5 h-3.5" /> Add Row
+                      <Plus className="w-3.5 h-3.5" /> {ui('Add Row', 'पंक्ति जोड़ें')}
                     </button>
 
                     <label className="inline-flex items-center gap-1.5 text-[11px] font-bold text-[#334155] cursor-pointer">
@@ -571,7 +568,7 @@ export default function NoteExcelTool({
                         onChange={(e) => setIncludeFormulas(e.target.checked)}
                         className="rounded accent-[#059669]"
                       />
-                      <span>Include Excel Formulas (=Qty*Rate)</span>
+                      <span>{ui('Include Excel Formulas (=Qty*Rate)', 'Excel फ़ॉर्मूले जोड़ें (=मात्रा*दर)')}</span>
                     </label>
                   </div>
                 </>
@@ -599,7 +596,7 @@ export default function NoteExcelTool({
               {/* Footer Phone & Grand Total */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">Footer Phone</label>
+                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{ui('Footer Phone', 'फ़ोन')}</label>
                   <input
                     type="text"
                     value={footer.phone || ''}
@@ -613,7 +610,7 @@ export default function NoteExcelTool({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">Grand Total</label>
+                  <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{ui('Grand Total', 'कुल योग')}</label>
                   <input
                     type="text"
                     value={footer.grandTotal ?? ''}
@@ -630,10 +627,10 @@ export default function NoteExcelTool({
 
               {/* Export Bar */}
               <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#334155]">
-                <span>Language (screen and download)</span>
+                <span>{ui('Note language (screen and download)', 'नोट की भाषा (स्क्रीन और डाउनलोड)')}</span>
                 <select
                   value={downloadLang}
-                  onChange={(e) => changeDownloadLang(e.target.value)}
+                  onChange={(e) => setDownloadLang(e.target.value)}
                   className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-white"
                 >
                   <option value="en">English</option>
@@ -642,7 +639,7 @@ export default function NoteExcelTool({
               </label>
               {needsEnglish && (
                 <p className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] font-bold text-[#92400E]">
-                  Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.
+                  {ui('Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.', 'कुछ शब्दों का अंग्रेज़ी रूप नहीं है, वे हिंदी में ही डाउनलोड होंगे। Re-Scan दबाएँ या अंग्रेज़ी खुद लिखें।')}
                 </p>
               )}
               <div className="grid grid-cols-3 gap-2 pt-1">

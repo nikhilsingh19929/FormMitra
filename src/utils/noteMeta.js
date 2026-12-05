@@ -144,3 +144,9 @@ export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
   const values = [...HEADING_KEYS.map((k) => header[k]), ...rows.flatMap((r) => [r.item, r.unit]), ...docBlocks.map((b) => b.text)];
   return values.some((v) => /[ऀ-ॿ]/.test(String(v ?? '')));
 }
+
+/** Keeps a date only if it really looks like one; the AI sometimes puts other words in the date field. */
+export function cleanDate(value) {
+  const v = text(value);
+  return /\d{1,2}\s*[\/.-]\s*\d{1,2}\s*[\/.-]\s*\d{2,4}/.test(v) ? v : '';
+}

@@ -8,7 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { englishFields, mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
+import { cleanDate, englishFields, mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
@@ -501,15 +501,17 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
     try { detail = (await resp.json())?.error || ''; } catch { /* non-JSON error page (e.g. Vercel protection) */ }
     throw new Error(`AI reader HTTP ${resp.status}${detail ? `: ${detail}` : ''}`);
   }
-  const parsed = (await resp.json())?.data;
+  const reply = await resp.json();
+  const parsed = reply?.data;
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
+    provider: String(reply?.provider || ''),
     header: splitInvocation({
       ...englishFields(parsed?.header),
       invocation: parsed?.header?.invocation,
       title: parsed?.header?.title,
       subtitle: parsed?.header?.subtitle,
-      date: normalizeIndicDigits(parsed?.header?.date || '').trim(),
+      date: cleanDate(normalizeIndicDigits(parsed?.header?.date || '')),
     }),
     rows: (parsed?.rows || []).map((r, i) => ({
       sr: Number(r.sr) || i + 1,
@@ -861,6 +863,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
               pageNum: globalPage,
               pdfPage: dp.pageNum,
               status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
+              aiProvider: res.provider || '',
               message:
                 res.rows?.length || res.docBlocks?.length
                   ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.`
@@ -905,6 +908,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         fileName: entry.name,
         pageNum: globalPage,
         status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
+        aiProvider: res.provider || '',
         message:
           res.rows?.length || res.docBlocks?.length
             ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`

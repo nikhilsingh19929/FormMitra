@@ -1975,6 +1975,7 @@ export default function App() {
         {activeTool === 'note_excel' && (
           <NoteExcelTool
             t={t}
+            lang={lang}
             customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
             mode={converterMode}

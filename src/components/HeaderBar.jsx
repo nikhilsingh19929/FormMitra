@@ -15,8 +15,8 @@ export default function HeaderBar({
 }) {
   return (
     <header className="bg-white/90 backdrop-blur-xl border-b border-black/[0.06] sticky top-0 z-30">
-      <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
+        <div className="flex items-center gap-2 shrink-0 max-w-full">
           <FormMitraLogo className="w-8 h-8 sm:w-9 sm:h-9 shrink-0 drop-shadow-xs" />
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-extrabold text-[#0F172A] tracking-tight leading-none whitespace-nowrap">
@@ -28,7 +28,7 @@ export default function HeaderBar({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex flex-wrap items-center justify-end gap-1.5 ml-auto max-w-full">
           <div className="inline-flex rounded-full bg-[#E2E8F0]/80 p-0.5">
             <button
               type="button"

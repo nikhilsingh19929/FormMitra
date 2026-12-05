@@ -75,14 +75,14 @@ test('document endpoint validates images, rotates, and returns the document JSON
   assert.equal(r.json.docType, 'pan');
 });
 
-test('default is failover from the first key, with low Gemini thinking for notes only', async () => {
+test('default is failover from the first key, with Gemini left at its normal thinking level', async () => {
   resetRotationState();
   const sent = [];
   const fetchImpl = async (url, opt) => { sent.push({ key: opt.headers['x-goog-api-key'], body: JSON.parse(opt.body) }); return geminiOk; };
   await handleReadNote(req(), ENV, fetchImpl);
   await handleReadNote(req(), ENV, fetchImpl);
   assert.deepEqual(sent.map((s) => s.key), ['g1', 'g1']);
-  assert.equal(sent[0].body.generationConfig.thinkingConfig.thinkingLevel, 'low');
+  assert.equal(sent[0].body.generationConfig.thinkingConfig, undefined);
   await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.3', body: { images: ['data:image/jpeg;base64,AAAA'] } }, ENV, fetchImpl);
   assert.equal(sent[2].body.generationConfig.thinkingConfig, undefined);
 });
