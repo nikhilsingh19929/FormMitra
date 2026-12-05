@@ -593,7 +593,9 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '') {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
       const r = await callAiReaderOnce(images, signal, lastSection);
-      if (!r?.data || !Array.isArray(r.data.rows)) throw Object.assign(new Error('AI reader returned no table'), { status: 502 });
+      const d = r?.data;
+      const hasText = Array.isArray(d?.paragraphs) && d.paragraphs.some((x) => String(x?.text ?? x ?? '').trim());
+      if (!d || (!Array.isArray(d.rows) && !hasText)) throw Object.assign(new Error('AI reader returned no table'), { status: 502 });
       reply = r;
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
@@ -607,8 +609,15 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '') {
 
   const parsed = reply.data;
   const lastIdx = list.length - 1;
+  const paragraphs = (Array.isArray(parsed.paragraphs) ? parsed.paragraphs : [])
+    .map((x) => ({ pageIdx: Math.min(lastIdx, Math.max(0, (Number(x?.page) || 1) - 1)), text: String(x?.text ?? x ?? '').trim() }))
+    .filter((x) => x.text);
+  // A letter (NOC, application...) is plain text. Any rows the model still invented for it are dropped.
+  const isLetter = parsed.kind === 'letter' || (paragraphs.length > 0 && !(parsed.rows || []).length);
   return {
     provider: String(reply?.provider || ''),
+    kind: isLetter ? 'letter' : 'table',
+    paragraphs: isLetter ? paragraphs : [],
     header: splitInvocation({
       ...englishFields(parsed?.header),
       invocation: parsed?.header?.invocation,
@@ -616,7 +625,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '') {
       subtitle: parsed?.header?.subtitle,
       date: cleanDate(normalizeIndicDigits(parsed?.header?.date || '')),
     }),
-    rows: (parsed?.rows || []).map((r, i) => {
+    rows: (isLetter ? [] : parsed?.rows || []).map((r, i) => {
       const measure = String(r.measure || '').trim();
       const item = String(r.item || '').trim();
       const rateMin = r.rateMin != null && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
@@ -729,14 +738,16 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         cropUrl: '', // the AI does not say where a row is on the page, so no photo strip is guessed
         bbox: null,
       })));
-      const docBlocks = [
-        {
-          id: `p${pageNum}-ai-table`,
-          type: 'table',
-          pageNum,
-          rows: aiTableRows(rowsWithCrops, 'en'),
-        },
-      ];
+      const docBlocks = aiRes.kind === 'letter'
+        ? aiRes.paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
+        : [
+            {
+              id: `p${pageNum}-ai-table`,
+              type: 'table',
+              pageNum,
+              rows: aiTableRows(rowsWithCrops, 'en'),
+            },
+          ];
       const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
       return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl, usedAi: true, pageNum };
     } catch (err) {
@@ -917,6 +928,7 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
     let header = null;
     let footer = null;
     const sectionTotals = [];
+    const allParagraphs = [];
     let provider = '';
     let lastSection = '';
     for (let from = 0; from < prepared.length; from += AI_PAGES_PER_REQUEST) {
@@ -930,12 +942,14 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
       if (res.footer.grandTotal != null) footer = { ...footer, grandTotal: res.footer.grandTotal };
       sectionTotals.push(...res.sectionTotals);
       for (const r of res.rows) allRows.push({ ...r, pageIdx: from + r.pageIdx });
+      for (const x of res.paragraphs || []) allParagraphs.push({ ...x, pageIdx: from + x.pageIdx });
       const lastWithSection = [...res.rows].reverse().find((r) => r.section);
       if (lastWithSection) lastSection = lastWithSection.section;
     }
     return {
       pages: prepared.map((g) => ({ previewUrl: g.previewUrl })),
       rows: allRows,
+      paragraphs: allParagraphs,
       header: header || { title: '', date: '' },
       footer: footer || { phone: '', grandTotal: null },
       sectionTotals,
@@ -1089,7 +1103,12 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         .filter((r) => r.pageIdx === pageIdx)
         .map(({ pageIdx: _unused, ...r }, i) => ({ ...r, id: `p${globalPage}-row-${i + 1}`, pageNum: globalPage, cropUrl: '', bbox: null }));
       allRows.push(...pageRows);
-      allBlocks.push({ id: `p${globalPage}-ai-table`, type: 'table', pageNum: globalPage, rows: aiTableRows(pageRows, 'en') });
+      const pageText = (batch.paragraphs || []).filter((x) => x.pageIdx === pageIdx);
+      if (pageText.length) {
+        pageText.forEach((x, i) => allBlocks.push({ id: `p${globalPage}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum: globalPage }));
+      } else {
+        allBlocks.push({ id: `p${globalPage}-ai-table`, type: 'table', pageNum: globalPage, rows: aiTableRows(pageRows, 'en') });
+      }
       if (!batchMetaPushed) {
         pageMetas.push({ header: batch.header, footer: batch.footer });
         sectionTotals.push(...batch.sectionTotals);
@@ -1099,9 +1118,9 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       pageReports.push({
         fileName: entry.name,
         pageNum: globalPage,
-        status: pageRows.length ? 'ocr' : 'blank',
+        status: pageRows.length || pageText.length ? 'ocr' : 'blank',
         aiProvider: batch.provider || '',
-        message: pageRows.length ? 'Read together with the other pages (AI).' : 'No rows found on this page.',
+        message: pageRows.length || pageText.length ? 'Read together with the other pages (AI).' : 'No rows found on this page.',
       });
       continue;
     }
@@ -1163,5 +1182,6 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     sectionTotals,
     croppedPreviewUrl: pagePreviews[1] || '',
     usedAi: usedAiAny,
+    kind: renumberedRows.length === 0 && allBlocks.some((b) => b.type === 'paragraph') ? 'letter' : 'table',
   };
 }

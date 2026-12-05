@@ -103,6 +103,8 @@ export default function NoteExcelTool({
 
   const applyExtractedAndEdits = (raw, currentDocKey, overrideEdits = null) => {
     rawResultRef.current = raw;
+    // A letter (NOC, application...) is text, not a quotation: show it in the Word view.
+    if (raw.kind === 'letter' && activeMode !== 'word') updateMode('word');
     const savedEdit = overrideEdits || savedEditsByDocKey[currentDocKey] || null;
 
     setHeader(savedEdit?.header || raw.header || { title: '', date: '' });
@@ -145,7 +147,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v9', // v9: AI-first reading + row math checks (older cached reads may hold wrong offline text)
+        kind: 'doc-structured-v10', // v9: AI-first reading + row math checks (older cached reads may hold wrong offline text)
       }),
     };
   };

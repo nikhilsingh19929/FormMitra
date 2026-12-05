@@ -8,9 +8,11 @@
  */
 
 const BASE_PROMPT = [
-  'This image is a business quotation / estimate / bill / note (often handwritten in Hindi). It is NEVER an identity document: do not look for PAN, Aadhaar or ID fields.',
-  'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
-  '{"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
+  'This image is a handwritten or printed document, often in Hindi: either a quotation / estimate / bill (a list of items with sizes, rates, amounts) or a letter-type document (NOC, application, affidavit, certificate, notice, any running text). It is NEVER an identity card: do not look for PAN, Aadhaar or ID fields.',
+  'FIRST decide "kind". kind = "table" only when the page is mainly a list of items with rates or amounts. Otherwise kind = "letter". Never force a letter into rows.',
+  'For kind "letter": copy ALL the text faithfully, line by line in reading order, one paragraph or line per entry of "paragraphs" (keep Hindi in Devanagari, do not translate, summarise or correct it, keep names, numbers, dates and addresses exactly), set "rows" to [] and put the heading in header.title. For kind "table": paragraphs is [].',
+  'Transcribe it into strict JSON:',
+  '{"kind":"table","paragraphs":[{"page":1,"text":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
   'Sections: notes are often split into groups under an underlined or circled sub-heading such as a room or area (for example "मास्टर बेडरूम", "किचन", "हॉल"). Read EVERY such sub-heading, copy it exactly, and repeat it in row.section on every row that sits under it (and its English meaning in row.sectionEn). Use "" only when the note has no groups. A sub-heading is never a row, and a subtotal written under a group is never a row either; the row numbering may restart in each group.',
   'Measurements: sizes are feet and inches (9\'-6" = 9.5 ft). Put the size exactly as written (e.g. 9\'-6" x 2\'-6" or 58\'-6") in row.measure. qty = the result written after the = sign, converted to decimal feet (23\'-9" = 23.75, 35\'-9" = 35.75, 58\'-6" = 58.5); if no result is written, multiply the size out yourself. The number after the following x is the rate. amount = the LAST number at the right end of the row; if several numbers are written there, the struck-through ones are old and the clean one is current.',
@@ -116,7 +118,10 @@ export function parseModelJson(text) {
   const end = cleaned.lastIndexOf('}');
   if (start < 0 || end <= start) throw new Error('no JSON in reply');
   const obj = JSON.parse(cleaned.slice(start, end + 1));
-  if (!obj || !Array.isArray(obj.rows) || obj.rows.length === 0) throw new Error('no rows in reply');
+  const hasRows = obj && Array.isArray(obj.rows) && obj.rows.length > 0;
+  const hasText = obj && Array.isArray(obj.paragraphs) && obj.paragraphs.some((x) => String(x?.text ?? x ?? '').trim());
+  if (!hasRows && !hasText) throw new Error('no rows in reply');
+  if (!Array.isArray(obj.rows)) obj.rows = [];
   return obj;
 }
 

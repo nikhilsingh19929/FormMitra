@@ -131,3 +131,11 @@ test('when every provider fails the reply lists what failed, without keys', asyn
   assert.deepEqual(Object.keys(r.json.attempts[0]).sort(), ['model', 'provider', 'reason']);
   assert.equal(JSON.stringify(r.json).includes('g1'), false);
 });
+
+test('a letter (NOC) reply with text and no rows is accepted, and the prompt no longer forces a quotation', async () => {
+  const { buildNotePrompt, parseModelJson } = await import('../../server/ai-rotation.mjs');
+  const obj = parseModelJson(JSON.stringify({ kind: 'letter', rows: [], paragraphs: [{ page: 1, text: 'मैं अनापत्ति देता हूँ' }] }));
+  assert.equal(obj.kind, 'letter');
+  assert.match(buildNotePrompt(1), /kind = "letter"/);
+  assert.throws(() => parseModelJson('{"rows":[],"paragraphs":[{"text":" "}]}'));
+});
