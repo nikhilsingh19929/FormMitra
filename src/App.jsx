@@ -165,8 +165,13 @@ export default function App() {
     () => initialRoute.workspace || `ws-${Date.now().toString(36)}`
   );
   const [activeTool, setActiveTool] = useState(
-    () => initialRoute.tool || readPref('fm_tool', 'aadhaar')
+    () => initialRoute.tool || 'aadhaar'
   );
+  // Auto-route: uploads are detected first (ID -> Read & Fill, anything else -> Note -> Excel).
+  // Any manual tool tap, or a tool forced by the URL, turns it off until the next customer.
+  const autoRouteRef = useRef(!initialRoute.tool);
+  const autoRouteIntakeRef = useRef(false);
+  const [routeNotice, setRouteNotice] = useState(null);
   const [isFullTabScanner, setIsFullTabScanner] = useState(
     () => initialRoute.layout === 'fulltab'
   );
@@ -530,7 +535,6 @@ export default function App() {
   }, [isExtension]);
 
   useEffect(() => writePref('fm_lang', lang), [lang]);
-  useEffect(() => writePref('fm_tool', activeTool), [activeTool]);
   useEffect(() => writePref('fm_converter_mode', converterMode), [converterMode]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
@@ -679,7 +683,8 @@ export default function App() {
     const valid = Array.from(fileList || []).filter(Boolean);
     if (!valid.length) return;
 
-    const targetTool = opts.targetTool || activeTool;
+    const targetTool = opts.targetTool || (autoRouteRef.current ? 'aadhaar' : activeTool);
+    if (autoRouteRef.current && targetTool === 'aadhaar') autoRouteIntakeRef.current = true;
     const selectOnly = Boolean(opts.selectOnly);
     const source = opts.source || 'local';
     if (clearingCustomerRef.current || customerStorageError) return;
@@ -763,7 +768,7 @@ export default function App() {
     runSelectedAction(targetTool, targetedEntries.length ? targetedEntries : nextTray);
   };
 
-  const handleIncomingFiles = (fileList) => intakeFiles(fileList, { targetTool: activeTool, source: 'upload' });
+  const handleIncomingFiles = (fileList) => intakeFiles(fileList, { targetTool: autoRouteRef.current ? 'aadhaar' : activeTool, source: 'upload' });
 
   const handleToggleSelectFile = (fileId) => {
     setSelectedFileIds((prev) => {
@@ -817,6 +822,10 @@ export default function App() {
     setActiveBatchId('');
     setIsFullTabScanner(false);
     setRecoverySnapshot(null);
+    autoRouteRef.current = true;
+    autoRouteIntakeRef.current = false;
+    setRouteNotice(null);
+    setActiveTool('aadhaar');
     jobIdRef.current += 1; // Immediately cancel running work
     customerFiles.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -1037,6 +1046,8 @@ export default function App() {
   };
 
   const handleSelectAction = (toolId) => {
+    autoRouteRef.current = false;
+    setRouteNotice(null);
     setActiveTool(toolId);
     if (toolId !== 'scanner' && isFullTabScanner) {
       setIsFullTabScanner(false);
@@ -1118,6 +1129,8 @@ export default function App() {
     const controller = new AbortController();
     visionAbortRef.current = controller;
     const myJobId = ++jobIdRef.current;
+    const shouldAutoRoute = autoRouteRef.current && autoRouteIntakeRef.current;
+    autoRouteIntakeRef.current = false;
     setPwdPrompt(null);
     setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
 
@@ -1527,6 +1540,17 @@ export default function App() {
         progress: 0,
         error: hasData || extracted?.docType === 'unknown' ? '' : t.aadhaarNotFound,
       });
+
+      // Not an ID? Open Note -> Excel instead (unless the operator has picked a tool meanwhile).
+      const ID_TYPES = ['aadhaar', 'pan', 'passport', 'birth_certificate', 'passing_certificate'];
+      const anyIdFound =
+        ID_TYPES.includes(finalData?.docType) ||
+        latestPerEntryDocs.some((d) => ID_TYPES.includes(d?.docType));
+      if (shouldAutoRoute && autoRouteRef.current && !anyIdFound) {
+        setActiveTool('note_excel');
+        setNoteTriggerKey((k) => k + 1);
+        setRouteNotice({ to: 'note_excel' });
+      }
     } catch (err) {
       if (err?.name === 'AbortError' || err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
       setJob({ active: false, stage: '', progress: 0, error: err.message || 'Failed to read document.' });
@@ -1819,6 +1843,23 @@ export default function App() {
           onOpenCamera={openCamera}
           isBusy={job.active}
         />
+
+        {routeNotice && activeTool === 'note_excel' && (
+          <div className="bg-[#F5F3FF] border border-[#C4B5FD] rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-[#5B21B6]">{t.routeNotIdNotice}</span>
+            <button
+              type="button"
+              onClick={() => {
+                autoRouteRef.current = false;
+                setRouteNotice(null);
+                setActiveTool('aadhaar');
+              }}
+              className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-[#7C3AED] text-[11px] font-extrabold text-[#6D28D9] cursor-pointer active:scale-95"
+            >
+              {t.routeBackToId}
+            </button>
+          </div>
+        )}
 
         {/* Persistent Live Background Job Indicator */}
         {job.active && (

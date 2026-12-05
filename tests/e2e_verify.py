@@ -201,6 +201,7 @@ def main():
             dpage.goto(url, wait_until="networkidle")
 
             # Garbled "EE EE EEEEEIEIRE" + "Scan QR Code" rejection
+            dpage.get_by_role("button", name="Read & Fill").click()  # pin tool: no auto-route
             dpage.locator("input[type='file'][multiple]").first.set_input_files(str(garbled_img))
             dpage.wait_for_selector("text=Document Not Clearly Recognized", timeout=25000)
             assert "EE EE EEEEEIEIRE" not in dpage.inner_text("body")

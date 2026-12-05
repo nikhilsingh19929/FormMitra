@@ -53,6 +53,14 @@ export default function WorkspaceTop({
       badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
     },
     {
+      id: 'note_excel',
+      title: t.cardNoteExcelTitle || 'Note → Excel',
+      badge: t.cardNoteExcelBadge || 'XLS/DOC',
+      IconComp: NoteExcelCandyIcon,
+      activeBorder: 'ring-2 ring-[#7C3AED] bg-[#F5F3FF]',
+      badgeStyle: 'bg-[#EDE9FE] text-[#6D28D9]',
+    },
+    {
       id: 'photo',
       title: t.cardPhotoTitle,
       badge: t.cardPhotoBadge,
@@ -83,14 +91,6 @@ export default function WorkspaceTop({
       IconComp: ScannerCandyIcon,
       activeBorder: 'ring-2 ring-[#10B981] bg-[#ECFDF5]',
       badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
-    },
-    {
-      id: 'note_excel',
-      title: t.cardNoteExcelTitle || 'Note → Excel',
-      badge: t.cardNoteExcelBadge || 'XLS/DOC',
-      IconComp: NoteExcelCandyIcon,
-      activeBorder: 'ring-2 ring-[#7C3AED] bg-[#F5F3FF]',
-      badgeStyle: 'bg-[#EDE9FE] text-[#6D28D9]',
     },
   ];
 

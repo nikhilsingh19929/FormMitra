@@ -14,7 +14,10 @@ def verify_ai_reader(browser, url, pan_img, ARTIFACTS, results):
         }))
     ai_page.route("**/api/read-document", fake_ai)
     ai_page.goto(url, wait_until="networkidle")
-    ai_page.get_by_label("AI reading (optional)").check()
+    # AI reading is always on now (App.jsx: aiEnabled = true); the opt-in checkbox no longer exists.
+    toggle = ai_page.get_by_label("AI reading (optional)")
+    if toggle.count():
+        toggle.check()
     assert "100% Private" not in ai_page.inner_text("body")
     ai_page.locator("input[type='file'][multiple]").first.set_input_files(str(pan_img))
     ai_page.wait_for_selector("input[value='SAMPLE TEST PERSON']", timeout=20000)

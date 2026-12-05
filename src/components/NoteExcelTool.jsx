@@ -626,17 +626,37 @@ export default function NoteExcelTool({
               </div>
 
               {/* Export Bar */}
-              <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#334155]">
-                <span>{ui('Note language (screen and download)', 'नोट की भाषा (स्क्रीन और डाउनलोड)')}</span>
-                <select
-                  value={downloadLang}
-                  onChange={(e) => setDownloadLang(e.target.value)}
-                  className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-white"
-                >
-                  <option value="en">English</option>
-                  <option value="hi">हिंदी</option>
-                </select>
-              </label>
+              <div className="rounded-2xl border-2 border-[#C4B5FD] bg-[#F5F3FF] p-2.5 space-y-2">
+                <div className="text-sm font-extrabold text-[#4C1D95]">
+                  {ui('Download language', 'डाउनलोड की भाषा')}
+                  <span className="block text-[11px] font-bold text-[#6D28D9]">
+                    {ui('Applies to the screen and to Excel / Word / PDF', 'स्क्रीन और Excel / Word / PDF दोनों पर लागू')}
+                  </span>
+                </div>
+                <div role="group" aria-label={ui('Download language', 'डाउनलोड की भाषा')} className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'en', label: 'English' },
+                    { id: 'hi', label: 'हिंदी' },
+                  ].map((opt) => {
+                    const on = downloadLang === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => setDownloadLang(opt.id)}
+                        className={`py-3 rounded-xl text-base font-extrabold cursor-pointer active:scale-95 transition-all border-2 ${
+                          on
+                            ? 'bg-[#6D28D9] border-[#6D28D9] text-white shadow-sm'
+                            : 'bg-white border-[#CBD5E1] text-[#334155] hover:border-[#6D28D9]'
+                        }`}
+                      >
+                        {on ? '✓ ' : ''}{opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
               {needsEnglish && (
                 <p className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] font-bold text-[#92400E]">
                   {ui('Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.', 'कुछ शब्दों का अंग्रेज़ी रूप नहीं है, वे हिंदी में ही डाउनलोड होंगे। Re-Scan दबाएँ या अंग्रेज़ी खुद लिखें।')}
