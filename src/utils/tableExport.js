@@ -21,7 +21,7 @@ import {
 } from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
-import { computeTotals, labelsFor, noteDetailsLine, noteHeadingLines, rangeUpper, totalLine } from './noteMeta.js';
+import { computeTotals, groupRowsBySection, labelsFor, noteDetailsLine, noteHeadingLines, rangeUpper, totalLine } from './noteMeta.js';
 import { renderPagesToJpeg } from './pdfCanvas.js';
 
 
@@ -70,6 +70,22 @@ function formatRateCell(r) {
     return `${r.rateMin} - ${r.rateMax}`;
   }
   return String(r.rateMin);
+}
+
+/** Quotation table rows for Word / PDF, with each section's title and sub-total when the note has sections. */
+function sectionedMatrix(rows, lang) {
+  const L = labelsFor(lang);
+  const out = [[L.sr, L.item, L.unit, L.qty, L.rate, L.amount]];
+  let n = 0;
+  for (const g of groupRowsBySection(rows, lang)) {
+    if (g.title) out.push(['', g.title, '', '', '', '']);
+    for (const r of g.rows) {
+      n += 1;
+      out.push([r.sr ?? n, r.item || '', r.unit || '', r.qty ?? '', formatRateCell(r), r.amount ?? '']);
+    }
+    if (g.title && g.subtotal != null) out.push(['', L.subtotal, '', '', '', g.subtotal]);
+  }
+  return out;
 }
 
 function toFiniteNumOrEmpty(val) {
@@ -136,35 +152,65 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, i
   };
 
   const firstDataRow = headerRowNum + 1;
-  rows.forEach((r, i) => {
-    const rowNum = firstDataRow + i;
-    const srVal = toFiniteNumOrEmpty(r.sr ?? i + 1);
-    const qtyVal = toFiniteNumOrEmpty(r.qty);
-    const rateMinVal = toFiniteNumOrEmpty(r.rateMin);
-    const amtVal = toFiniteNumOrEmpty(r.amount);
-    let amount = amtVal;
-    if (includeFormulas && qtyVal !== '' && rateMinVal !== '') {
-      amount = { formula: `D${rowNum}*E${rowNum}`, result: amtVal !== '' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)) };
+  const groups = groupRowsBySection(rows, lang);
+  const hasSections = groups.some((g) => g.title);
+  const ranges = []; // [firstRow, lastRow] of every block of real data rows (headings / sub-totals excluded)
+  let cursor = firstDataRow;
+  let n = 0;
+  for (const g of groups) {
+    if (g.title) {
+      ws.mergeCells(cursor, 1, cursor, 7);
+      const cell = ws.getCell(cursor, 1);
+      cell.value = g.title;
+      cell.font = { bold: true, size: 12 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEDE9FE' } };
+      cell.alignment = { vertical: 'middle', wrapText: true };
+      cell.border = border;
+      cursor += 1;
     }
-    writeRow(rowNum, [
-      srVal === '' ? i + 1 : srVal,
-      String(r.item || ''),
-      String(r.unit || ''),
-      qtyVal,
-      rateMinVal,
-      toFiniteNumOrEmpty(rangeUpper(r.rateMin, r.rateMax)),
-      amount,
-    ]);
-  });
+    const groupStart = cursor;
+    for (const r of g.rows) {
+      const rowNum = cursor;
+      const srVal = toFiniteNumOrEmpty(r.sr ?? n + 1);
+      const qtyVal = toFiniteNumOrEmpty(r.qty);
+      const rateMinVal = toFiniteNumOrEmpty(r.rateMin);
+      const amtVal = toFiniteNumOrEmpty(r.amount);
+      let amount = amtVal;
+      if (includeFormulas && qtyVal !== '' && rateMinVal !== '') {
+        amount = { formula: `D${rowNum}*E${rowNum}`, result: amtVal !== '' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)) };
+      }
+      writeRow(rowNum, [
+        srVal === '' ? n + 1 : srVal,
+        String(r.item || ''),
+        String(r.unit || ''),
+        qtyVal,
+        rateMinVal,
+        toFiniteNumOrEmpty(rangeUpper(r.rateMin, r.rateMax)),
+        amount,
+      ]);
+      cursor += 1;
+      n += 1;
+    }
+    if (g.rows.length) ranges.push([groupStart, cursor - 1]);
+    if (g.title && g.subtotal != null) {
+      const value = includeFormulas ? { formula: `SUM(G${groupStart}:G${cursor - 1})`, result: g.subtotal } : g.subtotal;
+      writeRow(cursor, ['', L.subtotal, '', '', '', '', value], { bold: true });
+      cursor += 1;
+    }
+  }
 
-  const lastDataRow = firstDataRow + Math.max(0, rows.length - 1);
+  const lastDataRow = cursor - 1;
   const totals = computeTotals(rows, footer);
   if (totals) {
-    const rowNum = firstDataRow + rows.length;
-    const sum = (col, result) => (rows.length ? { formula: `SUM(${col}${firstDataRow}:${col}${lastDataRow})`, result } : result);
+    const rowNum = cursor;
+    const refs = (col) => ranges.map(([a, b]) => `${col}${a}:${col}${b}`);
+    const sum = (col, result) => (rows.length ? { formula: `SUM(${refs(col).join(',')})`, result } : result);
     if (totals.kind === 'rates') {
       // Rate To is blank for single rates, so the upper total adds Rate From wherever Rate To is empty.
-      const upper = { formula: `SUM(F${firstDataRow}:F${lastDataRow})+SUMIF(F${firstDataRow}:F${lastDataRow},"",E${firstDataRow}:E${lastDataRow})`, result: totals.high };
+      const upper = {
+        formula: ranges.map(([a, b]) => `SUM(F${a}:F${b})+SUMIF(F${a}:F${b},"",E${a}:E${b})`).join('+'),
+        result: totals.high,
+      };
       writeRow(rowNum, ['', L.rateTotal, '', '', sum('E', totals.low), upper, ''], { bold: true });
     } else {
       const value = includeFormulas && totals.kind === 'amount' ? sum('G', totals.amount) : totals.amount;
@@ -173,7 +219,8 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, i
   }
 
   ws.views = [{ state: 'frozen', ySplit: headerRowNum }];
-  ws.autoFilter = `A${headerRowNum}:G${Math.max(lastDataRow, firstDataRow)}`;
+  // Merged section rows break filtering / sorting, so the filter is only added for notes without sections.
+  if (!hasSections) ws.autoFilter = `A${headerRowNum}:G${Math.max(lastDataRow, firstDataRow)}`;
   ws.pageSetup.printTitlesRow = `${headerRowNum}:${headerRowNum}`;
 
   const bytes = new Uint8Array(await wb.xlsx.writeBuffer());
@@ -281,10 +328,7 @@ export async function exportTableToDocx({ header = {}, rows = [], docBlocks = []
       children: [new Paragraph({ children: [makeRun(text, { bold, size: 20 })] })],
     });
 
-  const matrix = [
-    [L.sr, L.item, L.unit, L.qty, L.rate, L.amount],
-    ...rows.map((r, i) => [String(r.sr ?? i + 1), r.item || '', r.unit || '', r.qty != null ? String(r.qty) : '', formatRateCell(r), r.amount != null ? String(r.amount) : '']),
-  ];
+  const matrix = sectionedMatrix(rows, lang);
 
   const children = headingParagraphs(makeRun, header, footer, lang);
   children.push(docxTable(matrix));
@@ -433,10 +477,7 @@ function pdfBlocks({ header, rows, docBlocks, footer, mode, lang }) {
     out.push({
       type: 'table',
       widths,
-      rows: [
-        [L.sr, L.item, L.unit, L.qty, L.rate, L.amount],
-        ...rows.map((r, i) => [r.sr ?? i + 1, r.item || '', r.unit || '', r.qty ?? '', formatRateCell(r), r.amount ?? '']),
-      ],
+      rows: sectionedMatrix(rows, lang),
     });
   }
   if (total) out.push({ type: 'text', text: total, bold: true, size: 12 });

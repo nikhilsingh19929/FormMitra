@@ -24,7 +24,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
-import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName } from '../utils/noteMeta';
+import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName, sectionTotalMismatches } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 
 const blocksToText = (blocks = []) =>
@@ -35,7 +35,9 @@ const blocksToText = (blocks = []) =>
 
 const REVIEW_COLUMNS = [
   ['sr', '#', 'w-9'],
+  ['section', 'Section', 'w-[110px]'],
   ['item', 'Item', 'w-[190px]'],
+  ['measure', 'Size', 'w-[84px]'],
   ['unit', 'Unit', 'w-12'],
   ['qty', 'Qty', 'w-11'],
   ['rateMin', 'Rate', 'w-16'],
@@ -49,6 +51,7 @@ export default function NoteExcelTool({
   customerFiles = [],
   triggerKey = 0,
   mode = 'excel',
+  active = true,
   setMode = null,
   savedEditsByDocKey = {},
   onUpdateEdits = null,
@@ -67,6 +70,7 @@ export default function NoteExcelTool({
   const [docBlocks, setDocBlocks] = useState([]);
   const [footer, setFooter] = useState({ phone: '', grandTotal: '' });
   const [pageReports, setPageReports] = useState([]);
+  const [sectionTotals, setSectionTotals] = useState([]);
   const [pagePreviews, setPagePreviews] = useState({});
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
@@ -78,7 +82,8 @@ export default function NoteExcelTool({
   const [wordText, setWordText] = useState('');
   const [busyMsg, setBusyMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-  const [ocrLang, setOcrLang] = useState('eng+hin');
+  // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
+  const ocrLang = 'eng+hin';
   // AI is an internal default: no toggle shown. It still only fires when local OCR cannot read the page.
   const useAi = true;
 
@@ -111,6 +116,7 @@ export default function NoteExcelTool({
       }
     );
     setPageReports(raw.pageReports || []);
+    setSectionTotals(raw.sectionTotals || []);
     setPagePreviews(raw.pagePreviews || (raw.croppedPreviewUrl ? { 1: raw.croppedPreviewUrl } : {}));
     setFocusedEvidence(null);
   };
@@ -139,7 +145,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v7',
+        kind: 'doc-structured-v8', // v8: sections + pages read together (older cached reads have no sections)
       }),
     };
   };
@@ -195,12 +201,15 @@ export default function NoteExcelTool({
   };
 
   useEffect(() => {
+    // Kept mounted while another tool is open: do nothing (and spend no AI quota) until this tool is shown.
+    if (!active) return;
     if (!supportedEntries.length) {
       cancelActiveRun();
       setDocKey('');
       setRows([]);
       setDocBlocks([]);
       setPageReports([]);
+      setSectionTotals([]);
       setPagePreviews({});
       setFocusedEvidence(null);
       rawResultRef.current = null;
@@ -211,7 +220,7 @@ export default function NoteExcelTool({
     lastSigRef.current = sig;
     runExtraction(supportedEntries, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [customerFiles, triggerKey, ocrLang, useAi]);
+  }, [customerFiles, triggerKey, ocrLang, useAi, active]);
 
   const updateRowField = (idx, field, value) => {
     const nextRows = rows.map((r, i) => {
@@ -240,6 +249,8 @@ export default function NoteExcelTool({
       {
         id: `row-${Date.now()}`,
         sr: rows.length + 1,
+        section: rows[rows.length - 1]?.section || '',
+        sectionEn: rows[rows.length - 1]?.sectionEn,
         item: '',
         unit: '',
         qty: null,
@@ -350,15 +361,6 @@ export default function NoteExcelTool({
               {t.modeWordBtn || 'Editable Word'}
             </button>
           </div>
-
-          <select
-            value={ocrLang}
-            onChange={(e) => setOcrLang(e.target.value)}
-            className="px-2 py-1 rounded-lg border border-[#CBD5E1] bg-white text-[11px] font-bold text-[#334155]"
-          >
-            <option value="eng+hin">Hindi + Eng</option>
-            <option value="eng">English Only</option>
-          </select>
 
           {supportedEntries.length > 0 && (
             <button
@@ -493,13 +495,22 @@ export default function NoteExcelTool({
                     </div>
                   )}
 
+                  {sectionTotalMismatches(rows, sectionTotals).map((m) => (
+                    <div key={m.section} className="p-2.5 rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] text-xs font-bold text-[#92400E] flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 shrink-0" />
+                      <span>
+                        {ui(`"${m.section}": written total ${m.written}, rows add up to ${m.computed}. A row may be missing, in the wrong section, or misread.`, `"${m.section}": लिखा योग ${m.written}, पंक्तियों का योग ${m.computed}। कोई पंक्ति छूटी, गलत खंड में या गलत पढ़ी गई हो सकती है।`)}
+                      </span>
+                    </div>
+                  ))}
+
                   {/* Review table: click a row to highlight it on the Original View when its position is known */}
                   <div className="max-h-[54vh] overflow-auto rounded-xl border border-[#CBD5E1] bg-white">
                     <table className="w-full min-w-[520px] table-fixed border-collapse text-xs">
                       <thead className="sticky top-0 bg-[#E2E8F0] text-[10px] uppercase text-[#334155]">
                         <tr>
                           {REVIEW_COLUMNS.map(([key, label, width]) => (
-                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{key === 'sr' ? '#' : labelsFor(lang)[key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key]}</th>
+                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{key === 'sr' ? '#' : labelsFor(lang)[key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key] || label}</th>
                           ))}
                           <th className="w-8 border border-[#CBD5E1]" aria-label="Remove" />
                         </tr>

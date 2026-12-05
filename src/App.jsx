@@ -28,7 +28,6 @@ import {
   wipeActiveCustomerData,
   getCustomerGeneration,
 } from './utils/whatsappBatchStore';
-import { inferSuggestedToolForFiles } from './utils/docLayout';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
@@ -218,6 +217,18 @@ export default function App() {
 
   // Per-customer state (wiped cleanly on Next Customer)
   const [customerFiles, setCustomerFiles] = useState([]); // { id, file, name, isPdf, previewUrl, password }
+  // Always-current mirrors of state. Uploads are async (hashing), so reading state captured at the start of
+  // an upload lost files when two uploads overlapped. Intakes are also queued one at a time.
+  const customerFilesRef = useRef([]);
+  const selectedFileIdsRef = useRef([]);
+  const activeBatchIdRef = useRef('');
+  const intakeQueueRef = useRef(Promise.resolve());
+  customerFilesRef.current = customerFiles;
+  selectedFileIdsRef.current = selectedFileIds;
+  activeBatchIdRef.current = activeBatchId;
+  // The Note -> Excel tool stays mounted once opened, so switching tools does not cancel a running read.
+  const noteToolOpenedRef = useRef(false);
+  const openedToolsRef = useRef(new Set());
   const [aadhaarState, setAadhaarState] = useState({
     data: null,
     coRole: '',
@@ -679,9 +690,16 @@ export default function App() {
    * Preserves original files, computes SHA-256 content hashes, populates Scanner immediately when active/targeted,
    * and binds explicit `selectedFileIds` so cross-tool routing never processes the wrong files.
    */
-  const intakeFiles = async (fileList, opts = {}) => {
+  const intakeFiles = (fileList, opts = {}) => {
     const valid = Array.from(fileList || []).filter(Boolean);
-    if (!valid.length) return;
+    if (!valid.length) return Promise.resolve();
+    const run = () => intakeFilesNow(valid, opts);
+    const next = intakeQueueRef.current.then(run, run);
+    intakeQueueRef.current = next.catch(() => {});
+    return next;
+  };
+
+  const intakeFilesNow = async (valid, opts = {}) => {
 
     const targetTool = opts.targetTool || (autoRouteRef.current ? 'aadhaar' : activeTool);
     if (autoRouteRef.current && targetTool === 'aadhaar') autoRouteIntakeRef.current = true;
@@ -714,16 +732,21 @@ export default function App() {
       })
     );
 
-    const nextTray = [...customerFiles, ...newEntries];
     if (generation !== getCustomerGeneration()) {
       newEntries.forEach(entry => entry.previewUrl && URL.revokeObjectURL(entry.previewUrl));
       return;
     }
+    // Read the tray as it is NOW (not as it was when the upload started).
+    const currentTray = customerFilesRef.current;
+    const currentSelected = selectedFileIdsRef.current;
+    const nextTray = [...currentTray, ...newEntries];
     const newIds = newEntries.map((e) => e.id);
     const nextSelectedIds = selectOnly
       ? newIds
-      : Array.from(new Set([...(selectedFileIds.length ? selectedFileIds : customerFiles.map((f) => f.id)), ...newIds]));
+      : Array.from(new Set([...(currentSelected.length ? currentSelected : currentTray.map((f) => f.id)), ...newIds]));
 
+    customerFilesRef.current = nextTray;
+    selectedFileIdsRef.current = nextSelectedIds;
     setCustomerFiles(nextTray);
     setSelectedFileIds(nextSelectedIds);
     if (targetTool !== activeTool) setActiveTool(targetTool);
@@ -740,7 +763,8 @@ export default function App() {
           pg.source = source;
           pageEntries.push(pg);
         }
-        const existingBatch = activeBatchId ? await getBatchById(activeBatchId) : null;
+        const existingBatchId = activeBatchIdRef.current;
+        const existingBatch = existingBatchId ? await getBatchById(existingBatchId) : null;
         const nextBatch = existingBatch
           ? {
               ...existingBatch,
@@ -757,6 +781,7 @@ export default function App() {
             };
         await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel', generation);
         if (generation !== getCustomerGeneration()) return;
+        activeBatchIdRef.current = nextBatch.id;
         setActiveBatchId(nextBatch.id);
       } catch {
         // Non-fatal fallback
@@ -782,14 +807,16 @@ export default function App() {
   };
 
   const handleRemoveFile = (id) => {
-    const target = customerFiles.find((f) => f.id === id);
+    const liveTray = customerFilesRef.current;
+    const target = liveTray.find((f) => f.id === id);
     if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
     localFileCacheRef.current.delete(id);
     croppedFilesRef.current.delete(id);
     rectifiedFilesRef.current.delete(id);
     setCroppedFileIds((prev) => prev.filter((cid) => cid !== id));
     readerCacheRef.current.clear();
-    const remaining = customerFiles.filter((f) => f.id !== id);
+    const remaining = liveTray.filter((f) => f.id !== id);
+    customerFilesRef.current = remaining;
     setCustomerFiles(remaining);
     setSelectedFileIds((prev) => prev.filter((sid) => sid !== id));
     if (remaining.length === 0) {
@@ -820,6 +847,10 @@ export default function App() {
     setNoteEditsByDocKey({});
     setSelectedFileIds([]);
     setActiveBatchId('');
+    selectedFileIdsRef.current = [];
+    activeBatchIdRef.current = '';
+    noteToolOpenedRef.current = false;
+    openedToolsRef.current.clear();
     setIsFullTabScanner(false);
     setRecoverySnapshot(null);
     autoRouteRef.current = true;
@@ -827,9 +858,10 @@ export default function App() {
     setRouteNotice(null);
     setActiveTool('aadhaar');
     jobIdRef.current += 1; // Immediately cancel running work
-    customerFiles.forEach((f) => {
+    customerFilesRef.current.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
     });
+    customerFilesRef.current = [];
     setCustomerFiles([]);
     setJob({ active: false, stage: '', progress: 0, error: '' });
     setPwdPrompt(null);
@@ -1033,17 +1065,13 @@ export default function App() {
     setJob({ active: false, stage: '', progress: 0, error: '' });
   };
 
+  if (activeTool === 'note_excel') noteToolOpenedRef.current = true;
+  if (['photo', 'pvc', 'pdf'].includes(activeTool)) openedToolsRef.current.add(activeTool);
+
   const activeCustomerFiles =
     selectedFileIds.length > 0 && customerFiles.some((f) => selectedFileIds.includes(f.id))
       ? customerFiles.filter((f) => selectedFileIds.includes(f.id))
       : customerFiles;
-
-  const suggestedIntent = customerFiles.length ? inferSuggestedToolForFiles(activeCustomerFiles) : null;
-
-  const handleConfirmIntent = (toolId, mode = null) => {
-    if (mode) setConverterMode(mode);
-    handleSelectAction(toolId);
-  };
 
   const handleSelectAction = (toolId) => {
     autoRouteRef.current = false;
@@ -1087,13 +1115,14 @@ export default function App() {
       }
       if (toolId === 'aadhaar' && !aadhaarState.data) {
         runAadhaarPipeline(targetFiles);
-      } else if (toolId === 'photo') {
+      } else if (toolId === 'photo' && !openedToolsRef.current.has('photo')) {
         setPhotoTriggerKey((k) => k + 1);
-      } else if (toolId === 'pvc') {
+      } else if (toolId === 'pvc' && !openedToolsRef.current.has('pvc')) {
         setPvcTriggerKey((k) => k + 1);
-      } else if (toolId === 'pdf') {
+      } else if (toolId === 'pdf' && !openedToolsRef.current.has('pdf')) {
         setPdfTriggerKey((k) => k + 1);
-      } else if (toolId === 'note_excel') {
+      } else if (toolId === 'note_excel' && !noteToolOpenedRef.current) {
+        // Already-opened tools keep their results when you come back; Re-Scan / new files re-run them.
         setNoteTriggerKey((k) => k + 1);
       }
     }
@@ -1835,8 +1864,6 @@ export default function App() {
           customerFiles={customerFiles}
           selectedFileIds={selectedFileIds}
           onToggleSelectFile={handleToggleSelectFile}
-          suggestedIntent={suggestedIntent}
-          onConfirmIntent={handleConfirmIntent}
           onUploadFiles={handleIncomingFiles}
           onRemoveFile={handleRemoveFile}
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
@@ -1956,9 +1983,11 @@ export default function App() {
             isBusy={job.active}
           />
         )}
-        {activeTool === 'photo' && (
+        {(activeTool === 'photo' || openedToolsRef.current.has('photo')) && (
+          <div hidden={activeTool !== 'photo'}>
           <PhotoSignTool
             t={t}
+            active={activeTool === 'photo'}
             customerFiles={customerFiles}
             triggerKey={photoTriggerKey}
             selectedPresetId={examPreset}
@@ -1969,10 +1998,13 @@ export default function App() {
               setPreparedAttachments((prev) => ({ ...prev, [kind]: fileObj }))
             }
           />
+          </div>
         )}
-        {activeTool === 'pvc' && (
+        {(activeTool === 'pvc' || openedToolsRef.current.has('pvc')) && (
+          <div hidden={activeTool !== 'pvc'}>
           <PvcPrintTool
             t={t}
+            active={activeTool === 'pvc'}
             customerFiles={customerFiles}
             triggerKey={pvcTriggerKey}
             getPreparedFile={(fileId) => croppedFilesRef.current.get(fileId) || null}
@@ -1985,10 +2017,13 @@ export default function App() {
               setPwdPrompt({ fileId, fileName, incorrect, retryAction: 'pvc' })
             }
           />
+          </div>
         )}
-        {activeTool === 'pdf' && (
+        {(activeTool === 'pdf' || openedToolsRef.current.has('pdf')) && (
+          <div hidden={activeTool !== 'pdf'}>
           <PdfShrinkTool
             t={t}
+            active={activeTool === 'pdf'}
             customerFiles={customerFiles}
             triggerKey={pdfTriggerKey}
             targetKB={pdfTargetKB}
@@ -1997,6 +2032,7 @@ export default function App() {
               setPwdPrompt({ fileId, fileName, incorrect, retryAction: 'pdf' })
             }
           />
+          </div>
         )}
         {activeTool === 'scanner' && (
           <ScannerTool
@@ -2013,12 +2049,14 @@ export default function App() {
             }}
           />
         )}
-        {activeTool === 'note_excel' && (
+        {(activeTool === 'note_excel' || noteToolOpenedRef.current) && (
+          <div hidden={activeTool !== 'note_excel'}>
           <NoteExcelTool
             t={t}
             lang={lang}
             customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
+            active={activeTool === 'note_excel'}
             mode={converterMode}
             setMode={setConverterMode}
             savedEditsByDocKey={noteEditsByDocKey}
@@ -2033,6 +2071,7 @@ export default function App() {
               })
             }
           />
+          </div>
         )}
 
         {/* Bottom Extension / Mobile / Pro / WhatsApp Bar */}

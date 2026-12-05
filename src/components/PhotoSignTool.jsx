@@ -30,6 +30,7 @@ export default function PhotoSignTool({
   t,
   customerFiles,
   triggerKey,
+  active = true,
   selectedPresetId,
   setSelectedPresetId,
   customSpec,
@@ -116,7 +117,23 @@ export default function PhotoSignTool({
     }
   };
 
+  // Stays mounted while another tool is open (so results are not lost); work waits until it is shown again.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const pendingWakeRef = useRef(false);
+  const [wake, setWake] = useState(0);
   useEffect(() => {
+    if (active && pendingWakeRef.current) {
+      pendingWakeRef.current = false;
+      setWake((w) => w + 1);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!activeRef.current) {
+      pendingWakeRef.current = true;
+      return undefined;
+    }
     const imgFiles = (customerFiles || []).filter((f) => !f.isPdf);
     if (!imgFiles.length) {
       setPhotoRawCanvas(null);
@@ -159,7 +176,7 @@ export default function PhotoSignTool({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerKey, customerFiles.length]);
+  }, [triggerKey, customerFiles.length, wake]);
 
   const handlePresetChange = (id) => {
     setSelectedPresetId(id);

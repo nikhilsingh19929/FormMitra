@@ -6,8 +6,8 @@ const text = (v) => String(v ?? '').trim();
 
 /** Labels the app itself creates. Anything written on the note is never translated. */
 export const LABELS = {
-  en: { sr: '#', item: 'Item', unit: 'Unit', qty: 'Qty', rate: 'Rate', rateFrom: 'Rate From', rateTo: 'Rate To', amount: 'Amount', date: 'Date', phone: 'Phone', grandTotal: 'Grand Total', rateTotal: 'Total of rates', sheet: 'Quotation' },
-  hi: { sr: 'क्र.', item: 'विवरण', unit: 'इकाई', qty: 'मात्रा', rate: 'दर', rateFrom: 'दर (से)', rateTo: 'दर (तक)', amount: 'राशि', date: 'दिनांक', phone: 'फ़ोन', grandTotal: 'कुल योग', rateTotal: 'दरों का योग', sheet: 'कोटेशन' },
+  en: { sr: '#', item: 'Item', unit: 'Unit', qty: 'Qty', rate: 'Rate', rateFrom: 'Rate From', rateTo: 'Rate To', amount: 'Amount', date: 'Date', phone: 'Phone', grandTotal: 'Grand Total', rateTotal: 'Total of rates', sheet: 'Quotation', section: 'Section', size: 'Size', subtotal: 'Sub-total' },
+  hi: { sr: 'क्र.', item: 'विवरण', unit: 'इकाई', qty: 'मात्रा', rate: 'दर', rateFrom: 'दर (से)', rateTo: 'दर (तक)', amount: 'राशि', date: 'दिनांक', phone: 'फ़ोन', grandTotal: 'कुल योग', rateTotal: 'दरों का योग', sheet: 'कोटेशन', section: 'खंड', size: 'माप', subtotal: 'उप-योग' },
 };
 export const labelsFor = (lang) => LABELS[lang] || LABELS.en;
 
@@ -29,6 +29,50 @@ export function splitInvocation(header = {}) {
 
 const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
 const round = (v) => Number(v.toFixed(2));
+
+
+/** Amount of one row: the written amount, else qty x rate, else null. */
+export function rowAmount(r = {}) {
+  const a = num(r.amount);
+  if (a != null) return a;
+  return num(r.qty) != null && num(r.rateMin) != null ? round(num(r.qty) * num(r.rateMin)) : null;
+}
+
+/**
+ * Splits rows into runs that share a section heading (room / area written on the note, e.g. "किचन").
+ * Rows without a heading form a run with title "". `subtotal` is the sum of the run's amounts, or null
+ * when any row has no amount (a partial sum would be misleading).
+ */
+export function groupRowsBySection(rows = [], lang = 'hi') {
+  const groups = [];
+  for (const r of rows) {
+    const title = text(lang === 'en' ? r.sectionEn || r.section : r.section);
+    const last = groups[groups.length - 1];
+    if (last && last.title === title) last.rows.push(r);
+    else groups.push({ title, rows: [r] });
+  }
+  for (const g of groups) {
+    const amounts = g.rows.map(rowAmount);
+    g.subtotal = g.title && amounts.length && amounts.every((a) => a != null) ? round(amounts.reduce((s, a) => s + a, 0)) : null;
+  }
+  return groups;
+}
+
+/** Rows of the Word table the AI reader builds: heading row, then each section's title, rows and sub-total. */
+export function aiTableRows(rows = [], lang = 'en') {
+  const L = labelsFor(lang);
+  const out = [[L.sr, L.item, L.unit, L.qty, L.rate, L.amount]];
+  let n = 0;
+  for (const g of groupRowsBySection(rows, lang)) {
+    if (g.title) out.push(['', g.title, '', '', '', '']);
+    for (const r of g.rows) {
+      n += 1;
+      out.push([String(r.sr ?? n), r.item || '', r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
+    }
+    if (g.title && g.subtotal != null) out.push(['', L.subtotal, '', '', '', g.subtotal]);
+  }
+  return out;
+}
 
 /**
  * The total to print. A written (or typed) grand total wins. Otherwise, if every row has an amount
@@ -124,24 +168,24 @@ export function fieldFor(record, key, lang) {
  * headings and item names (falling back to the written text) and rebuilds the AI reader's table.
  */
 export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
-  if (lang !== 'en') return { header, rows, docBlocks };
-  const pick = (record, key) => text(record[fieldFor(record, key, lang)]) || text(record[key]);
+  const en = lang === 'en';
+  const pick = (record, key) => (en ? text(record[fieldFor(record, key, lang)]) || text(record[key]) : text(record[key]));
   const outHeader = { ...header };
-  for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
-  const outRows = rows.map((r) => ({ ...r, item: pick(r, 'item'), unit: UNIT_EN[text(r.unit)] || r.unit }));
+  if (en) for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
+  const outRows = en
+    ? rows.map((r) => ({ ...r, item: pick(r, 'item'), section: pick(r, 'section'), unit: UNIT_EN[text(r.unit)] || r.unit }))
+    : rows;
+  // The AI reader's Word table is rebuilt from the rows so edits, sections and sub-totals always show.
   const outBlocks = docBlocks.map((b) => {
     if (!String(b.id || '').endsWith('-ai-table')) return b;
-    const body = outRows
-      .filter((r) => (r.pageNum || 1) === (b.pageNum || 1))
-      .map((r) => [String(r.sr ?? ''), r.item || '', r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
-    return { ...b, rows: [b.rows[0], ...body] };
+    return { ...b, rows: aiTableRows(outRows.filter((r) => (r.pageNum || 1) === (b.pageNum || 1)), lang) };
   });
   return { header: outHeader, rows: outRows, docBlocks: outBlocks };
 }
 
 /** True when an English download would still contain Hindi text. */
 export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
-  const values = [...HEADING_KEYS.map((k) => header[k]), ...rows.flatMap((r) => [r.item, r.unit]), ...docBlocks.map((b) => b.text)];
+  const values = [...HEADING_KEYS.map((k) => header[k]), ...rows.flatMap((r) => [r.item, r.unit, r.section]), ...docBlocks.map((b) => b.text)];
   return values.some((v) => /[ऀ-ॿ]/.test(String(v ?? '')));
 }
 
@@ -149,4 +193,49 @@ export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
 export function cleanDate(value) {
   const v = text(value);
   return /\d{1,2}\s*[\/.-]\s*\d{1,2}\s*[\/.-]\s*\d{2,4}/.test(v) ? v : '';
+}
+
+/**
+ * Repairs sections after the AI reader. Rows are in document order and carry `pageNum`.
+ * - A row with no section under a row that has one (same page) joins that section.
+ * - A later page that starts with section-less rows continues the last section of the page before it,
+ *   because a continuation page has no heading of its own.
+ */
+export function stitchSections(rows = []) {
+  let current = '';
+  let currentEn = '';
+  let page = null;
+  let sawHeadingOnPage = false;
+  return rows.map((r) => {
+    const rowPage = r.pageNum ?? 1;
+    if (rowPage !== page) {
+      page = rowPage;
+      sawHeadingOnPage = false; // `current` carries over: a new page continues the last section
+    }
+    const own = text(r.section);
+    if (own) {
+      current = own;
+      currentEn = text(r.sectionEn);
+      sawHeadingOnPage = true;
+      return r;
+    }
+    if (!current) return r;
+    return { ...r, section: current, ...(currentEn ? { sectionEn: currentEn } : {}) };
+  });
+}
+
+/** Sections whose written sub-total differs from the sum of their rows: [{ section, written, computed }]. */
+export function sectionTotalMismatches(rows = [], sectionTotals = []) {
+  const key = (v) => text(v).replace(/\s+/g, '');
+  const groups = new Map();
+  for (const g of groupRowsBySection(rows)) {
+    if (g.title && g.subtotal != null) groups.set(key(g.title), { title: g.title, computed: (groups.get(key(g.title))?.computed || 0) + g.subtotal });
+  }
+  const out = [];
+  for (const t of sectionTotals || []) {
+    const written = num(t?.total);
+    const hit = groups.get(key(t?.section));
+    if (written != null && hit && Math.abs(hit.computed - written) > 1.5) out.push({ section: hit.title, written, computed: round(hit.computed) });
+  }
+  return out;
 }

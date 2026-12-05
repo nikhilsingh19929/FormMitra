@@ -16,8 +16,6 @@ export default function WorkspaceTop({
   customerFiles,
   selectedFileIds = null,
   onToggleSelectFile = null,
-  suggestedIntent = null,
-  onConfirmIntent = null,
   onUploadFiles,
   onRemoveFile,
   onCropFile = null,
@@ -25,7 +23,21 @@ export default function WorkspaceTop({
   isBusy,
 }) {
   const fileInputRef = useRef(null);
+  const pdfInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+  // Phones: `accept="image/*,.pdf"` makes Android open the generic Files browser (an extra screen).
+  // An image-only input opens the gallery / camera sheet directly; PDFs get their own small button.
+  const isTouch =
+    typeof window !== 'undefined' &&
+    (window.matchMedia?.('(pointer: coarse)')?.matches ||
+      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
+
+  const openFilePicker = () => {
+    const input = fileInputRef.current;
+    if (!input) return;
+    input.value = '';
+    input.click();
+  };
 
   const handleCameraClick = () => {
     const isTouchDevice =
@@ -109,12 +121,26 @@ export default function WorkspaceTop({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*,.pdf"
+          accept={isTouch ? 'image/*' : 'image/*,.pdf'}
           multiple
           className="hidden"
           onChange={(e) => {
-            if (e.target.files?.length) onUploadFiles(e.target.files);
+            // Copy before clearing: clearing `value` empties the live FileList on some browsers.
+            const picked = Array.from(e.target.files || []);
             e.target.value = '';
+            if (picked.length) onUploadFiles(picked);
+          }}
+        />
+        <input
+          ref={pdfInputRef}
+          type="file"
+          accept="application/pdf,.pdf"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const picked = Array.from(e.target.files || []);
+            e.target.value = '';
+            if (picked.length) onUploadFiles(picked);
           }}
         />
         <input
@@ -124,8 +150,9 @@ export default function WorkspaceTop({
           capture="environment"
           className="hidden"
           onChange={(e) => {
-            if (e.target.files?.length) onUploadFiles(e.target.files);
+            const picked = Array.from(e.target.files || []);
             e.target.value = '';
+            if (picked.length) onUploadFiles(picked);
           }}
         />
 
@@ -133,7 +160,7 @@ export default function WorkspaceTop({
           <button
             type="button"
             disabled={isBusy}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={openFilePicker}
             className="col-span-2 py-3 px-3 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]"
           >
             <Upload className="w-4 h-4 shrink-0" />
@@ -153,6 +180,19 @@ export default function WorkspaceTop({
 
         <p className="text-[10px] sm:text-[11px] text-center font-medium text-[#64748B]">
           {t.quickPasteHint}
+          {isTouch && (
+            <>
+              {' · '}
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => pdfInputRef.current?.click()}
+                className="font-extrabold text-[#2563EB] underline cursor-pointer"
+              >
+                PDF
+              </button>
+            </>
+          )}
         </p>
 
         {/* Persistent Customer File Tray */}
@@ -165,7 +205,7 @@ export default function WorkspaceTop({
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={openFilePicker}
                 className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
               >
                 <Plus className="w-3 h-3" /> {t.addMoreFiles}
@@ -226,40 +266,6 @@ export default function WorkspaceTop({
                 );
               })}
             </div>
-            {suggestedIntent && onConfirmIntent && (
-              <div className="mt-2 pt-2 border-t border-black/[0.06] flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10px] font-extrabold text-[#334155]">
-                  {t.intentPrompt || 'What would you like to produce?'}
-                </span>
-                <div className="flex flex-wrap items-center gap-1">
-                  {[
-                    { id: 'aadhaar', mode: null, label: t.intentReadId || 'Read ID' },
-                    { id: 'scanner', mode: null, label: t.intentScannedPdf || 'Scanned PDF' },
-                    // One chip only: the Note tool has its own Excel / Word switch.
-                    { id: 'note_excel', mode: suggestedIntent.mode || 'excel', label: 'Excel / Word' },
-                  ].map((opt) => {
-                    const isSuggested =
-                      suggestedIntent.toolId === opt.id &&
-                      (!opt.mode || !suggestedIntent.mode || suggestedIntent.mode === opt.mode);
-                    return (
-                      <button
-                        key={`${opt.id}-${opt.mode || 'default'}`}
-                        type="button"
-                        onClick={() => onConfirmIntent(opt.id, opt.mode)}
-                        className={`px-2 py-1 rounded-lg text-[10px] font-extrabold border cursor-pointer transition-all ${
-                          isSuggested
-                            ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-2xs'
-                            : 'bg-[#F8FAFC] hover:bg-[#E2E8F0] text-[#334155] border-[#CBD5E1]'
-                        }`}
-                      >
-                        {opt.label}
-                        {isSuggested ? ` ★` : ''}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
         )}
       </div>

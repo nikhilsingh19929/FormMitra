@@ -8,7 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { cleanDate, englishFields, mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
+import { cleanDate, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
@@ -480,21 +480,35 @@ const AI_READER_URL = (() => {
   return '/api/read-note';
 })();
 
-async function runOptInAiTableReader(cleanCanvas, signal) {
-  // One request per page, long side capped at 1600px so token cost stays low.
-  const k = Math.min(1, 1600 / Math.max(cleanCanvas.width, cleanCanvas.height));
-  const sendCanvas = document.createElement('canvas');
-  sendCanvas.width = Math.round(cleanCanvas.width * k);
-  sendCanvas.height = Math.round(cleanCanvas.height * k);
-  sendCanvas.getContext('2d').drawImage(cleanCanvas, 0, 0, sendCanvas.width, sendCanvas.height);
-  const dataUrl = sendCanvas.toDataURL('image/jpeg', 0.85);
-  sendCanvas.width = 0;
-  sendCanvas.height = 0;
+// Pages sent together as ONE request (the server accepts at most 4, and Vercel rejects bodies over ~4.5 MB).
+const AI_PAGES_PER_REQUEST = 4;
+
+function canvasToBase64Jpeg(canvas, longSide, quality) {
+  const k = Math.min(1, longSide / Math.max(canvas.width, canvas.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * k);
+  c.height = Math.round(canvas.height * k);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  const b64 = c.toDataURL('image/jpeg', quality).split(',')[1] || '';
+  c.width = 0;
+  c.height = 0;
+  return b64;
+}
+
+/**
+ * Reads one or more consecutive pages of the SAME note in a single AI request, so a continuation page
+ * (no title, section heading missing) is understood in the context of the page before it.
+ * `rows[].pageIdx` is the 0-based position in `canvases`.
+ */
+async function runOptInAiTableReader(canvases, signal, lastSection = '') {
+  const list = Array.isArray(canvases) ? canvases : [canvases];
+  let images = list.map((c) => canvasToBase64Jpeg(c, 1600, 0.85));
+  if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1300, 0.78));
   const resp = await fetch(AI_READER_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify({ image: dataUrl.split(',')[1] || '', mime: 'image/jpeg' }),
+    body: JSON.stringify({ images, mime: 'image/jpeg', lastSection }),
   });
   if (!resp.ok) {
     let detail = '';
@@ -504,6 +518,7 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
   const reply = await resp.json();
   const parsed = reply?.data;
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
+  const lastIdx = list.length - 1;
   return {
     provider: String(reply?.provider || ''),
     header: splitInvocation({
@@ -514,9 +529,13 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
       date: cleanDate(normalizeIndicDigits(parsed?.header?.date || '')),
     }),
     rows: (parsed?.rows || []).map((r, i) => ({
+      pageIdx: Math.min(lastIdx, Math.max(0, (Number(r.page) || 1) - 1)),
       sr: Number(r.sr) || i + 1,
       item: String(r.item || '').trim(),
       ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
+      section: String(r.section || '').trim(),
+      ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
+      measure: String(r.measure || '').trim(),
       unit: String(r.unit || '').trim(),
       qty: r.qty != null ? Number(r.qty) : null,
       rateMin: r.rateMin != null ? Number(r.rateMin) : null,
@@ -525,6 +544,9 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
       flag: !r.item || r.rateMin == null,
       flagReason: !r.item ? 'Missing item name' : r.rateMin == null ? 'Missing rate' : '',
     })),
+    sectionTotals: (Array.isArray(parsed?.sectionTotals) ? parsed.sectionTotals : [])
+      .map((t) => ({ section: String(t?.section || '').trim(), total: t?.total != null && Number.isFinite(Number(t.total)) ? Number(t.total) : null }))
+      .filter((t) => t.section && t.total != null),
     footer: {
       phone: normalizeIndicDigits(parsed?.footer?.phone || ''),
       grandTotal: parsed?.footer?.grandTotal != null ? Number(parsed.footer.grandTotal) : null,
@@ -615,24 +637,19 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     onProgress?.(`Page ${pageNum}: ${why} — reading with AI…`);
     try {
       const aiRes = await runOptInAiTableReader(cleanCanvas, signal);
-      const rowsWithCrops = aiRes.rows.map((r, i) => ({
+      const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
         pageNum,
         cropUrl: '', // the AI does not say where a row is on the page, so no photo strip is guessed
         bbox: null,
-      }));
-      const fmtRate = (r) =>
-        r.rateMin == null ? '' : r.rateMax != null && r.rateMax !== r.rateMin ? `${r.rateMin} TO ${r.rateMax}/-` : `${r.rateMin}/-`;
+      })));
       const docBlocks = [
         {
           id: `p${pageNum}-ai-table`,
           type: 'table',
           pageNum,
-          rows: [
-            ['#', 'Item', 'Unit', 'Qty', 'Rate', 'Amount'],
-            ...rowsWithCrops.map((r) => [String(r.sr), r.item, r.unit, r.qty ?? '', fmtRate(r).replace(/\/-$/, ''), r.amount ?? '']),
-          ],
+          rows: aiTableRows(rowsWithCrops, 'en'),
         },
       ];
       const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
@@ -769,6 +786,92 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
 }
 
 /**
+ * Prepares (crops / cleans) one photo for the AI reader without running any local OCR.
+ * Returns { canvas, previewUrl, release }.
+ */
+async function prepareNotePageForAi(sourceCanvas, pageNum, onProgress) {
+  onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
+  const prep = await prepareDocumentAsync(sourceCanvas, 'document-page', { scanMode: 'magic-color', enhanceOptions: { gentleSharpen: true } });
+  let clean = prep.canvas || sourceCanvas;
+  if (!['neural-docaligner-lcnet100', 'manual'].includes(prep.detector)) {
+    const inkCrop = cropToInkRegion(sourceCanvas);
+    if (inkCrop) {
+      if (clean !== sourceCanvas) {
+        clean.width = 0;
+        clean.height = 0;
+      }
+      clean = enhanceDocumentCanvas(inkCrop, 'magic-color', { gentleSharpen: true })?.canvas || inkCrop;
+    }
+  }
+  return {
+    canvas: clean,
+    previewUrl: clean.toDataURL('image/jpeg', 0.88),
+    release: () => {
+      if (clean !== sourceCanvas) {
+        clean.width = 0;
+        clean.height = 0;
+      }
+    },
+  };
+}
+
+/**
+ * Several photos of ONE note: every page goes to the AI together (in groups of 4), so a continuation page is
+ * read in the context of the page before it. Returns null when the AI is unavailable so the caller can fall
+ * back to reading each page on its own.
+ * Result: { pages: [{ rows, previewUrl }], header, footer, sectionTotals, provider }
+ */
+async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn }) {
+  const prepared = [];
+  try {
+    for (let i = 0; i < entries.length; i++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const src = await loadImageFn(entries[i].file, 2200);
+      try {
+        prepared.push(await prepareNotePageForAi(src, i + 1, onProgress));
+      } finally {
+        src.width = 0;
+        src.height = 0;
+      }
+    }
+    const allRows = [];
+    let header = null;
+    let footer = null;
+    const sectionTotals = [];
+    let provider = '';
+    let lastSection = '';
+    for (let from = 0; from < prepared.length; from += AI_PAGES_PER_REQUEST) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const group = prepared.slice(from, from + AI_PAGES_PER_REQUEST);
+      onProgress?.(`Reading pages ${from + 1}-${from + group.length} together with AI…`);
+      const res = await runOptInAiTableReader(group.map((g) => g.canvas), signal, lastSection);
+      provider = res.provider || provider;
+      if (!header || !header.title) header = res.header;
+      if (!footer || (!footer.phone && res.footer.phone)) footer = { ...(footer || {}), ...res.footer, phone: res.footer.phone || footer?.phone || '' };
+      if (res.footer.grandTotal != null) footer = { ...footer, grandTotal: res.footer.grandTotal };
+      sectionTotals.push(...res.sectionTotals);
+      for (const r of res.rows) allRows.push({ ...r, pageIdx: from + r.pageIdx });
+      const lastWithSection = [...res.rows].reverse().find((r) => r.section);
+      if (lastWithSection) lastSection = lastWithSection.section;
+    }
+    return {
+      pages: prepared.map((g) => ({ previewUrl: g.previewUrl })),
+      rows: allRows,
+      header: header || { title: '', date: '' },
+      footer: footer || { phone: '', grandTotal: null },
+      sectionTotals,
+      provider,
+    };
+  } catch (err) {
+    if (err?.name === 'AbortError') throw err;
+    console.error('[FormMitra] multi-page AI read failed, reading pages one by one:', err);
+    return null;
+  } finally {
+    prepared.forEach((g) => g.release());
+  }
+}
+
+/**
  * Multi-file, multi-page hybrid extractor for Images + PDFs.
  * - Reuses `pdfjs-dist` digital vector text + coordinates before falling back to OCR.
  * - Tracks every page explicitly in `pageReports` (including blank/locked/unsupported/error).
@@ -784,6 +887,20 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
   const pagePreviews = {}; // pageNum (global 1..N) -> dataUrl
   let globalPage = 0;
   let usedAiAny = false;
+  let batchMetaPushed = false;
+  const sectionTotals = [];
+
+  // Two or more photos are pages of one note: read them together so continuation pages keep their section.
+  const imageEntries = (fileEntries || []).filter(
+    (e) => e?.file && !(e.isPdf || e.file.type === 'application/pdf' || /\.pdf$/i.test(e.name || '')) &&
+      (e.file.type?.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(e.name || ''))
+  );
+  let batch = null;
+  const batchIndexById = new Map();
+  if (useAi && loadImageFn && imageEntries.length >= 2) {
+    batch = await readImagePagesTogether(imageEntries, { signal, onProgress, loadImageFn });
+    if (batch) imageEntries.forEach((e, i) => batchIndexById.set(e.id ?? e, i));
+  }
 
   for (const entry of fileEntries || []) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -885,6 +1002,31 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       continue;
     }
 
+    if (batch && batchIndexById.has(entry.id ?? entry)) {
+      const pageIdx = batchIndexById.get(entry.id ?? entry);
+      globalPage += 1;
+      if (batch.pages[pageIdx]?.previewUrl) pagePreviews[globalPage] = batch.pages[pageIdx].previewUrl;
+      const pageRows = batch.rows
+        .filter((r) => r.pageIdx === pageIdx)
+        .map(({ pageIdx: _unused, ...r }, i) => ({ ...r, id: `p${globalPage}-row-${i + 1}`, pageNum: globalPage, cropUrl: '', bbox: null }));
+      allRows.push(...pageRows);
+      allBlocks.push({ id: `p${globalPage}-ai-table`, type: 'table', pageNum: globalPage, rows: aiTableRows(pageRows, 'en') });
+      if (!batchMetaPushed) {
+        pageMetas.push({ header: batch.header, footer: batch.footer });
+        sectionTotals.push(...batch.sectionTotals);
+        batchMetaPushed = true;
+      }
+      usedAiAny = true;
+      pageReports.push({
+        fileName: entry.name,
+        pageNum: globalPage,
+        status: pageRows.length ? 'ocr' : 'blank',
+        aiProvider: batch.provider || '',
+        message: pageRows.length ? 'Read together with the other pages (AI).' : 'No rows found on this page.',
+      });
+      continue;
+    }
+
     // Image file
     globalPage += 1;
     try {
@@ -904,6 +1046,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       allRows.push(...(res.rows || []));
       allBlocks.push(...(res.docBlocks || []));
       pageMetas.push({ header: res.header, footer: res.footer });
+      sectionTotals.push(...(res.sectionTotals || []));
       pageReports.push({
         fileName: entry.name,
         pageNum: globalPage,
@@ -925,7 +1068,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     }
   }
 
-  const renumberedRows = allRows.map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
+  const renumberedRows = stitchSections(allRows).map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
   const meta = mergePageMeta(pageMetas);
   const totals = validateTableTotals(renumberedRows, meta.footer);
 
@@ -937,6 +1080,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     ...totals,
     pageReports,
     pagePreviews,
+    sectionTotals,
     croppedPreviewUrl: pagePreviews[1] || '',
     usedAi: usedAiAny,
   };

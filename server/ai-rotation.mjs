@@ -7,10 +7,14 @@
  * auth, timeout or bad-output errors, cooling down keys that just failed.
  */
 
-const PROMPT = [
+const BASE_PROMPT = [
   'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
-  '{"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"sr":1,"item":"","itemEn":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
+  '{"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
+  'Sections: notes are often split into groups under an underlined or circled sub-heading such as a room or area (for example "मास्टर बेडरूम", "किचन", "हॉल"). Read EVERY such sub-heading, copy it exactly, and repeat it in row.section on every row that sits under it (and its English meaning in row.sectionEn). Use "" only when the note has no groups. A sub-heading is never a row, and a subtotal written under a group is never a row either; the row numbering may restart in each group.',
+  'Measurements: when a row shows a size such as 9\'-6" x 9\' or 58\'-6" x 600, put the size text exactly as written in row.measure and the resulting total feet (e.g. 58\'-6" = 58.5) in qty; the number after x is the rate. amount is the figure written after the = sign.',
+  'sectionTotals: the subtotal written under or beside a group (for example 96250 under \"मास्टर बेडरूम\"), one entry per group that has one, with the group name copied exactly as in row.section. These are not rows. Use [] when none are written.',
+  'Corrections: ignore struck-through (crossed-out) numbers or words and use the corrected value written beside them. Read every line down to the bottom of the page, including lines after the last group.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
   'The fields ending in "En" are English versions of the matching field: translate the meaning of item names and headings into plain trade English; write blessings and proper names in English letters (for example "Shri Ganeshaya Namah"). Leave "En" empty when the original is empty.',
@@ -20,6 +24,20 @@ const PROMPT = [
   'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
   'Do not invent rows or values; use null/"" when unreadable. Return JSON only.',
 ].join('\n');
+
+/** Extra instructions when several photos are pages of ONE note, plus the section a previous batch ended in. */
+export function buildNotePrompt(pageCount = 1, lastSection = '') {
+  const parts = [BASE_PROMPT];
+  if (pageCount > 1) {
+    parts.push(
+      `The ${pageCount} images are consecutive pages 1 to ${pageCount} of ONE document, in order. Return ONE JSON for the whole document with the rows of all pages in page order, and set row.page to the number (1 to ${pageCount}) of the image the row is written on.`,
+      'A later page continues the earlier ones: if it starts with rows that have no heading of their own, they belong to the LAST section of the previous page (copy that section name). A later page often has no title, date or phone; take header and footer only from the page where they are actually written. Never repeat a row that is written once.'
+    );
+  }
+  const hint = String(lastSection || '').replace(/[\r\n"\\]/g, ' ').trim().slice(0, 80);
+  if (hint) parts.push(`These pages continue an earlier part of the same document whose last section was "${hint}": rows at the top that have no heading of their own belong to that section.`);
+  return parts.join('\n');
+}
 
 const DOC_FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality'];
 const DOC_PROMPT = [
@@ -130,7 +148,7 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
       // Gemini 3.x models think by default and reject thinkingBudget:0 on some tiers, so only the older 2.5 line gets it.
       // Thinking tokens count toward maxOutputTokens, so 3.x gets extra headroom to avoid truncated JSON.
       generationConfig: model.startsWith('gemini-2.5')
-        ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } }
+        ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 0 } }
         : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
     };
   } else {
@@ -140,7 +158,7 @@ async function callProvider(entry, task, env, fetchImpl, timeoutMs) {
     body = {
       model,
       temperature: 0,
-      max_tokens: 4096,
+      max_tokens: 8192,
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } }))] }],
     };
     if (cfg.jsonMode) body.response_format = { type: 'json_object' };
@@ -252,8 +270,18 @@ function rateLimited(ip, env) {
   return false;
 }
 
-export function readNoteWithRotation({ image, mime }, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 14_000, geminiTimeoutMs: 35_000, deadlineMs: 55_000 }, env, fetchImpl);
+export function readNoteWithRotation({ image, images, mime, lastSection = '' }, env = process.env, fetchImpl = fetch) {
+  const list = (images && images.length ? images : [image]).filter(Boolean).map((data) => ({ mime, data }));
+  const extra = Math.max(0, list.length - 1);
+  return runWithRotation({
+    name: 'note',
+    prompt: buildNotePrompt(list.length, lastSection),
+    images: list,
+    parse: parseModelJson,
+    timeoutMs: 14_000 + extra * 6_000,
+    geminiTimeoutMs: 35_000 + extra * 6_000,
+    deadlineMs: 55_000,
+  }, env, fetchImpl);
 }
 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {
@@ -268,14 +296,18 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
   if (method !== 'POST') return { status: 405, headers, json: { error: 'POST only' } };
   if (!originOk) return { status: 403, headers, json: { error: 'Origin not allowed' } };
 
-  const image = typeof body?.image === 'string' ? body.image : '';
+  const b64 = /^[A-Za-z0-9+/=]+$/;
   const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(body?.mime) ? body.mime : 'image/jpeg';
-  if (!image || image.length > 3_000_000 || !/^[A-Za-z0-9+/=]+$/.test(image)) {
+  // One image (older clients) or up to 4 pages of the same note. Vercel rejects bodies over ~4.5 MB.
+  const pages = Array.isArray(body?.images) ? body.images : typeof body?.image === 'string' ? [body.image] : [];
+  const image = pages[0] || '';
+  const totalLen = pages.reduce((n, x) => n + (typeof x === 'string' ? x.length : 0), 0);
+  if (pages.length < 1 || pages.length > 4 || totalLen > 4_000_000 || !pages.every((x) => typeof x === 'string' && x && x.length <= 3_000_000 && b64.test(x))) {
     return { status: 400, headers, json: { error: 'Invalid image' } };
   }
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests' } };
 
-  const result = await readNoteWithRotation({ image, mime }, env, fetchImpl);
+  const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
   if (!result.ok) return { status: result.status, headers, json: { error: result.error } };
   return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data } };
 }

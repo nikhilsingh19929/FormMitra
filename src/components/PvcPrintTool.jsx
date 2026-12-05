@@ -10,6 +10,7 @@ export default function PvcPrintTool({
   t,
   customerFiles,
   triggerKey,
+  active = true,
   onNeedPassword,
   getPreparedFile = null,
   onPreparedFile = null,
@@ -49,7 +50,23 @@ export default function PvcPrintTool({
     return { canvas: await loadImageFileToCanvas(file, 2200), isPdf: false, alreadyPrepared: Boolean(sharedFile) };
   };
 
+  // Stays mounted while another tool is open (so results are not lost); work waits until it is shown again.
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const pendingWakeRef = useRef(false);
+  const [wake, setWake] = useState(0);
   useEffect(() => {
+    if (active && pendingWakeRef.current) {
+      pendingWakeRef.current = false;
+      setWake((w) => w + 1);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!activeRef.current) {
+      pendingWakeRef.current = true;
+      return undefined;
+    }
     const myRun = ++runIdRef.current;
     if (!customerFiles?.length) {
       setFrontRawCanvas(null);
@@ -99,7 +116,7 @@ export default function PvcPrintTool({
       runIdRef.current += 1;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [triggerKey, customerFiles.length]);
+  }, [triggerKey, customerFiles.length, wake]);
 
   const loadManualSide = async (file, side) => {
     if (!file) return;
