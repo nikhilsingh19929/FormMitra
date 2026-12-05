@@ -8,7 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
+import { englishFields, mergePageMeta, rangeUpper, splitInvocation } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
 export const TABLE_UNITS =
@@ -505,6 +505,7 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
     header: splitInvocation({
+      ...englishFields(parsed?.header),
       invocation: parsed?.header?.invocation,
       title: parsed?.header?.title,
       subtitle: parsed?.header?.subtitle,
@@ -513,6 +514,7 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
     rows: (parsed?.rows || []).map((r, i) => ({
       sr: Number(r.sr) || i + 1,
       item: String(r.item || '').trim(),
+      ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
       unit: String(r.unit || '').trim(),
       qty: r.qty != null ? Number(r.qty) : null,
       rateMin: r.rateMin != null ? Number(r.rateMin) : null,

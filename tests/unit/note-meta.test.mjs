@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper } from '../../src/utils/noteMeta.js';
+import { localizeNote, hasUntranslated, computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper } from '../../src/utils/noteMeta.js';
 
 test('page headers and footers merge: first title/date/phone, last grand total', () => {
   const merged = mergePageMeta([
@@ -36,4 +36,19 @@ test('totals: written wins, then amounts, otherwise rates are added and labelled
   assert.deepEqual(computeTotals([{ rateMin: 550, rateMax: 650 }, { rateMin: 600 }]), { kind: 'rates', low: 1150, high: 1250 });
   assert.equal(totalLine([{ rateMin: 600 }], {}, 'hi'), 'दरों का योग: 600');
   assert.equal(computeTotals([]), null);
+});
+
+test('English download uses the English text and file name; Hindi stays as written', () => {
+  const note = {
+    header: { title: 'लेबर कोटेशन', titleEn: 'Labour Quotation', date: '' },
+    rows: [{ sr: 1, item: 'मेन डोर', itemEn: 'Main door', unit: 'नग', rateMin: 7000, pageNum: 1 }],
+    docBlocks: [{ id: 'p1-ai-table', type: 'table', pageNum: 1, rows: [['#'], ['old']] }],
+  };
+  const en = localizeNote(note, 'en');
+  assert.equal(en.header.title, 'Labour Quotation');
+  assert.deepEqual(en.docBlocks[0].rows[1], ['1', 'Main door', 'NOS', '', '7000', '']);
+  assert.equal(noteFileName(en.header, 'pdf'), 'Labour-Quotation.pdf');
+  assert.equal(hasUntranslated(en), false);
+  assert.equal(localizeNote(note, 'hi').rows[0].item, 'मेन डोर');
+  assert.equal(hasUntranslated(localizeNote({ rows: [{ item: 'जाली डोर' }] }, 'en')), true);
 });

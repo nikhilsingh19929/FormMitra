@@ -24,7 +24,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
-import { computeTotals, noteFileName } from '../utils/noteMeta';
+import { computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 
 const blocksToText = (blocks = []) =>
@@ -141,7 +141,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v5',
+        kind: 'doc-structured-v6',
       }),
     };
   };
@@ -276,10 +276,9 @@ export default function NoteExcelTool({
     if (activeMode === 'excel' && !rows.length) return;
     if (activeMode === 'word' && !docBlocks.length && !rows.length) return;
     setErrorMsg('');
+    const note = localizeNote({ header, rows, docBlocks }, downloadLang);
     const payload = {
-      header,
-      rows,
-      docBlocks,
+      ...note,
       footer: parsedFooter,
       mode: activeMode,
       includeFormulas,
@@ -289,15 +288,15 @@ export default function NoteExcelTool({
       if (kind === 'xlsx') {
         setBusyMsg('Building Excel (.xlsx)…');
         const { blob } = await exportTableToXlsx(payload);
-        downloadBlob(blob, noteFileName(header, 'xlsx'));
+        downloadBlob(blob, noteFileName(note.header, 'xlsx'));
       } else if (kind === 'docx') {
         setBusyMsg('Building editable Word (.docx)…');
         const { blob } = await exportTableToDocx(payload);
-        downloadBlob(blob, noteFileName(header, 'docx', activeMode === 'word' ? 'Document' : 'Table'));
+        downloadBlob(blob, noteFileName(note.header, 'docx', activeMode === 'word' ? 'Document' : 'Table'));
       } else if (kind === 'pdf') {
         setBusyMsg('Embedding Devanagari font & building PDF…');
         const { blob } = await exportTableToPdf(payload);
-        downloadBlob(blob, noteFileName(header, 'pdf', activeMode === 'word' ? 'Document' : 'Table'));
+        downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table'));
       }
     } catch (err) {
       setErrorMsg(err?.message || `Failed to export ${kind.toUpperCase()}`);
@@ -307,6 +306,10 @@ export default function NoteExcelTool({
   };
 
   const totals = computeTotals(rows, parsedFooter);
+  const localized = localizeNote({ header, rows, docBlocks }, downloadLang);
+  // Until the Word text is edited by hand, it follows the chosen language.
+  const untouchedAiText = docBlocks.length > 0 && docBlocks.every((b) => String(b.id || '').endsWith('-ai-table'));
+  const needsEnglish = downloadLang === 'en' && hasUntranslated(activeMode === 'word' ? localized : { ...localized, docBlocks: [] });
 
   const activePreviewPageNum = focusedEvidence?.pageNum || Number(Object.keys(pagePreviews)[0] || 1);
   const activePreviewUrl = pagePreviews[activePreviewPageNum] || '';
@@ -468,10 +471,10 @@ export default function NoteExcelTool({
                     <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{label}</label>
                     <input
                       type="text"
-                      value={header[key] || ''}
+                      value={header[fieldFor(header, key, downloadLang)] || ''}
                       placeholder={hint}
                       onChange={(e) => {
-                        const nextH = { ...header, [key]: e.target.value };
+                        const nextH = { ...header, [fieldFor(header, key, downloadLang)]: e.target.value };
                         setHeader(nextH);
                         persistUserEdits({ header: nextH });
                       }}
@@ -516,9 +519,9 @@ export default function NoteExcelTool({
                                 <input
                                   type="text"
                                   aria-label={`${label}, row ${idx + 1}`}
-                                  value={r[key] ?? ''}
+                                  value={r[fieldFor(r, key, downloadLang)] ?? ''}
                                   title={String(r[key] ?? '')}
-                                  onChange={(e) => updateRowField(idx, key, e.target.value)}
+                                  onChange={(e) => updateRowField(idx, fieldFor(r, key, downloadLang), e.target.value)}
                                   className="w-full bg-transparent px-1 py-1.5 font-bold text-[#0F172A] focus:bg-[#F5F3FF]"
                                 />
                               </td>
@@ -575,7 +578,7 @@ export default function NoteExcelTool({
               ) : (
                 /* Editable Word mode: one continuous text area (one line = one paragraph) */
                 <textarea
-                  value={wordText}
+                  value={untouchedAiText ? blocksToText(localized.docBlocks) : wordText}
                   onChange={(e) => {
                     const text = e.target.value;
                     setWordText(text);
@@ -627,7 +630,7 @@ export default function NoteExcelTool({
 
               {/* Export Bar */}
               <label className="flex items-center justify-between gap-2 text-[11px] font-bold text-[#334155]">
-                <span>Download headings in</span>
+                <span>Language (screen and download)</span>
                 <select
                   value={downloadLang}
                   onChange={(e) => changeDownloadLang(e.target.value)}
@@ -637,6 +640,11 @@ export default function NoteExcelTool({
                   <option value="hi">हिंदी</option>
                 </select>
               </label>
+              {needsEnglish && (
+                <p className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] font-bold text-[#92400E]">
+                  Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.
+                </p>
+              )}
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <button
                   type="button"

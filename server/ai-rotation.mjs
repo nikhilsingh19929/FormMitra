@@ -9,10 +9,11 @@
 
 const PROMPT = [
   'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
-  '{"header":{"invocation":"","title":"","subtitle":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
+  '{"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"sr":1,"item":"","itemEn":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
+  'The fields ending in "En" are English versions of the matching field: translate the meaning of item names and headings into plain trade English; write blessings and proper names in English letters (for example "Shri Ganeshaya Namah"). Leave "En" empty when the original is empty.',
   'Put the written date in header.date and any phone number in footer.phone. footer.grandTotal only when a total is written.',
   'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
   'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
@@ -250,7 +251,7 @@ function rateLimited(ip, env) {
 }
 
 export function readNoteWithRotation({ image, mime }, env = process.env, fetchImpl = fetch) {
-  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 12_000, thinkingLevel: 'low' }, env, fetchImpl);
+  return runWithRotation({ name: 'note', prompt: PROMPT, images: [{ mime, data: image }], parse: parseModelJson, timeoutMs: 14_000, thinkingLevel: 'low' }, env, fetchImpl);
 }
 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {

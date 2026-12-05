@@ -77,6 +77,7 @@ export function mergePageMeta(pages = []) {
       invocation: head.invocation || split.map((h) => h.invocation).find(Boolean) || '',
       title: head.title || '',
       subtitle: head.subtitle || '',
+      ...englishFields(head),
       date: first((p) => p?.header?.date),
     },
     footer: { phone: first((p) => p?.footer?.phone), grandTotal: totals.length ? Number(totals[totals.length - 1]) : null },
@@ -103,4 +104,43 @@ export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now())
   const base = [title, clean(header.date)].filter(Boolean).join('-');
   if (!base) return `FormMitra-${kind}-${now}.${ext}`;
   return `${title ? base : `FormMitra-${kind}-${base}`}.${ext}`;
+}
+
+const HEADING_KEYS = ['invocation', 'title', 'subtitle'];
+const UNIT_EN = { 'नग': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR' };
+
+/** The AI's English versions (`titleEn`, ...), only where it gave one. */
+export function englishFields(source = {}) {
+  return Object.fromEntries(HEADING_KEYS.map((k) => [`${k}En`, text(source[`${k}En`])]).filter(([, v]) => v));
+}
+
+/** The key to show and edit for a field in the chosen language. */
+export function fieldFor(record, key, lang) {
+  return lang === 'en' && record?.[`${key}En`] !== undefined ? `${key}En` : key;
+}
+
+/**
+ * The note as it should be downloaded. "hi" keeps everything as written. "en" swaps in the English
+ * headings and item names (falling back to the written text) and rebuilds the AI reader's table.
+ */
+export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
+  if (lang !== 'en') return { header, rows, docBlocks };
+  const pick = (record, key) => text(record[fieldFor(record, key, lang)]) || text(record[key]);
+  const outHeader = { ...header };
+  for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
+  const outRows = rows.map((r) => ({ ...r, item: pick(r, 'item'), unit: UNIT_EN[text(r.unit)] || r.unit }));
+  const outBlocks = docBlocks.map((b) => {
+    if (!String(b.id || '').endsWith('-ai-table')) return b;
+    const body = outRows
+      .filter((r) => (r.pageNum || 1) === (b.pageNum || 1))
+      .map((r) => [String(r.sr ?? ''), r.item || '', r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
+    return { ...b, rows: [b.rows[0], ...body] };
+  });
+  return { header: outHeader, rows: outRows, docBlocks: outBlocks };
+}
+
+/** True when an English download would still contain Hindi text. */
+export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
+  const values = [...HEADING_KEYS.map((k) => header[k]), ...rows.flatMap((r) => [r.item, r.unit]), ...docBlocks.map((b) => b.text)];
+  return values.some((v) => /[ऀ-ॿ]/.test(String(v ?? '')));
 }
