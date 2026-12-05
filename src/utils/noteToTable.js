@@ -2,10 +2,11 @@
  * Local Note / Quotation / Bill / Document -> Structured Word & Excel Extractor
  * Runs 100% client-side by default using digital PDF text extraction (`pdfjs-dist`),
  * pure-JS projection profiling, column X-coordinate geometry, and Tesseract.js.
- * Optional AI handwriting mode is strictly opt-in and uses a user-supplied Gemini API key.
+ * Optional AI handwriting mode is opt-in and calls FormMitra's own /api/read-note proxy (keys live server-side).
  */
 
 import { prepareDocumentAsync } from './docPrep.js';
+import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 
@@ -389,31 +390,121 @@ function cropBandToCanvas(srcCanvas, x0, y0, x1, y1, upscaleMinH = 72) {
   return out;
 }
 
-async function runOptInAiTableReader(cleanCanvas, userApiKey, signal) {
-  const dataUrl = cleanCanvas.toDataURL('image/jpeg', 0.90);
-  const base64 = dataUrl.split(',')[1] || '';
-  const prompt = [
-    'Extract this handwritten or printed quotation/bill into strict JSON:',
-    '{"header":{"title":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
-    'Preserve Hindi/Devanagari item names in Unicode Devanagari script. Convert Devanagari digits to 0-9. Return JSON only.',
-  ].join('\n');
+/**
+ * Crops a photographed note to its handwriting/print region (works when corner detection fails
+ * because of a second sheet, a hand, or a table in the frame). Returns a new canvas or null
+ * when the frame is already tight (nothing worth cropping).
+ */
+export function cropToInkRegion(srcCanvas) {
+  const sw = srcCanvas?.width || 0;
+  const sh = srcCanvas?.height || 0;
+  if (!sw || !sh || typeof document === 'undefined') return null;
+  const scale = Math.min(1, 480 / Math.max(sw, sh));
+  const w = Math.max(16, Math.round(sw * scale));
+  const h = Math.max(16, Math.round(sh * scale));
+  const small = document.createElement('canvas');
+  small.width = w;
+  small.height = h;
+  const sctx = small.getContext('2d', { willReadFrequently: true });
+  sctx.drawImage(srcCanvas, 0, 0, w, h);
+  const d = sctx.getImageData(0, 0, w, h).data;
+  small.width = 0;
+  small.height = 0;
 
-  const resp = await fetch(
-    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': userApiKey },
-      signal,
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: 'image/jpeg', data: base64 } }] }],
-        generationConfig: { responseMimeType: 'application/json' },
-      }),
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) gray[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const integral = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    for (let x = 0; x < w; x++) {
+      rowSum += gray[y * w + x];
+      integral[(y + 1) * (w + 1) + x + 1] = integral[y * (w + 1) + x + 1] + rowSum;
     }
-  );
-  if (!resp.ok) throw new Error(`AI request failed (${resp.status})`);
-  const json = await resp.json();
-  const txt = json?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-  const parsed = JSON.parse(txt);
+  }
+  const r = Math.max(4, Math.round(w / 40));
+  const rowInk = new Float32Array(h);
+  const ink = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - r), y1 = Math.min(h, y + r + 1);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - r), x1 = Math.min(w, x + r + 1);
+      const sum = integral[y1 * (w + 1) + x1] - integral[y0 * (w + 1) + x1] - integral[y1 * (w + 1) + x0] + integral[y0 * (w + 1) + x0];
+      const mean = sum / ((x1 - x0) * (y1 - y0));
+      const g = gray[y * w + x];
+      if (mean > 105 && g < mean * 0.78 && g < 160) {
+        ink[y * w + x] = 1;
+        rowInk[y]++;
+      }
+    }
+  }
+
+  const pickCluster = (counts, thresh, maxGap) => {
+    let best = null;
+    let cur = null;
+    for (let i = 0; i < counts.length; i++) {
+      if (counts[i] < thresh) continue;
+      if (cur && i - cur.end <= maxGap) {
+        cur.end = i;
+        cur.total += counts[i];
+      } else {
+        if (cur && (!best || cur.total > best.total)) best = cur;
+        cur = { start: i, end: i, total: counts[i] };
+      }
+    }
+    if (cur && (!best || cur.total > best.total)) best = cur;
+    return best;
+  };
+
+  const rows = pickCluster(rowInk, Math.max(3, 0.03 * w), Math.round(h * 0.05));
+  if (!rows || rows.total < 40) return null;
+  const colInk = new Float32Array(w);
+  for (let y = rows.start; y <= rows.end; y++) for (let x = 0; x < w; x++) colInk[x] += ink[y * w + x];
+  const colThresh = Math.max(2, 0.02 * (rows.end - rows.start + 1));
+  let cx0 = -1, cx1 = -1;
+  for (let x = 0; x < w; x++) if (colInk[x] >= colThresh) { if (cx0 < 0) cx0 = x; cx1 = x; }
+  if (cx0 < 0) return null;
+
+  const padX = Math.round(w * 0.04), padY = Math.round(h * 0.03);
+  const nx0 = Math.max(0, cx0 - padX) / w, nx1 = Math.min(w, cx1 + padX) / w;
+  const ny0 = Math.max(0, rows.start - padY) / h, ny1 = Math.min(h, rows.end + padY) / h;
+  if ((nx1 - nx0) * (ny1 - ny0) > 0.85 || (nx1 - nx0) < 0.15 || (ny1 - ny0) < 0.1) return null;
+
+  const cw = Math.round((nx1 - nx0) * sw), ch = Math.round((ny1 - ny0) * sh);
+  const out = document.createElement('canvas');
+  out.width = cw;
+  out.height = ch;
+  out.getContext('2d').drawImage(srcCanvas, Math.round(nx0 * sw), Math.round(ny0 * sh), cw, ch, 0, 0, cw, ch);
+  return out;
+}
+
+const AI_READER_URL = (() => {
+  const fromEnv = import.meta.env?.VITE_AI_PROXY_URL;
+  if (fromEnv) return fromEnv;
+  if (typeof location !== 'undefined' && location.protocol === 'chrome-extension:') {
+    return 'https://form-mitra-three.vercel.app/api/read-note';
+  }
+  return '/api/read-note';
+})();
+
+async function runOptInAiTableReader(cleanCanvas, signal) {
+  // One request per page, long side capped at 1600px so token cost stays low.
+  const k = Math.min(1, 1600 / Math.max(cleanCanvas.width, cleanCanvas.height));
+  const sendCanvas = document.createElement('canvas');
+  sendCanvas.width = Math.round(cleanCanvas.width * k);
+  sendCanvas.height = Math.round(cleanCanvas.height * k);
+  sendCanvas.getContext('2d').drawImage(cleanCanvas, 0, 0, sendCanvas.width, sendCanvas.height);
+  const dataUrl = sendCanvas.toDataURL('image/jpeg', 0.85);
+  sendCanvas.width = 0;
+  sendCanvas.height = 0;
+  const resp = await fetch(AI_READER_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal,
+    body: JSON.stringify({ image: dataUrl.split(',')[1] || '', mime: 'image/jpeg' }),
+  });
+  if (!resp.ok) throw new Error(`AI reader unavailable (${resp.status})`);
+  const parsed = (await resp.json())?.data;
+  if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
     header: { title: parsed?.header?.title || 'Quotation / Bill', date: normalizeIndicDigits(parsed?.header?.date || '') },
     rows: (parsed?.rows || []).map((r, i) => ({
@@ -476,14 +567,26 @@ function linesToTableAndBlocks(positionedLines, pageNum, pageWidth, pageHeight) 
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, userApiKey = '', onProgress = null, signal = null, pageNum = 1 } = options;
+  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1 } = options;
 
   onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
   const prep = await prepareDocumentAsync(sourceCanvas, 'document-page', {
     scanMode: 'magic-color',
     enhanceOptions: { gentleSharpen: true },
   });
-  const cleanCanvas = prep.canvas || sourceCanvas;
+  let cleanCanvas = prep.canvas || sourceCanvas;
+  // Corner detection often fails on photos with a hand / second sheet / table; crop to the writing instead.
+  if (!['neural-docaligner-lcnet100', 'manual'].includes(prep.detector)) {
+    const inkCrop = cropToInkRegion(sourceCanvas);
+    if (inkCrop) {
+      if (cleanCanvas !== sourceCanvas) {
+        cleanCanvas.width = 0;
+        cleanCanvas.height = 0;
+      }
+      const enhanced = enhanceDocumentCanvas(inkCrop, 'magic-color', { gentleSharpen: true });
+      cleanCanvas = enhanced?.canvas || inkCrop;
+    }
+  }
   const croppedPreviewUrl = cleanCanvas.toDataURL('image/jpeg', 0.88);
   const w = cleanCanvas.width;
   const h = cleanCanvas.height;
@@ -498,10 +601,13 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     return { ...b, cropUrl: url };
   });
 
-  if (useAi && userApiKey?.trim()) {
-    onProgress?.(`Page ${pageNum}: reading handwriting with your AI key…`);
+  const canUseAi = Boolean(useAi);
+  let aiNote = '';
+  // Spends the user's API quota: called at most once per page, and only when local OCR looks unreliable.
+  const readWithAi = async (why) => {
+    onProgress?.(`Page ${pageNum}: ${why} — reading with AI…`);
     try {
-      const aiRes = await runOptInAiTableReader(cleanCanvas, userApiKey.trim(), signal);
+      const aiRes = await runOptInAiTableReader(cleanCanvas, signal);
       const rowsWithCrops = aiRes.rows.map((r, i) => ({
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
@@ -509,32 +615,60 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         cropUrl: rowCrops[i]?.cropUrl || '',
         bbox: rowCrops[i] ? { x0: 0, y0: rowCrops[i].y0 / h, x1: 1, y1: rowCrops[i].y1 / h } : null,
       }));
-      const docBlocks = [
-        { id: `p${pageNum}-hdr`, type: 'heading', level: 1, text: aiRes.header?.title || 'Document', pageNum },
-        ...(rowsWithCrops.length
-          ? [
-              {
-                id: `p${pageNum}-tbl`,
-                type: 'table',
-                pageNum,
-                rows: rowsWithCrops.map((r) => [String(r.sr), r.item, r.unit, String(r.qty ?? ''), String(r.rateMin ?? ''), String(r.amount ?? '')]),
-              },
-            ]
-          : []),
-      ];
+      const fmtRate = (r) =>
+        r.rateMin == null ? '' : r.rateMax != null && r.rateMax !== r.rateMin ? `${r.rateMin} TO ${r.rateMax}/-` : `${r.rateMin}/-`;
+      const textLines = [
+        aiRes.header?.title,
+        aiRes.header?.date ? `Date: ${aiRes.header.date}` : '',
+        ...rowsWithCrops.map((r) => [`${r.sr}.`, r.item, r.unit, fmtRate(r)].filter(Boolean).join(' ')),
+        aiRes.footer?.phone ? `Phone: ${aiRes.footer.phone}` : '',
+      ].filter(Boolean);
+      const docBlocks = textLines.map((text, i) => ({ id: `p${pageNum}-ai-${i}`, type: 'paragraph', text, pageNum }));
       const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
       return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl, usedAi: true, pageNum };
-    } finally {
-      if (cleanCanvas !== sourceCanvas) {
-        cleanCanvas.width = 0;
-        cleanCanvas.height = 0;
-      }
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      aiNote = `AI unavailable (${err?.message || 'error'}); used local OCR.`;
+      return null;
     }
-  }
+  };
+  const releaseCanvas = () => {
+    if (cleanCanvas !== sourceCanvas) {
+      cleanCanvas.width = 0;
+      cleanCanvas.height = 0;
+    }
+  };
 
   onProgress?.(`Page ${pageNum}: loading local OCR…`);
   const worker = await getWarmOcrWorker(ocrLang);
   const positionedLines = [];
+
+  // AI is allowed but not automatic: sample a few rows locally first (free) and only spend API quota
+  // when the OCR clearly cannot read this page (typical for handwriting).
+  if (canUseAi && rowCrops.length) {
+    let confSum = 0;
+    let confN = 0;
+    const sampleIdx = [0, 1, 2, 3].map((k) => Math.floor((k * rowCrops.length) / 4)).filter((v, i, arr) => arr.indexOf(v) === i);
+    for (const i of sampleIdx) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const band = rowCrops[i];
+      const probe = cropBandToCanvas(cleanCanvas, 0, band.y0, w - 1, band.y1, 68);
+      const res = await worker.recognize(probe);
+      probe.width = 0;
+      probe.height = 0;
+      if ((res?.data?.text || '').trim()) {
+        confSum += Number(res?.data?.confidence) || 0;
+        confN += 1;
+      }
+    }
+    if (confN === 0 || confSum / confN < 70) {
+      const aiFirst = await readWithAi('handwriting detected');
+      if (aiFirst) {
+        releaseCanvas();
+        return { ...aiFirst, aiNote: '' };
+      }
+    }
+  }
 
   try {
     for (let i = 0; i < rowCrops.length; i++) {
@@ -587,17 +721,26 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         cells: positionedCells.length >= 2 ? positionedCells.map((c) => c.text) : null,
       });
     }
+  } catch (err) {
+    releaseCanvas();
+    throw err;
   } finally {
     await worker.setParameters({ tessedit_char_whitelist: '' }).catch(() => {});
-    if (cleanCanvas !== sourceCanvas) {
-      cleanCanvas.width = 0;
-      cleanCanvas.height = 0;
-    }
   }
 
   const { rows, docBlocks, rawLines } = linesToTableAndBlocks(positionedLines, pageNum, w, h);
   const meta = extractHeaderAndFooterMeta(rawLines);
   const totals = validateTableTotals(rows, meta.footer);
+
+  // Second chance for AI only if the local table is mostly unusable.
+  if (canUseAi && !aiNote && (rows.length < 3 || rows.filter((r) => r.flag).length / rows.length > 0.5)) {
+    const aiAfter = await readWithAi('local OCR unreliable');
+    if (aiAfter) {
+      releaseCanvas();
+      return { ...aiAfter, aiNote: '' };
+    }
+  }
+  releaseCanvas();
 
   return {
     header: meta.header,
@@ -607,6 +750,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     ...totals,
     croppedPreviewUrl,
     usedAi: false,
+    aiNote,
     pageNum,
     rawLines,
   };
@@ -619,7 +763,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
  * - Returns both Excel `rows` and Word `docBlocks` + per-page preview URLs so UI shows evidence boxes.
  */
 export async function extractStructuredDocumentFromFiles(fileEntries = [], options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, userApiKey = '', signal = null, onProgress = null, loadImageFn = null } = options;
+  const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null } = options;
 
   const allRows = [];
   const allBlocks = [];
@@ -670,7 +814,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
           const previewCanvas = await renderSinglePdfPage(opened.pdf, dp.pageNum, 1.5);
           pagePreviews[globalPage] = previewCanvas.toDataURL('image/jpeg', 0.84);
 
-          if (dp.hasDigitalText && !useAi) {
+          if (dp.hasDigitalText) {
             previewCanvas.width = 0;
             previewCanvas.height = 0;
             const { rows, docBlocks, rawLines } = linesToTableAndBlocks(dp.lines, globalPage, dp.width, dp.height);
@@ -691,7 +835,6 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
             const res = await extractNoteOrBillTable(hiCanvas, {
               ocrLang,
               useAi,
-              userApiKey,
               signal,
               onProgress,
               pageNum: globalPage,
@@ -737,7 +880,6 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       const res = await extractNoteOrBillTable(canvas, {
         ocrLang,
         useAi,
-        userApiKey,
         signal,
         onProgress,
         pageNum: globalPage,
@@ -755,7 +897,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
         message:
           res.rows?.length || res.docBlocks?.length
-            ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.`
+            ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`
             : 'No readable text detected on image.',
       });
     } catch (err) {

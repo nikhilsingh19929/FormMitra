@@ -8,7 +8,6 @@ import {
   AlertTriangle,
   Sparkles,
   Loader2,
-  KeyRound,
   ShieldAlert,
   ShieldCheck,
   RefreshCw,
@@ -26,6 +25,12 @@ import {
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
 import { NoteExcelCandyIcon } from './AppIcons';
+
+const blocksToText = (blocks = []) =>
+  blocks
+    .map((b) => (b.type === 'table' ? (b.rows || []).map((r) => r.filter(Boolean).join('  ')).join('\n') : b.text || ''))
+    .filter((t) => t !== '')
+    .join('\n');
 
 export default function NoteExcelTool({
   t,
@@ -54,18 +59,11 @@ export default function NoteExcelTool({
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
 
+  const [wordText, setWordText] = useState('');
   const [busyMsg, setBusyMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [ocrLang, setOcrLang] = useState('eng+hin');
   const [useAi, setUseAi] = useState(false);
-  const [userApiKey, setUserApiKey] = useState(() => {
-    try {
-      localStorage.removeItem('fm_user_gemini_key');
-      return sessionStorage.getItem('fm_user_gemini_key') || '';
-    } catch {
-      return '';
-    }
-  });
 
   const jobIdRef = useRef(0);
   const abortRef = useRef(null);
@@ -73,16 +71,6 @@ export default function NoteExcelTool({
   const rawResultRef = useRef(null);
 
   const supportedEntries = (customerFiles || []).filter((f) => f && f.file);
-
-  useEffect(() => {
-    try {
-      localStorage.removeItem('fm_user_gemini_key');
-      if (userApiKey) sessionStorage.setItem('fm_user_gemini_key', userApiKey);
-      else sessionStorage.removeItem('fm_user_gemini_key');
-    } catch {
-      // Ignore storage failures
-    }
-  }, [userApiKey]);
 
   useEffect(() => {
     return () => {
@@ -98,6 +86,7 @@ export default function NoteExcelTool({
     setHeader(savedEdit?.header || raw.header || { title: activeMode === 'word' ? 'Extracted Document' : 'Quotation / Bill', date: '' });
     setRows(savedEdit?.rows || raw.rows || []);
     setDocBlocks(savedEdit?.docBlocks || raw.docBlocks || []);
+    setWordText(blocksToText(savedEdit?.docBlocks || raw.docBlocks || []));
     setFooter(
       savedEdit?.footer || {
         phone: raw.footer?.phone || '',
@@ -164,7 +153,6 @@ export default function NoteExcelTool({
       const res = await extractStructuredDocumentFromFiles(entries, {
         ocrLang,
         useAi,
-        userApiKey,
         signal: controller.signal,
         loadImageFn: loadImageFileToCanvas,
         onProgress: (msg) => {
@@ -227,18 +215,6 @@ export default function NoteExcelTool({
     });
     setRows(nextRows);
     persistUserEdits({ rows: nextRows });
-  };
-
-  const updateWordBlockText = (idx, nextText) => {
-    const nextBlocks = docBlocks.map((b, i) => (i === idx ? { ...b, text: nextText } : b));
-    setDocBlocks(nextBlocks);
-    persistUserEdits({ docBlocks: nextBlocks });
-  };
-
-  const updateWordBlockType = (idx, nextType) => {
-    const nextBlocks = docBlocks.map((b, i) => (i === idx ? { ...b, type: nextType, level: nextType === 'heading' ? 2 : undefined } : b));
-    setDocBlocks(nextBlocks);
-    persistUserEdits({ docBlocks: nextBlocks });
   };
 
   const addEmptyRow = () => {
@@ -396,7 +372,7 @@ export default function NoteExcelTool({
             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#059669]">
               {useAi ? (
                 <span className="text-[#D97706] inline-flex items-center gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5" /> Sends page to Gemini with your key
+                  <ShieldAlert className="w-3.5 h-3.5" /> AI used only if local OCR can't read it
                 </span>
               ) : (
                 <span className="inline-flex items-center gap-1">
@@ -405,18 +381,6 @@ export default function NoteExcelTool({
               )}
             </span>
           </div>
-          {useAi && (
-            <div className="flex items-center gap-2">
-              <KeyRound className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
-              <input
-                type="password"
-                value={userApiKey}
-                onChange={(e) => setUserApiKey(e.target.value)}
-                placeholder="Gemini API key (this session only)"
-                className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-xl text-[#0F172A]"
-              />
-            </div>
-          )}
         </div>
 
         {/* Page Status Pills (Explicit unsupported / locked / blank / digital PDF reuse feedback!) */}
@@ -479,7 +443,7 @@ export default function NoteExcelTool({
               {/* Header Title & Date + Separate User Edits Reset */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[11px] font-extrabold text-[#475569]">
-                  {activeMode === 'word' ? `Document Blocks (${docBlocks.length})` : `Table Rows (${rows.length})`}
+                  {activeMode === 'word' ? 'Editable Text' : `Table Rows (${rows.length})`}
                 </span>
                 {hasSavedUserEdits && rawResultRef.current && (
                   <button
@@ -651,76 +615,24 @@ export default function NoteExcelTool({
                   </div>
                 </>
               ) : (
-                /* Editable Word Document Blocks Mode */
-                <div className="space-y-2 max-h-[54vh] overflow-y-auto pr-1">
-                  {docBlocks.map((blk, idx) => (
-                    <div
-                      key={blk.id || idx}
-                      onClick={() => blk.bbox && setFocusedEvidence({ pageNum: blk.pageNum || 1, bbox: blk.bbox })}
-                      className="p-2.5 rounded-2xl bg-[#F8FAFC] border border-[#CBD5E1] space-y-1.5 cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px] font-extrabold text-[#475569]">P{blk.pageNum || 1}</span>
-                          {blk.type !== 'table' && (
-                            <select
-                              value={blk.type}
-                              onChange={(e) => updateWordBlockType(idx, e.target.value)}
-                              className="px-1.5 py-0.5 rounded-md border border-[#CBD5E1] bg-white text-[10px] font-bold text-[#334155]"
-                            >
-                              <option value="heading">Heading</option>
-                              <option value="paragraph">Paragraph</option>
-                              <option value="list_item">List Item</option>
-                            </select>
-                          )}
-                          {blk.type === 'table' && (
-                            <span className="px-1.5 py-0.5 rounded bg-[#DBEAFE] text-[#1D4ED8] text-[10px] font-bold">
-                              Detected Table ({blk.rows?.length || 0} rows)
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            const nextBlocks = docBlocks.filter((_, i) => i !== idx);
-                            setDocBlocks(nextBlocks);
-                            persistUserEdits({ docBlocks: nextBlocks });
-                          }}
-                          className="text-[#BE123C] text-[10px] font-bold cursor-pointer"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                      {blk.type === 'table' ? (
-                        <div className="overflow-x-auto text-[11px] bg-white rounded-xl border border-[#E2E8F0] p-1.5">
-                          <table className="w-full text-left border-collapse">
-                            <tbody>
-                              {(blk.rows || []).map((rowCells, rIdx) => (
-                                <tr key={rIdx} className="border-b border-[#F1F5F9]">
-                                  {rowCells.map((cell, cIdx) => (
-                                    <td key={cIdx} className="px-1.5 py-0.5 font-medium text-[#0F172A]">
-                                      {cell}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : (
-                        <textarea
-                          value={blk.text || ''}
-                          rows={blk.type === 'heading' ? 1 : 2}
-                          onChange={(e) => updateWordBlockText(idx, e.target.value)}
-                          className={`w-full px-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-xl text-[#0F172A] ${
-                            blk.type === 'heading' ? 'font-extrabold' : 'font-medium'
-                          }`}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
+                /* Editable Word mode: one continuous text area (one line = one paragraph) */
+                <textarea
+                  value={wordText}
+                  onChange={(e) => {
+                    const text = e.target.value;
+                    setWordText(text);
+                    const nextBlocks = text
+                      .split('\n')
+                      .filter((line) => line.trim() !== '')
+                      .map((line, i) => ({ id: `txt-${i}`, type: 'paragraph', text: line, pageNum: 1 }));
+                    setDocBlocks(nextBlocks);
+                    persistUserEdits({ docBlocks: nextBlocks });
+                  }}
+                  rows={18}
+                  spellCheck={false}
+                  placeholder="Extracted text appears here. Edit freely."
+                  className="w-full min-h-[50vh] px-3 py-2.5 text-sm leading-relaxed bg-white border border-[#CBD5E1] rounded-2xl text-[#0F172A] font-medium"
+                />
               )}
 
               {/* Footer Phone & Grand Total */}

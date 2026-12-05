@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { buildPool, handleReadNote, parseModelJson, resetRotationState } from '../../server/ai-rotation.mjs';
+
+const ENV = {
+  FORMMITRA_APP_ORIGIN: 'https://app.example',
+  FORMMITRA_EXTENSION_ID: 'abcdef',
+  GEMINI_API_KEYS: 'g1,g2',
+  GROQ_API_KEYS: 'q1',
+  CLOUDFLARE_API_TOKENS: 'c1',
+  AI_PROVIDER_ORDER: 'gemini,groq,cloudflare',
+};
+const good = JSON.stringify({ rows: [{ sr: 1, item: 'x', rateMin: 5 }] });
+const geminiOk = { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: good }] } }] }) };
+const chatOk = { ok: true, json: async () => ({ choices: [{ message: { content: '```json\n' + good + '\n```' } }] }) };
+const req = (over = {}) => ({ method: 'POST', origin: 'https://app.example', ip: '1.1.1.1', body: { image: 'AAAA', mime: 'image/jpeg' }, ...over });
+
+test('pool skips cloudflare without account id and expands multiple keys', () => {
+  resetRotationState();
+  assert.deepEqual(buildPool(ENV).map((e) => e.id), ['gemini#1', 'gemini#2', 'groq#1']);
+  assert.equal(buildPool({ ...ENV, CLOUDFLARE_ACCOUNT_ID: 'acc' }).length, 4);
+});
+
+test('round robin rotates keys and fails over on 429 / bad output', async () => {
+  resetRotationState();
+  const used = [];
+  const fetchImpl = async (url, opt) => {
+    used.push(opt.headers['x-goog-api-key'] || opt.headers.Authorization);
+    return used.length === 1 ? { ok: false, status: 429, headers: new Headers() } : url.includes('groq') ? chatOk : geminiOk;
+  };
+  const r1 = await handleReadNote(req(), ENV, fetchImpl);
+  assert.equal(r1.status, 200);
+  assert.equal(used[0], 'g1');
+  assert.equal(used[1], 'g2'); // g1 rate-limited -> next key
+  const r2 = await handleReadNote(req(), ENV, fetchImpl);
+  assert.equal(r2.json.ok, true);
+  assert.notEqual(used.at(-1), 'g1'); // g1 is cooling down
+});
+
+test('rejects unknown origins, bad images and unconfigured server; allows extension origin', async () => {
+  resetRotationState();
+  const never = async () => assert.fail('must not call providers');
+  assert.equal((await handleReadNote(req({ origin: 'https://evil.example' }), ENV, never)).status, 403);
+  assert.equal((await handleReadNote(req({ origin: undefined }), ENV, never)).status, 403);
+  assert.equal((await handleReadNote(req({ body: { image: '<script>' } }), ENV, never)).status, 400);
+  assert.equal((await handleReadNote(req(), { FORMMITRA_APP_ORIGIN: 'https://app.example' }, never)).status, 503);
+  const ext = await handleReadNote(req({ origin: 'chrome-extension://abcdef' }), ENV, async () => geminiOk);
+  assert.equal(ext.status, 200);
+  assert.equal(ext.headers['Access-Control-Allow-Origin'], 'chrome-extension://abcdef');
+});
+
+test('per-IP hourly limit and tolerant JSON parsing', async () => {
+  resetRotationState();
+  const env = { ...ENV, AI_IP_LIMIT_PER_HOUR: '2' };
+  const ok = async () => geminiOk;
+  assert.equal((await handleReadNote(req(), env, ok)).status, 200);
+  assert.equal((await handleReadNote(req(), env, ok)).status, 200);
+  assert.equal((await handleReadNote(req(), env, ok)).status, 429);
+  assert.equal(parseModelJson('Here: {"rows":[{"sr":1}]} done').rows.length, 1);
+  assert.throws(() => parseModelJson('{"rows":[]}'));
+});

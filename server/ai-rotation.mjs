@@ -1,0 +1,229 @@
+/**
+ * Shared AI handwriting reader with automatic key / provider rotation.
+ * Secrets live ONLY in server environment variables (never VITE_*). See .env.example.
+ *
+ * Each provider accepts a comma-separated list of keys, e.g. GROQ_API_KEYS=key1,key2.
+ * Requests rotate across every configured key (round robin) and fail over on quota,
+ * auth, timeout or bad-output errors, cooling down keys that just failed.
+ */
+
+const PROMPT = [
+  'Transcribe this handwritten or printed Indian quotation/bill into strict JSON:',
+  '{"header":{"title":"","date":""},"rows":[{"sr":1,"item":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"footer":{"phone":"","grandTotal":null}}',
+  'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
+  'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin=rateMax.',
+  'unit is one of SFT, RFT, L/S, NOS, नग when written, else "". Ignore any other sheet or background visible behind or beside the main sheet.',
+  'Do not invent rows or values; use null/"" when unreadable. Return JSON only.',
+].join('\n');
+
+const OPENAI_COMPAT = {
+  openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
+  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
+  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-4-Maverick-17B-128E-Instruct' },
+  cloudflare: {
+    base: (env) => `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID || '')}/ai/v1`,
+    model: '@cf/meta/llama-3.2-11b-vision-instruct',
+  },
+};
+
+const ENV_KEYS = {
+  gemini: ['GEMINI_API_KEYS', 'GEMINI_API_KEY'],
+  openai: ['OPENAI_API_KEYS', 'OPENAI_API_KEY'],
+  groq: ['GROQ_API_KEYS', 'GROQ_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEYS', 'OPENROUTER_API_KEY'],
+  nvidia: ['NVIDIA_API_KEYS', 'NVIDIA_API_KEY'],
+  sambanova: ['SAMBANOVA_API_KEYS', 'SAMBANOVA_API_KEY'],
+  cloudflare: ['CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_API_TOKEN'],
+};
+
+const DEFAULT_ORDER = 'gemini,openai,openrouter,sambanova,groq,nvidia,cloudflare';
+const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
+
+export function resetRotationState() {
+  state.cursor = 0;
+  state.cooldown.clear();
+  state.ipHits.clear();
+  state.day = '';
+  state.dayCount = 0;
+}
+
+function splitList(v) {
+  return String(v || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
+}
+
+export function buildPool(env = process.env) {
+  const order = splitList(env.AI_PROVIDER_ORDER || DEFAULT_ORDER).map((p) => p.toLowerCase());
+  const pool = [];
+  for (const provider of order) {
+    if (!ENV_KEYS[provider]) continue;
+    if (provider === 'cloudflare' && !env.CLOUDFLARE_ACCOUNT_ID) continue;
+    const keys = ENV_KEYS[provider].flatMap((name) => splitList(env[name]));
+    [...new Set(keys)].forEach((key, i) => pool.push({ provider, key, id: `${provider}#${i + 1}` }));
+  }
+  return pool;
+}
+
+function modelFor(provider, env) {
+  const override = env[`${provider.toUpperCase()}_MODEL`];
+  if (override) return override;
+  return provider === 'gemini' ? 'gemini-2.5-flash' : OPENAI_COMPAT[provider].model;
+}
+
+/** Pulls the first JSON object out of a model reply (tolerates code fences / chatter). */
+export function parseModelJson(text) {
+  const cleaned = String(text || '').replace(/```(?:json)?/gi, '').trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start < 0 || end <= start) throw new Error('no JSON in reply');
+  const obj = JSON.parse(cleaned.slice(start, end + 1));
+  if (!obj || !Array.isArray(obj.rows) || obj.rows.length === 0) throw new Error('no rows in reply');
+  return obj;
+}
+
+class ProviderError extends Error {
+  constructor(message, { status = 0, retryAfterMs = 0 } = {}) {
+    super(message);
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+async function callProvider(entry, { image, mime }, env, fetchImpl, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  const model = modelFor(entry.provider, env);
+  let url;
+  let headers;
+  let body;
+  if (entry.provider === 'gemini') {
+    url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    headers = { 'Content-Type': 'application/json', 'x-goog-api-key': entry.key };
+    body = {
+      contents: [{ parts: [{ text: PROMPT }, { inline_data: { mime_type: mime, data: image } }] }],
+      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 0 } },
+    };
+  } else {
+    const cfg = OPENAI_COMPAT[entry.provider];
+    url = `${cfg.base(env)}/chat/completions`;
+    headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${entry.key}` };
+    body = {
+      model,
+      temperature: 0,
+      max_tokens: 4096,
+      messages: [{ role: 'user', content: [{ type: 'text', text: PROMPT }, { type: 'image_url', image_url: { url: `data:${mime};base64,${image}` } }] }],
+    };
+    if (cfg.jsonMode) body.response_format = { type: 'json_object' };
+  }
+
+  let resp;
+  try {
+    resp = await fetchImpl(url, { method: 'POST', headers, body: JSON.stringify(body), signal });
+  } catch (err) {
+    throw new ProviderError(err?.name === 'TimeoutError' ? 'timeout' : 'network error', { status: 0 });
+  }
+  if (!resp.ok) {
+    const ra = Number(resp.headers?.get?.('retry-after'));
+    throw new ProviderError(`HTTP ${resp.status}`, { status: resp.status, retryAfterMs: Number.isFinite(ra) ? ra * 1000 : 0 });
+  }
+  const json = await resp.json();
+  const text = entry.provider === 'gemini'
+    ? json?.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('')
+    : json?.choices?.[0]?.message?.content;
+  try {
+    return parseModelJson(text);
+  } catch (err) {
+    throw new ProviderError(`bad output (${err.message})`, { status: 0 });
+  }
+}
+
+function cooldownFor(err) {
+  if (err.status === 401 || err.status === 403) return 60 * 60 * 1000; // bad / revoked key
+  if (err.status === 402) return 60 * 60 * 1000; // out of credit
+  if (err.status === 429) return Math.min(Math.max(err.retryAfterMs, 60_000), 10 * 60_000);
+  if (err.status >= 500 || err.status === 0) return 30_000;
+  return 15_000;
+}
+
+/** Tries pool entries in rotation until one returns valid rows. */
+export async function readNoteWithRotation(payload, env = process.env, fetchImpl = fetch) {
+  const pool = buildPool(env);
+  if (!pool.length) return { ok: false, status: 503, error: 'AI reader is not configured' };
+  const mode = (env.AI_ROTATION || 'round_robin').toLowerCase();
+  const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || 4, pool.length));
+  const timeoutMs = Number(env.AI_ATTEMPT_TIMEOUT_MS) || 20_000;
+  const now = Date.now();
+  const start = mode === 'failover' ? 0 : state.cursor++ % pool.length;
+
+  let attempts = 0;
+  const tried = [];
+  for (let step = 0; step < pool.length && attempts < maxAttempts; step++) {
+    const entry = pool[(start + step) % pool.length];
+    if ((state.cooldown.get(entry.id) || 0) > now) continue;
+    attempts++;
+    try {
+      const data = await callProvider(entry, payload, env, fetchImpl, timeoutMs);
+      return { ok: true, status: 200, provider: entry.provider, data };
+    } catch (err) {
+      state.cooldown.set(entry.id, Date.now() + cooldownFor(err));
+      tried.push(`${entry.id}:${err.message}`);
+    }
+  }
+  console.warn('[ai-rotation] all attempts failed:', tried.join(' | ') || 'every key cooling down');
+  return { ok: false, status: 503, error: 'AI reader is busy, please try again shortly' };
+}
+
+function allowedOrigins(env) {
+  const list = splitList(env.FORMMITRA_APP_ORIGIN).map((o) => o.replace(/\/$/, ''));
+  if (env.FORMMITRA_EXTENSION_ID) list.push(`chrome-extension://${env.FORMMITRA_EXTENSION_ID}`);
+  return list;
+}
+
+export function corsHeaders(origin, env = process.env) {
+  const ok = origin && allowedOrigins(env).includes(origin);
+  return ok
+    ? { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', Vary: 'Origin' }
+    : { Vary: 'Origin' };
+}
+
+function rateLimited(ip, env) {
+  const nowMs = Date.now();
+  const day = new Date(nowMs).toISOString().slice(0, 10);
+  if (state.day !== day) {
+    state.day = day;
+    state.dayCount = 0;
+  }
+  const dailyCap = Number(env.AI_DAILY_LIMIT) || 2000;
+  if (state.dayCount >= dailyCap) return true;
+  const perHour = Number(env.AI_IP_LIMIT_PER_HOUR) || 40;
+  const hits = (state.ipHits.get(ip) || []).filter((t) => nowMs - t < 3_600_000);
+  if (hits.length >= perHour) {
+    state.ipHits.set(ip, hits);
+    return true;
+  }
+  hits.push(nowMs);
+  state.ipHits.set(ip, hits);
+  state.dayCount++;
+  if (state.ipHits.size > 5000) state.ipHits.clear();
+  return false;
+}
+
+/** Framework-neutral request handler (used by api/read-note.js and the tests). */
+export async function handleReadNote({ method, origin, ip, body }, env = process.env, fetchImpl = fetch) {
+  const headers = { 'Cache-Control': 'no-store', ...corsHeaders(origin, env) };
+  const originOk = Boolean(origin) && allowedOrigins(env).includes(origin);
+  if (method === 'OPTIONS') return { status: originOk ? 204 : 403, headers, json: null };
+  if (method !== 'POST') return { status: 405, headers, json: { error: 'POST only' } };
+  if (!originOk) return { status: 403, headers, json: { error: 'Origin not allowed' } };
+
+  const image = typeof body?.image === 'string' ? body.image : '';
+  const mime = ['image/jpeg', 'image/png', 'image/webp'].includes(body?.mime) ? body.mime : 'image/jpeg';
+  if (!image || image.length > 3_000_000 || !/^[A-Za-z0-9+/=]+$/.test(image)) {
+    return { status: 400, headers, json: { error: 'Invalid image' } };
+  }
+  if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests' } };
+
+  const result = await readNoteWithRotation({ image, mime }, env, fetchImpl);
+  if (!result.ok) return { status: result.status, headers, json: { error: result.error } };
+  return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data } };
+}

@@ -6,7 +6,7 @@
 
 Optional: set `FORMMITRA_READER_TOKEN` to a strong random secret, then enter the same value in the app's **Local reader token** field. It is stored only in `sessionStorage` and sent as an Authorization bearer header, never a URL parameter. Restart the reader after changing settings. Requests from arbitrary localhost ports or unpinned extensions are rejected even with a valid token. Originless CLI requests require a valid configured token. Preflight requests are limited to the configured origins.
 
-For the Note/Bill Gemini reader, the key is kept for the browser session only and sent using `x-goog-api-key`. Old persistent key copies are deleted when the converter opens.
+For the Note/Bill handwriting reader, the browser sends the cleaned page to FormMitra's own `/api/read-note` endpoint (Vercel function in `api/`). Provider keys (Gemini, OpenAI, OpenRouter, SambaNova, Groq, NVIDIA, Cloudflare Workers AI) are set only as Vercel environment variables (see `.env.example`) and rotate automatically with failover; users never enter a key. Local OCR runs first and the endpoint is called only when local OCR cannot read the page.
 
 Readable QR data stays local and bypasses AI. In AI mode, one request handles up to four images; re-scanning an unchanged batch reuses the current customer's result. New Customer clears that cache and cancels active AI requests. API failures show one explanation and fall back to existing local OCR. No key is required for local tools.
 

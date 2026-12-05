@@ -78,19 +78,11 @@ def verify_web(browser, url):
     assert counts(page) == {'batches': 0, 'ocrCache': 0, 'pendingChunks': 0, 'trayState': 0}
     print('PASS Clear & Next removes every active IndexedDB store', flush=True)
 
-    page.evaluate("localStorage.setItem('fm_user_gemini_key','legacy-secret')")
     page.goto(url + '/?tool=note_excel', wait_until='networkidle')
-    assert page.evaluate("localStorage.getItem('fm_user_gemini_key')") is None
-    # AI options reveal the key input.
+    # AI option uses the server-side proxy: the UI must never ask for or store an API key.
     page.locator('input[type=checkbox]').first.check()
-    key = page.get_by_placeholder('Gemini API key (this session only)')
-    key.fill('session-test-key')
-    page.wait_for_timeout(200)
-    assert page.evaluate("sessionStorage.getItem('fm_user_gemini_key')") == 'session-test-key'
-    assert page.evaluate("localStorage.getItem('fm_user_gemini_key')") is None
-    page.reload(wait_until='networkidle')
-    assert page.evaluate("sessionStorage.getItem('fm_user_gemini_key')") == 'session-test-key'
-    print('PASS Gemini key migration and session-only persistence', flush=True)
+    assert page.locator('input[type=password]').count() == 0
+    print('PASS AI option asks for no API key in the browser', flush=True)
 
     page.evaluate('navigator.serviceWorker.ready')
     page.reload(wait_until='networkidle')

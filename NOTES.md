@@ -8,7 +8,7 @@ Concise map of decisions, storage schemas, pipelines, and test fixtures so new s
 - **Dual build targets (`vite.config.js`):**
   - Web / Android PWA -> `dist/` (includes `public/manifest.webmanifest` with `share_target`, `public/sw.js`, `public/fonts/NotoSansDevanagari-Regular.ttf`).
   - Chrome MV3 Extension (Side Panel + WhatsApp Web batch capture + Autofill) -> `dist-extension/` (`extension/manifest.json`, `extension/background.js`, `extension/content.js`, `extension/whatsappContent.js`).
-- **Optional opt-in AI:** Disabled by default. Only runs when the user explicitly opts in (`aiEnabled` + user-provided Gemini API key in Note/Bill to Excel, or local `document-reader` opt-in in Read & Fill).
+- **Optional opt-in AI:** Disabled by default. Only runs when the user explicitly opts in (Note/Bill to Excel via the server-side `/api/read-note` proxy, or local `document-reader` opt-in in Read & Fill).
 
 ## 2. IndexedDB Schema (`FormMitraScanDB`, Version 3)
 Shared across PWA/Extension (`src/utils/whatsappBatchStore.js`), Extension Service Worker (`extension/background.js`), and PWA Service Worker (`public/sw.js`):
@@ -23,7 +23,7 @@ Shared across PWA/Extension (`src/utils/whatsappBatchStore.js`), Extension Servi
 ## Privacy and offline runtime
 - Autofill discovery carries no applicant data. Delivery pins verified top/same-origin **document IDs**, with origin checks inside handlers and no broadcast fallback.
 - Generic content scripts are removed; `activeTab` handles invocation. The side-panel **Allow access to this site** button asks for optional host access on switched tabs (Chrome 133+). Older Chrome uses the extension toolbar action. WhatsApp capture remains limited to `web.whatsapp.com`.
-- Gemini authentication uses `x-goog-api-key`; the browser key uses `sessionStorage` and legacy `localStorage` copies are removed. No persistence opt-in is enabled.
+- Note/Bill AI goes through `api/read-note.js` -> `server/ai-rotation.mjs` (multi-provider key rotation, origin allowlist, per-IP and daily caps). No AI key is ever present in the browser or extension.
 - Local reader accepts only the exact configured app origin and pinned extension ID. An optional bearer token also protects originless clients. See `.env.example` and `DOCUMENT-READER.md`.
 - Vite generates an offline manifest containing all emitted chunks, fonts, OCR assets, WASM and model files with SHA-256 revisions. Worker installation rejects incomplete caching; query navigations use `/index.html`. Unchanged assets reuse a revisioned cache across builds. First installation requires connectivity and enough browser storage.
 - Production builds retain `console.error`/`console.warn`; `esbuild` is a declared build dependency. `public/tesseract` and Python bytecode are generated, not source files.
@@ -45,5 +45,5 @@ Shared across PWA/Extension (`src/utils/whatsappBatchStore.js`), Extension Servi
 ## 4. Verification & Test Fixtures
 - `npm run test:unit`: Fast Node unit tests (`tests/unit/parsers.test.mjs`, `tests/unit/note-to-table.test.mjs`) covering parsers, pincode table, i18n EN/HI key parity, quotation row/table logic, projection splitting, and `.xlsx`/`.docx`/`.pdf` exports.
 - `npm run build:all`: Builds both `dist/` and `dist-extension/` (`build` + `build:ext`).
-- `npm run test:privacy`: Real Chromium tests for startup expiry, all-store active wipe, session-only Gemini key migration, offline query navigation/asset availability, and actual MV3 frame routing. The isolated frame harness explicitly grants test hosts; native permission-prompt UI still requires a manual Chrome check. Install browser-test prerequisites with `python -m pip install playwright pillow` and `python -m playwright install chromium`.
+- `npm run test:privacy`: Real Chromium tests for startup expiry, all-store active wipe, no-browser-API-key check, offline query navigation/asset availability, and actual MV3 frame routing. The isolated frame harness explicitly grants test hosts; native permission-prompt UI still requires a manual Chrome check. Install browser-test prerequisites with `python -m pip install playwright pillow` and `python -m playwright install chromium`.
 - `npm test`: Full pipeline (`test:unit` + `build:all` + `tests/e2e_verify.py` Playwright verification against synthetic fixtures).
