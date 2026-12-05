@@ -27,13 +27,14 @@ import {
 import { SCAN_MODES, enhanceDocumentCanvas } from '../utils/docEnhancer';
 import {
   getLatestBatch,
-  saveBatch,
+  saveBatch as saveStoredBatch,
   deleteBatch,
   subscribeBatchSync,
   decodeImageBytesToCanvas,
   fileToBatchPageEntry,
   getCachedOcrResult,
-  saveCachedOcrResult,
+  saveCachedOcrResult as saveStoredOcrResult,
+  getCustomerGeneration,
   buildOcrCacheKey,
   computeContentSha256,
 } from '../utils/whatsappBatchStore';
@@ -110,6 +111,12 @@ export default function ScannerTool({
   onExitFullTab = null,
 }) {
   const [batch, setBatch] = useState(null);
+  const generationRef = useRef(getCustomerGeneration());
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const isCurrentCustomer = () => mountedRef.current && generationRef.current === getCustomerGeneration();
+  const saveBatch = (value, sender) => saveStoredBatch(value, sender, generationRef.current);
+  const saveCachedOcrResult = (key, result) => saveStoredOcrResult(key, result, generationRef.current);
   const [activePageId, setActivePageId] = useState(null);
   const [loadingBatch, setLoadingBatch] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
@@ -261,7 +268,7 @@ export default function ScannerTool({
       }
       setPageThumbs(nextThumbs);
       setBatch(finalBatch);
-      onBatchChange?.(finalBatch.id);
+      if (isCurrentCustomer()) onBatchChange?.(finalBatch.id);
       setActivePageId((prev) =>
         finalBatch.pages.some((p) => p.id === prev) ? prev : finalBatch.activePageId || finalBatch.pages[0]?.id || null
       );
@@ -337,7 +344,7 @@ export default function ScannerTool({
       setBatch(nextBatch);
       setActivePageId(added[0].id);
       await saveBatch(nextBatch, VIEW_TAG);
-      onBatchChange?.(nextBatch.id);
+      if (isCurrentCustomer()) onBatchChange?.(nextBatch.id);
     } catch (err) {
       setErrorMsg(err?.message || 'Failed to add image(s)');
     } finally {
@@ -631,7 +638,7 @@ export default function ScannerTool({
           files.push(new File([blob], `${baseName}-scan.jpg`, { type: 'image/jpeg' }));
         }
       }
-      if (files.length) onSendToTool(toolId, files);
+      if (files.length && isCurrentCustomer()) onSendToTool(toolId, files);
     } finally {
       built.forEach((b) => {
         b.canvas.width = 0;

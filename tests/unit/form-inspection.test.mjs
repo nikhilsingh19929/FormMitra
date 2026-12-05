@@ -26,7 +26,7 @@ test('required Hindi relationship fields are identified without reading applican
   assert.deepEqual(result.fields, [{ key: 'fatherName', required: true }, { key: 'pincode', required: false }]);
 });
 
-test('empty child iframe does not hijack sendResponse over onMessage', () => {
+test('unverified child iframe does not install an autofill handler', () => {
   let listener;
   const topWin = { top: null };
   const childWin = { top: topWin };
@@ -38,9 +38,9 @@ test('empty child iframe does not hijack sendResponse over onMessage', () => {
   };
   vm.runInNewContext(readFileSync(new URL('../../extension/content.js', import.meta.url), 'utf8'), context);
   let called = false;
-  listener({ type: 'FORMMITRA_FILL', payload: { name: 'RAVI SHARMA' } }, {}, () => { called = true; });
+  listener?.({ type: 'FORMMITRA_FILL', payload: { name: 'RAVI SHARMA' } }, {}, () => { called = true; });
   assert.equal(called, false);
-  assert.equal(typeof childWin.__formMitraHandle, 'function');
+  assert.equal(childWin.__formMitraHandle, undefined);
 });
 
 test('inspects open shadow DOM, file upload inputs, fuzzy state abbrev match, and detects failed read-back resets', () => {

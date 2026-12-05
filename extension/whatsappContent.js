@@ -211,8 +211,14 @@
 
     if (triggerBtn) triggerBtn.disabled = true;
     const batchId = resumeBatchId || `wa-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    let customerEpoch = resumeBatchId ? lastFailedTransfer?.customerEpoch : undefined;
 
     try {
+      if (customerEpoch === undefined) {
+        const begin = await sendRuntimeMessage({ type: 'FM_WA_BEGIN_BATCH' });
+        if (!begin?.ok) throw new Error(begin?.error || 'Could not start scan');
+        customerEpoch = begin.customerEpoch;
+      }
       let alreadyReceived = new Set();
       if (resumeBatchId) {
         const q = await sendRuntimeMessage({ type: 'FM_WA_QUERY_PENDING', batchId }).catch(() => null);
@@ -226,6 +232,7 @@
         const page = await readWhatsAppBlobImage(blobUrls[i], i);
         const ack = await sendRuntimeMessage({
           type: 'FM_WA_ADD_PAGE',
+          customerEpoch,
           batchId,
           index: i,
           total: blobUrls.length,
@@ -240,6 +247,7 @@
 
       const commitResp = await sendRuntimeMessage({
         type: 'FM_WA_COMMIT_BATCH',
+        customerEpoch,
         batchId,
         total: blobUrls.length,
         source: 'whatsapp',
@@ -255,6 +263,7 @@
     } catch (err) {
       lastFailedTransfer = {
         batchId,
+        customerEpoch,
         blobUrls: [...blobUrls],
         error: err?.message || 'WhatsApp transfer interrupted',
       };

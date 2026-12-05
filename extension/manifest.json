@@ -1,5 +1,6 @@
 {
   "manifest_version": 3,
+  "minimum_chrome_version": "106",
   "name": "FormMitra \u2014 Instant Exam & Document Assistant",
   "version": "1.1.0",
   "description": "Offline Aadhaar QR & Xerox OCR reader, SSC/UPSC photo & signature resizer, PVC print sheet, and 1-click portal autofill.",
@@ -39,18 +40,9 @@
         "whatsappContent.js"
       ],
       "run_at": "document_idle"
-    },
-    {
-      "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "js": [
-        "content.js"
-      ],
-      "all_frames": true
     }
   ],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "host_permissions": [
     "https://web.whatsapp.com/*",
     "http://127.0.0.1:8787/*"

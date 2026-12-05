@@ -2,7 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { resolve } from 'path'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'fs'
+import { createHash } from 'node:crypto'
 import { transformSync } from 'esbuild'
 
 const TESSERACT_ASSET_MAP = {
@@ -38,7 +39,8 @@ function copyRuntimeAssets(isExt) {
 
       for (const [name, [relPath]] of Object.entries(TESSERACT_ASSET_MAP)) {
         const src = resolve(__dirname, relPath)
-        if (existsSync(src)) copyFileSync(src, resolve(tessDir, name))
+        if (!existsSync(src)) throw new Error(`Required offline runtime asset missing: ${relPath}`)
+        copyFileSync(src, resolve(tessDir, name))
       }
 
       if (!isExt) {
@@ -46,7 +48,19 @@ function copyRuntimeAssets(isExt) {
         const swDest = resolve(targetDir, 'sw.js')
         if (existsSync(swDest)) {
           const stamp = Date.now().toString(36)
+          const assets = []
+          const collect = (dir, prefix = '') => {
+            for (const item of readdirSync(dir, { withFileTypes: true })) {
+              const rel = `${prefix}${item.name}`
+              if (item.isDirectory()) collect(resolve(dir, item.name), `${rel}/`)
+              else if (!['sw.js', 'index.html', 'manifest.webmanifest'].includes(rel)) {
+                assets.push({ url: `/${rel}`, revision: createHash('sha256').update(readFileSync(resolve(dir, item.name))).digest('hex') })
+              }
+            }
+          }
+          collect(targetDir)
           const swCode = readFileSync(swDest, 'utf8').replace(/__FM_BUILD_VERSION__/g, stamp)
+            .replace("'__FM_PRECACHE_ASSETS__'", JSON.stringify(assets))
           writeFileSync(swDest, swCode, 'utf8')
         }
         return
@@ -83,7 +97,8 @@ export default defineConfig(({ mode }) => {
     plugins: [react(), tailwindcss(), copyRuntimeAssets(isExt)],
     base: isExt ? './' : '/',
     esbuild: {
-      drop: ['console', 'debugger'],
+      drop: ['debugger'],
+      pure: ['console.log', 'console.debug', 'console.info'],
     },
     build: {
       outDir: isExt ? 'dist-extension' : 'dist',

@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "test:unit": "node --test tests/unit/*.test.mjs",
     "test:e2e": "python tests/e2e_verify.py",
+    "test:privacy": "python tests/e2e_privacy_verify.py",
     "test": "npm run test:unit && npm run build:all && npm run test:e2e",
     "dev:ai": "node scripts/dev-ai.mjs",
     "reader": "node --env-file-if-exists=.env.local server/document-reader.mjs"
@@ -36,6 +37,8 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "0.25.12",
+    "fake-indexeddb": "6.2.4",
     "vite": "^6.1.0"
   }
 }

@@ -40,16 +40,31 @@ function base64ToArrayBuffer(b64) {
   return bytes.buffer;
 }
 
-async function putPendingChunk(batchId, index, total, source, pageObj) {
+async function getCustomerEpoch() {
+  const db = await openScanDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction('trayState').objectStore('trayState').get('customer_epoch');
+      req.onsuccess = () => resolve(req.result?.epoch || 0);
+      req.onerror = () => reject(req.error);
+    });
+  } finally { db.close(); }
+}
+
+async function putPendingChunk(batchId, index, total, source, pageObj, customerEpoch) {
   const db = await openScanDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(PENDING_CHUNKS_STORE, 'readwrite');
+    const tx = db.transaction([PENDING_CHUNKS_STORE, 'trayState'], 'readwrite');
     const store = tx.objectStore(PENDING_CHUNKS_STORE);
-    const getReq = store.get(batchId);
     let finalCount = 0;
+    const epochReq = tx.objectStore('trayState').get('customer_epoch');
+    epochReq.onsuccess = () => {
+      if (!Number.isInteger(customerEpoch) || customerEpoch !== (epochReq.result?.epoch || 0)) { tx.abort(); return; }
+      const getReq = store.get(batchId);
     getReq.onsuccess = () => {
       const existing = getReq.result || {
         batchId,
+        customerEpoch,
         total: Number(total) || 0,
         source: source || 'whatsapp',
         pagesByIndex: {},
@@ -62,13 +77,14 @@ async function putPendingChunk(batchId, index, total, source, pageObj) {
       finalCount = Object.keys(existing.pagesByIndex).length;
       store.put(existing);
     };
+    };
     tx.oncomplete = () => {
       db.close();
       resolve(finalCount);
     };
-    tx.onerror = () => {
+    tx.onerror = tx.onabort = () => {
       db.close();
-      reject(tx.error);
+      reject(tx.error || new Error('Customer cleared; transfer cancelled. Start a new scan.'));
     };
   });
 }
@@ -105,18 +121,30 @@ async function deletePendingBatch(batchId) {
   });
 }
 
-async function saveBatchToDb(batch) {
+async function saveBatchToDb(batch, customerEpoch) {
   const db = await openScanDb();
   return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).put(batch);
+    const tx = db.transaction([STORE_NAME, PENDING_CHUNKS_STORE, 'trayState'], 'readwrite');
+    // Revalidate inside the same transaction as the write and pending-chunk removal.
+    const epoch = tx.objectStore('trayState').get('customer_epoch');
+    epoch.onsuccess = () => {
+      if (!Number.isInteger(customerEpoch) || customerEpoch !== (epoch.result?.epoch || 0)) { tx.abort(); return; }
+      const pending = tx.objectStore(PENDING_CHUNKS_STORE).get(batch.id);
+      pending.onsuccess = () => {
+        if (!pending.result || pending.result.customerEpoch !== customerEpoch) { tx.abort(); return; }
+        tx.objectStore(STORE_NAME).put(batch);
+        tx.objectStore(PENDING_CHUNKS_STORE).delete(batch.id);
+        tx.objectStore('trayState').put({ id: 'active_batch', updatedAt: batch.updatedAt,
+          meta: { batchId: batch.id, count: batch.pages.length, updatedAt: batch.updatedAt, source: batch.source } });
+      };
+    };
     tx.oncomplete = () => {
       db.close();
       resolve();
     };
-    tx.onerror = () => {
+    tx.onerror = tx.onabort = () => {
       db.close();
-      reject(tx.error);
+      reject(tx.error || new Error('Customer cleared; transfer cancelled. Start a new scan.'));
     };
   });
 }
@@ -137,6 +165,12 @@ async function setActiveBatchMeta(meta) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
+
+  if (msg.type === 'FM_WA_BEGIN_BATCH') {
+    getCustomerEpoch().then(customerEpoch => sendResponse({ ok: true, customerEpoch }))
+      .catch(() => sendResponse({ ok: false, error: 'Customer storage unavailable' }));
+    return true;
+  }
 
   if (msg.type === 'FM_OPEN_SIDE_PANEL') {
     const tabId = sender?.tab?.id;
@@ -203,7 +237,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     };
 
     // Persist incoming chunk BEFORE sending ack so MV3 worker restarts never drop accepted pages
-    putPendingChunk(batchId, index, total, source, pageObj)
+    putPendingChunk(batchId, index, total, source, pageObj, msg.customerEpoch)
       .then((receivedCount) => sendResponse({ ok: true, batchId, index, receivedCount }))
       .catch((err) => sendResponse({ ok: false, error: err?.message || 'Chunk persist failed' }));
     return true;
@@ -249,9 +283,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           activePageId: pages[0].id,
           pages,
         };
-        await saveBatchToDb(batch);
-        await deletePendingBatch(batchId);
-        await setActiveBatchMeta({ batchId, count: pages.length, updatedAt: batch.updatedAt, source });
+        await saveBatchToDb(batch, msg.customerEpoch);
         chrome.runtime.sendMessage({ type: 'FM_WA_BATCH_READY', batchId }).catch(() => {});
         sendResponse({ ok: true, batchId, count: pages.length });
       })

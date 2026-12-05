@@ -1,13 +1,47 @@
 /* FormMitra PWA Service Worker — Android Share Target (/share-receive) + Build-Specific Offline Shell */
 
 const CACHE_NAME = 'formmitra-pwa-__FM_BUILD_VERSION__';
+const ASSET_CACHE = 'formmitra-assets-v1';
+// Replaced by Vite with every emitted chunk/runtime asset and its content digest.
+const BUILD_ASSETS = '__FM_PRECACHE_ASSETS__';
+const PRECACHE_ASSETS = Array.isArray(BUILD_ASSETS) ? BUILD_ASSETS : [
+  '/fonts/NotoSansDevanagari-Regular.ttf',
+  '/models/lcnet100_h_e_bifpn_256_fp32.onnx',
+  '/tesseract/worker.min.js', '/tesseract/tesseract-core-lstm.wasm.js',
+  '/tesseract/tesseract-core-lstm.wasm', '/tesseract/eng.traineddata.gz', '/tesseract/hin.traineddata.gz',
+].map(url => ({ url, revision: 'development' }));
+const assetsByPath = new Map(PRECACHE_ASSETS.map(asset => [asset.url, asset]));
+function assetKey(asset) {
+  const key = new URL(asset.url, self.location.origin);
+  key.searchParams.set('__fm_revision', asset.revision);
+  return key.href;
+}
+async function warmAssets() {
+  const cache = await caches.open(ASSET_CACHE);
+  const pending = [...PRECACHE_ASSETS];
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    while (pending.length) {
+      const asset = pending.shift();
+      const key = assetKey(asset);
+      if (await cache.match(key)) continue;
+      const response = await fetch(asset.url, { cache: 'no-cache' });
+      if (!response.ok || (response.headers.get('content-type') || '').includes('text/html')) {
+        throw new Error(`Offline asset unavailable: ${asset.url}`);
+      }
+      await cache.put(key, response);
+    }
+  }));
+}
 const DB_NAME = 'FormMitraScanDB';
 const DB_VERSION = 3;
 const STORE_NAME = 'batches';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(['/', '/index.html', '/manifest.webmanifest']).catch(() => {}))
+    Promise.all([
+      caches.open(CACHE_NAME).then(cache => cache.addAll(['/', '/index.html', '/manifest.webmanifest'])),
+      warmAssets(),
+    ])
   );
   // Wait for user confirmation via SKIP_WAITING message so active work is never interrupted mid-session
 });
@@ -20,11 +54,15 @@ self.addEventListener('message', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    (async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys.filter(key => key.startsWith('formmitra-pwa-') && key !== CACHE_NAME).map(key => caches.delete(key)));
+      const cache = await caches.open(ASSET_CACHE);
+      const current = new Set(PRECACHE_ASSETS.map(assetKey));
+      await Promise.all((await cache.keys()).filter(request => !current.has(request.url)).map(request => cache.delete(request)));
+      await self.clients.claim();
+    })()
   );
-  self.clients.claim();
 });
 
 function openScanDb() {
@@ -135,27 +173,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  event.respondWith(
-    fetch(event.request)
-      .then((res) => {
-        if (res && res.ok && res.type === 'basic') {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
-        }
-        return res;
-      })
-      .catch(async () => {
-        const cached = await caches.match(event.request);
-        if (cached) return cached;
-        if (isNavigation) {
-          const shell = await caches.match('/index.html');
-          if (shell) return shell;
-        }
-        // Missing JS/WASM/fonts/OCR assets must return an explicit HTTP error, never app HTML
-        return new Response('Required offline asset unavailable', {
-          status: 503,
-          statusText: 'Service Unavailable',
-        });
-      })
-  );
+  event.respondWith((async () => {
+    const asset = assetsByPath.get(url.pathname);
+    const cache = await caches.open(isNavigation ? CACHE_NAME : ASSET_CACHE);
+    const key = isNavigation ? '/index.html' : asset ? assetKey(asset) : null;
+    // Keep an installed shell paired with its asset manifest until the user activates an update.
+    if (isNavigation || asset) {
+      const cached = await cache.match(key);
+      if (cached) return cached;
+    }
+    try {
+      const response = await fetch(event.request);
+      if (response.ok && key) await cache.put(key, response.clone());
+      return response;
+    } catch {
+      const cached = key ? await cache.match(key) : null;
+      if (cached) return cached;
+      return new Response('Required offline asset unavailable', { status: 503, statusText: 'Service Unavailable' });
+    }
+  })());
 });

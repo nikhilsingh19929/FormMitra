@@ -24,6 +24,9 @@ import {
   saveParkedCustomersToDb,
   loadParkedCustomersFromDb,
   computeContentSha256,
+  expireCustomerData,
+  wipeActiveCustomerData,
+  getCustomerGeneration,
 } from './utils/whatsappBatchStore';
 import { inferSuggestedToolForFiles } from './utils/docLayout';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
@@ -196,6 +199,14 @@ export default function App() {
   const [whatsAppText, setWhatsAppText] = useState('');
   const [preparedAttachments, setPreparedAttachments] = useState({});
   const [parkedCustomers, setParkedCustomers] = useState([]);
+  const [isClearingCustomer, setIsClearingCustomer] = useState(false);
+  const [customerStorageError, setCustomerStorageError] = useState('');
+  const [startupReady, setStartupReady] = useState(false);
+  const clearingCustomerRef = useRef(false);
+  const [siteAccessNotice, setSiteAccessNotice] = useState('');
+  const [readerToken, setReaderToken] = useState(() => {
+    try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
+  });
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
   const localFileCacheRef = useRef(new Map());
@@ -329,10 +340,13 @@ export default function App() {
   // Restore-Before-Write startup flow: hydrate URL-requested batch, WhatsApp/share batch, or saved workspace safely
   useEffect(() => {
     let alive = true;
+    const generation = getCustomerGeneration();
 
     const hydrateStartup = async () => {
       try {
+        await expireCustomerData();
         const parked = await loadParkedCustomersFromDb();
+        if (!alive || generation !== getCustomerGeneration()) return;
         if (alive && parked.length) setParkedCustomers(parked);
 
         const route = parseRouteParamsFromUrl();
@@ -342,6 +356,7 @@ export default function App() {
 
         if (route.batch || route.shared || recentWhatsapp) {
           const targetBatch = route.batch ? await getBatchById(route.batch) : await getLatestBatch();
+          if (!alive || generation !== getCustomerGeneration()) return;
           if (alive && targetBatch?.pages?.length) {
             const entries = batchToTrayEntries(targetBatch);
             setCustomerFiles(entries);
@@ -355,6 +370,7 @@ export default function App() {
         }
 
         const savedWs = await loadWorkspaceSnapshot();
+        if (!alive || generation !== getCustomerGeneration()) return;
         if (alive && savedWs) {
           const hasWork = Boolean(
             savedWs.files?.length ||
@@ -388,9 +404,9 @@ export default function App() {
           }
         }
       } catch {
-        // Safe fallback: allow clean new session
+        if (alive) setCustomerStorageError('Customer storage cleanup failed. Retry Clear & Next before continuing.');
       } finally {
-        if (alive) isHydratedRef.current = true;
+        if (alive) { isHydratedRef.current = true; setStartupReady(true); }
       }
     };
 
@@ -398,6 +414,7 @@ export default function App() {
 
     const unsub = subscribeBatchSync(async (ev) => {
       if (!alive || !ev) return;
+      if (ev.type === 'CUSTOMER_WIPED') { handleClearAll(false); return; }
       if (ev.type === 'BATCH_UPDATED' && ev.sender === 'whatsapp') {
         const b = ev.batchId ? await getBatchById(ev.batchId) : await getLatestBatch();
         if (!alive || !b?.pages?.length) return;
@@ -420,6 +437,7 @@ export default function App() {
   useEffect(() => {
     if (!isHydratedRef.current || job.active || recoverySnapshot) return undefined;
     const timer = setTimeout(() => {
+      if (clearingCustomerRef.current) return;
       const hasWork = Boolean(
         customerFiles.length ||
           aadhaarState?.data ||
@@ -667,6 +685,8 @@ export default function App() {
     const targetTool = opts.targetTool || activeTool;
     const selectOnly = Boolean(opts.selectOnly);
     const source = opts.source || 'local';
+    if (clearingCustomerRef.current || customerStorageError) return;
+    const generation = getCustomerGeneration();
     if (opts.converterMode) setConverterMode(opts.converterMode);
     setRecoverySnapshot(null);
 
@@ -693,6 +713,10 @@ export default function App() {
     );
 
     const nextTray = [...customerFiles, ...newEntries];
+    if (generation !== getCustomerGeneration()) {
+      newEntries.forEach(entry => entry.previewUrl && URL.revokeObjectURL(entry.previewUrl));
+      return;
+    }
     const newIds = newEntries.map((e) => e.id);
     const nextSelectedIds = selectOnly
       ? newIds
@@ -729,7 +753,8 @@ export default function App() {
               activePageId: pageEntries[0].id,
               pages: pageEntries,
             };
-        await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel');
+        await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel', generation);
+        if (generation !== getCustomerGeneration()) return;
         setActiveBatchId(nextBatch.id);
       } catch {
         // Non-fatal fallback
@@ -773,7 +798,12 @@ export default function App() {
     }
   };
 
-  const handleClearAll = () => {
+  const handleClearAll = async (deleteData = true) => {
+    if (clearingCustomerRef.current) return;
+    clearingCustomerRef.current = true;
+    setIsClearingCustomer(true);
+    setCustomerStorageError('');
+    const wipe = deleteData === false ? Promise.resolve() : wipeActiveCustomerData();
     visionAbortRef.current?.abort();
     readerCacheRef.current.clear();
     localFileCacheRef.current.clear();
@@ -799,7 +829,6 @@ export default function App() {
     setPwdPrompt(null);
     setPwdInput('');
     setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
-    clearWorkspaceSnapshot();
     const freshWs = `ws-${Date.now().toString(36)}`;
     setWorkspaceId(freshWs);
     if (typeof window !== 'undefined') {
@@ -809,6 +838,14 @@ export default function App() {
       url.searchParams.delete('view');
       url.searchParams.set('workspace', freshWs);
       window.history.replaceState({}, '', url.toString());
+    }
+    try { await wipe; }
+    catch (error) {
+      console.error('Customer wipe failed', error);
+      setCustomerStorageError('Customer data could not be fully erased. Retry Clear & Next before continuing.');
+    } finally {
+      clearingCustomerRef.current = false;
+      setIsClearingCustomer(false);
     }
   };
 
@@ -1010,6 +1047,7 @@ export default function App() {
     const targetFiles = activeCustomerFiles;
     if (targetFiles.length > 0) {
       if (toolId === 'scanner' && !activeBatchId) {
+        const generation = getCustomerGeneration();
         (async () => {
           try {
             const pageEntries = [];
@@ -1030,7 +1068,8 @@ export default function App() {
                 activePageId: pageEntries[0].id,
                 pages: pageEntries,
               };
-              await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel');
+              await saveBatch(nextBatch, isFullTabScanner ? 'fulltab' : 'sidepanel', generation);
+              if (generation !== getCustomerGeneration()) return;
               setActiveBatchId(nextBatch.id);
             }
           } catch {
@@ -1633,6 +1672,8 @@ export default function App() {
       msg = t.fillInvalidTab;
     } else if (resp.reason === 'reload_tab') {
       msg = t.fillReloadTab;
+    } else if (resp.reason === 'permission_required') {
+      msg = 'Allow access to this site, or click the FormMitra toolbar icon, then fill again.';
     } else {
       msg = t.fillNoMatch;
     }
@@ -1656,6 +1697,15 @@ export default function App() {
     const text = `Free Cyber Cafe & Exam Form Tools (Aadhaar Reader, Photo/Sign Resizer, PVC Print, PDF Shrinker): ${url}`;
     window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   };
+
+  if (!startupReady || isClearingCustomer || customerStorageError) {
+    return <div role="alert" className="min-h-screen flex items-center justify-center p-6 bg-[#F4F7FB]">
+      <div className="bg-white rounded-2xl p-6 max-w-md space-y-4">
+        <p>{!startupReady ? 'Preparing private workspace…' : isClearingCustomer ? 'Erasing customer data…' : customerStorageError}</p>
+        {startupReady && !isClearingCustomer && <button type="button" onClick={() => handleClearAll()} className="px-4 py-2 bg-blue-700 text-white rounded-xl">Retry Clear &amp; Next</button>}
+      </div>
+    </div>;
+  }
 
   if (isFullTabScanner) {
     return (
@@ -1705,6 +1755,16 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
+        {isExtension && <div className="rounded-2xl border border-slate-200 bg-white p-3 text-xs">
+          <button type="button" className="font-bold text-blue-700" onClick={async () => {
+            try {
+              const { requestActiveTabAccess } = await loadTabAutofill();
+              const requested = await requestActiveTabAccess();
+              setSiteAccessNotice(requested ? 'Accept the site-access request in Chrome, then fill again.' : 'Click the FormMitra toolbar icon on the target tab to allow access.');
+            } catch { setSiteAccessNotice('Click the FormMitra toolbar icon on the target tab to allow access.'); }
+          }}>Allow access to this site</button>
+          {siteAccessNotice && <p role="status">{siteAccessNotice}</p>}
+        </div>}
         {/* Safe Service-Worker Update Prompt (Never discards unsaved work!) */}
         {swWaitingWorker && (
           <div className="bg-[#ECFDF5] border border-[#6EE7B7] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1762,6 +1822,13 @@ export default function App() {
               <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (activeCustomerFiles.length) runAadhaarPipeline(activeCustomerFiles, null, e.target.checked); }} />
               {t.aiReadingLabel}
             </label>
+            {aiEnabled && <label className="block text-xs mt-2">Local reader token (optional, this session only)
+              <input type="password" autoComplete="off" value={readerToken} onChange={event => {
+                const value = event.target.value;
+                setReaderToken(value);
+                try { if (value) sessionStorage.setItem('fm_reader_token', value); else sessionStorage.removeItem('fm_reader_token'); } catch {}
+              }} className="block w-full border rounded-lg p-2 mt-1" />
+            </label>}
             <p className="text-xs text-slate-600 mt-1">
               {aiEnabled && !isExtension && readerStatus === 'unavailable'
                 ? t.readerUnavailableNote

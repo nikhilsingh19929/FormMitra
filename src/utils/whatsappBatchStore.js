@@ -12,6 +12,81 @@ export const TRAY_STORE = 'trayState';
 export const PENDING_CHUNKS_STORE = 'pendingChunks';
 const CHANNEL_NAME = 'formmitra-scanner-sync';
 const MAX_STORED_BATCHES = 8;
+export const CUSTOMER_TTL_MS = 60 * 60 * 1000;
+export const OCR_TTL_MS = 24 * CUSTOMER_TTL_MS;
+let customerGeneration = 0;
+export const getCustomerGeneration = () => customerGeneration;
+
+const expired = (timestamp, ttl, now) => !Number.isFinite(timestamp) || timestamp <= 0 || timestamp > now || now - timestamp >= ttl;
+
+// Resolve only after commit; a failed/aborted wipe must be visible to the operator.
+async function changeCustomerStores(change) {
+  const db = await openScanDb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction([STORE_NAME, PENDING_CHUNKS_STORE, OCR_CACHE_STORE, TRAY_STORE], 'readwrite');
+      tx.oncomplete = resolve;
+      tx.onerror = tx.onabort = () => reject(tx.error || new Error('Customer storage transaction aborted'));
+      change(tx);
+    });
+  } finally { db.close(); }
+}
+
+export async function expireCustomerData(now = Date.now()) {
+  await changeCustomerStores(tx => {
+    for (const name of [STORE_NAME, PENDING_CHUNKS_STORE, OCR_CACHE_STORE, TRAY_STORE]) {
+      const req = tx.objectStore(name).openCursor();
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (!cursor) return;
+        const row = cursor.value;
+        if (name === TRAY_STORE && row.id === 'customer_epoch') { cursor.continue(); return; }
+        if (name === TRAY_STORE && row.id === 'parked_customers') {
+          const items = (row.items || []).filter(item => !expired(item.parkedAt, CUSTOMER_TTL_MS, now));
+          if (!items.length) cursor.delete();
+          else if (items.length !== row.items.length) cursor.update({ ...row, items });
+        } else {
+          const timestamp = name === OCR_CACHE_STORE ? row.savedAt : row.updatedAt || row.createdAt;
+          if (expired(timestamp, name === OCR_CACHE_STORE ? OCR_TTL_MS : CUSTOMER_TTL_MS, now)) cursor.delete();
+        }
+        cursor.continue();
+      };
+    }
+  });
+  const meta = await getActiveBatchMeta();
+  if (meta && (expired(meta.updatedAt, CUSTOMER_TTL_MS, now) || !await getBatchById(meta.batchId))) await setActiveBatchMeta(null);
+}
+
+export async function wipeActiveCustomerData() {
+  customerGeneration += 1; // Invalidate serializers before opening the wipe transaction.
+  await changeCustomerStores(tx => {
+    tx.objectStore(OCR_CACHE_STORE).clear();
+    tx.objectStore(PENDING_CHUNKS_STORE).clear();
+    const tray = tx.objectStore(TRAY_STORE);
+    const epoch = tray.get('customer_epoch');
+    epoch.onsuccess = () => tray.put({ id: 'customer_epoch', epoch: (epoch.result?.epoch || 0) + 1 });
+    const parked = tray.get('parked_customers');
+    parked.onsuccess = () => {
+      const keepIds = new Set((parked.result?.items || []).map(item => item.activeBatchId).filter(Boolean));
+      const batches = tx.objectStore(STORE_NAME).openCursor();
+      batches.onsuccess = () => {
+        const cursor = batches.result;
+        if (!cursor) return;
+        if (!keepIds.has(cursor.key)) cursor.delete();
+        cursor.continue();
+      };
+    };
+    const rows = tray.openCursor();
+    rows.onsuccess = () => {
+      const cursor = rows.result;
+      if (!cursor) return;
+      if (!['parked_customers', 'customer_epoch'].includes(cursor.key)) cursor.delete();
+      cursor.continue();
+    };
+  });
+  await setActiveBatchMeta(null);
+  broadcastBatchSync({ type: 'CUSTOMER_WIPED' });
+}
 
 function openScanDb() {
   return new Promise((resolve, reject) => {
@@ -150,10 +225,11 @@ async function pruneOldBatches(db, keepId) {
   }
 }
 
-export async function saveBatch(batch, senderTabTag = 'local') {
+export async function saveBatch(batch, senderTabTag = 'local', generation = customerGeneration) {
   if (!batch?.id) return;
   const updated = { ...batch, updatedAt: Date.now() };
   const db = await openScanDb();
+  if (generation !== customerGeneration) { db.close(); return; }
   await new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     tx.objectStore(STORE_NAME).put(updated);
@@ -162,6 +238,7 @@ export async function saveBatch(batch, senderTabTag = 'local') {
   });
   await pruneOldBatches(db, updated.id).catch(() => {});
   db.close();
+  if (generation !== customerGeneration) return;
 
   await setActiveBatchMeta({
     batchId: updated.id,
@@ -192,6 +269,16 @@ export async function deleteBatch(batchId) {
 
 export async function getActiveBatchMeta() {
   try {
+    const db = await openScanDb();
+    const meta = await new Promise((resolve, reject) => {
+      const req = db.transaction(TRAY_STORE).objectStore(TRAY_STORE).get('active_batch');
+      req.onsuccess = () => resolve(req.result?.meta || null);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (meta) return meta;
+  } catch { /* Legacy Chrome metadata fallback below. */ }
+  try {
     if (typeof chrome !== 'undefined' && chrome.storage?.session) {
       const res = await chrome.storage.session.get('fm_active_batch');
       if (res?.fm_active_batch) return res.fm_active_batch;
@@ -207,6 +294,20 @@ export async function getActiveBatchMeta() {
 }
 
 export async function setActiveBatchMeta(meta) {
+  if (!meta) {
+    const db = await openScanDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(TRAY_STORE, 'readwrite');
+      tx.objectStore(TRAY_STORE).delete('active_batch');
+      tx.oncomplete = resolve; tx.onerror = tx.onabort = () => reject(tx.error);
+    });
+    db.close();
+    await Promise.all([
+      globalThis.chrome?.storage?.session?.remove('fm_active_batch'),
+      globalThis.chrome?.storage?.local?.remove('fm_active_batch'),
+    ]);
+    return;
+  }
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.session) {
       if (meta) await chrome.storage.session.set({ fm_active_batch: meta });
@@ -238,7 +339,10 @@ export function subscribeBatchSync(handler) {
   let ch = null;
   if (typeof BroadcastChannel !== 'undefined') {
     ch = new BroadcastChannel(CHANNEL_NAME);
-    ch.onmessage = (ev) => handler?.(ev.data);
+    ch.onmessage = (ev) => {
+      if (ev.data?.type === 'CUSTOMER_WIPED') customerGeneration += 1;
+      handler?.(ev.data);
+    };
   }
   const onRuntimeMsg = (msg) => {
     if (msg?.type === 'FM_WA_BATCH_READY') {
@@ -319,10 +423,11 @@ export async function fileToBatchPageEntry(file, index = 0) {
   };
 }
 
-export async function saveCachedOcrResult(cacheKey, ocrResult) {
+export async function saveCachedOcrResult(cacheKey, ocrResult, generation = customerGeneration) {
   if (!cacheKey || !ocrResult) return;
   try {
     const db = await openScanDb();
+    if (generation !== customerGeneration) { db.close(); return; }
     await new Promise((resolve) => {
       const tx = db.transaction(OCR_CACHE_STORE, 'readwrite');
       tx.objectStore(OCR_CACHE_STORE).put({ key: cacheKey, ocrResult, savedAt: Date.now() });
@@ -342,7 +447,7 @@ export async function getCachedOcrResult(cacheKey) {
     const res = await new Promise((resolve) => {
       const tx = db.transaction(OCR_CACHE_STORE, 'readonly');
       const req = tx.objectStore(OCR_CACHE_STORE).get(cacheKey);
-      req.onsuccess = () => resolve(req.result?.ocrResult || null);
+      req.onsuccess = () => resolve(req.result && !expired(req.result.savedAt, OCR_TTL_MS, Date.now()) ? req.result.ocrResult : null);
       req.onerror = () => resolve(null);
     });
     db.close();
@@ -412,6 +517,7 @@ function hydrateFileMapEntries(items = []) {
  * Retains original files separately from cropped/rectified files, user corrections, active tool, and batch link.
  */
 export async function saveWorkspaceSnapshot(snapshot) {
+  const generation = customerGeneration;
   if (!snapshot?.workspaceId) return;
   try {
     const files = await serializeTrayFiles(snapshot.files || []);
@@ -439,6 +545,7 @@ export async function saveWorkspaceSnapshot(snapshot) {
     };
 
     const db = await openScanDb();
+    if (generation !== customerGeneration) { db.close(); return; }
     await new Promise((resolve) => {
       const tx = db.transaction(TRAY_STORE, 'readwrite');
       tx.objectStore(TRAY_STORE).put(record);
@@ -446,8 +553,8 @@ export async function saveWorkspaceSnapshot(snapshot) {
       tx.onerror = () => resolve();
     });
     db.close();
-  } catch {
-    // Ignore storage quota issues cleanly
+  } catch (error) {
+    console.error('Could not save customer workspace', error);
   }
 }
 
@@ -550,9 +657,11 @@ export async function loadParkedCustomersFromDb() {
 
 // Legacy thin aliases preserved for backward compatibility
 export async function saveTrayFilesToDb(entries = []) {
+  const generation = customerGeneration;
   const files = await serializeTrayFiles(entries);
   try {
     const db = await openScanDb();
+    if (generation !== customerGeneration) { db.close(); return; }
     await new Promise((resolve) => {
       const tx = db.transaction(TRAY_STORE, 'readwrite');
       tx.objectStore(TRAY_STORE).put({ id: 'current_tray', items: files, updatedAt: Date.now() });

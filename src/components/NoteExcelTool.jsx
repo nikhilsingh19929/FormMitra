@@ -60,7 +60,8 @@ export default function NoteExcelTool({
   const [useAi, setUseAi] = useState(false);
   const [userApiKey, setUserApiKey] = useState(() => {
     try {
-      return localStorage.getItem('fm_user_gemini_key') || '';
+      localStorage.removeItem('fm_user_gemini_key');
+      return sessionStorage.getItem('fm_user_gemini_key') || '';
     } catch {
       return '';
     }
@@ -75,8 +76,9 @@ export default function NoteExcelTool({
 
   useEffect(() => {
     try {
-      if (userApiKey) localStorage.setItem('fm_user_gemini_key', userApiKey);
-      else localStorage.removeItem('fm_user_gemini_key');
+      localStorage.removeItem('fm_user_gemini_key');
+      if (userApiKey) sessionStorage.setItem('fm_user_gemini_key', userApiKey);
+      else sessionStorage.removeItem('fm_user_gemini_key');
     } catch {
       // Ignore storage failures
     }
@@ -410,7 +412,7 @@ export default function NoteExcelTool({
                 type="password"
                 value={userApiKey}
                 onChange={(e) => setUserApiKey(e.target.value)}
-                placeholder="Paste your Gemini API key (stays in your browser)"
+                placeholder="Gemini API key (this session only)"
                 className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-[#CBD5E1] rounded-xl text-[#0F172A]"
               />
             </div>

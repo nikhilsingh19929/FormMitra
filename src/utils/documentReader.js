@@ -72,7 +72,7 @@ export async function readDocument(canvases, { readQr, readLocal, readVision, ai
   return readerNotice ? { ...result, readerNotice } : result;
 }
 
-export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey }) {
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token }) {
   if (cache?.has(cacheKey)) return cache.get(cacheKey);
   if (canvases.length > 4) throw new Error('AI supports up to four document pages together.');
   const images = canvases.map(canvas => {
@@ -85,8 +85,11 @@ export async function readVisionDocument(canvases, { endpoint, signal, cache, ca
     resized.width = resized.height = 0;
     return image;
   });
+  if (token === undefined) {
+    try { token = sessionStorage.getItem('fm_reader_token') || ''; } catch { token = ''; }
+  }
   const response = await fetch(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(30000)].filter(Boolean)),
   });
   const body = await response.json().catch(() => ({}));

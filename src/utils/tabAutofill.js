@@ -1,6 +1,6 @@
 /**
- * Sends extracted applicant fields, Inspect, or Undo commands to ALL frames of the active Chrome tab.
- * Aggregates results across frames so empty/analytics iframes never hijack sendResponse.
+ * Delivers only to the top document and verified same-origin frame documents.
+ * Frame discovery contains no applicant data. Document IDs prevent navigation races.
  */
 export function aggregateFrameResults(msgType, frameResults = []) {
   const valid = frameResults.filter(Boolean);
@@ -59,59 +59,53 @@ export function aggregateFrameResults(msgType, frameResults = []) {
   return valid[0];
 }
 
-function sendViaTabMessage(tabId, message) {
+function executeScript(options) {
   return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, message, (resp) => {
-      if (!chrome.runtime.lastError && resp) {
-        resolve(resp);
-      } else {
-        resolve({ ok: false, reason: 'reload_tab' });
-      }
+    chrome.scripting.executeScript(options, (results) => {
+      resolve(chrome.runtime.lastError ? null : results);
     });
   });
 }
 
-function sendMessageWithInject(tabId, message) {
-  return new Promise((resolve) => {
-    if (chrome.scripting?.executeScript) {
-      chrome.scripting.executeScript(
-        { target: { tabId, allFrames: true }, files: ['content.js'] },
-        () => {
-          if (chrome.runtime.lastError) {
-            // Side panel lacks activeTab grant on switched tabs, but content_scripts may already be injected
-            sendViaTabMessage(tabId, message).then(resolve);
-            return;
-          }
-          chrome.scripting.executeScript(
-            {
-              target: { tabId, allFrames: true },
-              func: (m) => {
-                if (m?.async && typeof window.__formMitraHandleAsync === 'function') {
-                  return window.__formMitraHandleAsync(m);
-                }
-                return typeof window.__formMitraHandle === 'function' ? window.__formMitraHandle(m) : null;
-              },
-              args: [message],
-            },
-            (injectResults) => {
-              if (chrome.runtime.lastError || !Array.isArray(injectResults)) {
-                sendViaTabMessage(tabId, message).then(resolve);
-                return;
-              }
-              const merged = aggregateFrameResults(
-                message.type,
-                injectResults.map((entry) => entry?.result)
-              );
-              resolve(merged || { ok: false, reason: 'no_matching_fields' });
-            }
-          );
-        }
-      );
-      return;
-    }
+async function sendMessageWithInject(tabId, message) {
+  if (!chrome.scripting?.executeScript) return { ok: false, reason: 'permission_required' };
+  const probe = () => {
+    try {
+      const origin = window.location.origin;
+      return { allowed: /^https?:\/\//.test(origin) && window.origin !== 'null' && window.top.location.origin === origin, origin };
+    } catch { return { allowed: false }; }
+  };
+  let frames = await executeScript({ target: { tabId, allFrames: true }, func: probe });
+  // Chrome can reject an all-frame probe when a child is inaccessible. Still allow the top document.
+  if (!frames) frames = await executeScript({ target: { tabId, frameIds: [0] }, func: probe });
+  const top = frames?.find(entry => entry.frameId === 0 && entry.result?.allowed);
+  if (!top?.documentId) return { ok: false, reason: 'permission_required' };
+  const documentIds = frames.filter(entry => entry.result?.allowed && entry.result.origin === top.result.origin && entry.documentId)
+    .map(entry => entry.documentId);
+  const target = { tabId, documentIds };
+  if (!await executeScript({ target, files: ['content.js'] })) return { ok: false, reason: 'reload_tab' };
+  const results = await executeScript({ target, func: (m) => {
+    try {
+      if (window.origin === 'null' || window.location.origin !== window.top.location.origin) return null;
+      const handler = m.async ? window.__formMitraHandleAsync : window.__formMitraHandle;
+      return typeof handler === 'function' ? handler(m) : null;
+    } catch { return null; }
+  }, args: [message] });
+  return aggregateFrameResults(message.type, results?.map(entry => entry.result) || []) || { ok: false, reason: 'reload_tab' };
+}
 
-    sendViaTabMessage(tabId, message).then(resolve);
-  });
+// Called by an explicit side-panel button, never by automatic tab inspection.
+export async function requestActiveTabAccess() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id) return false;
+  if (chrome.permissions?.addHostAccessRequest) {
+    await chrome.permissions.addHostAccessRequest({ tabId: tab.id });
+    return true;
+  }
+  if (tab.url && /^https?:\/\//.test(tab.url)) {
+    return chrome.permissions.request({ origins: [new URL(tab.url).origin + '/*'] });
+  }
+  return false; // Older Chrome: use the extension toolbar action to grant activeTab.
 }
 
 export function inspectActiveChromeTab() {
@@ -171,7 +165,7 @@ export function pickFieldToTeachActiveTab() {
         resolve({ ok: false });
         return;
       }
-      const resp = await sendViaTabMessage(tab.id, { type: 'FORMMITRA_TEACH_PICK', async: true });
+      const resp = await sendMessageWithInject(tab.id, { type: 'FORMMITRA_TEACH_PICK', async: true });
       resolve(resp || { ok: false });
     });
   });

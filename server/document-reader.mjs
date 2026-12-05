@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import { timingSafeEqual } from 'node:crypto';
 
 const FIELD_NAMES = ['name', 'givenName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality'];
 const schema = {
@@ -24,17 +25,28 @@ export function makeVisionRequest(images, model) {
   };
 }
 
-export function createReaderServer({ apiKey = process.env.OPENAI_API_KEY, model = process.env.OPENAI_DOCUMENT_MODEL || 'gpt-4.1-mini', fetchImpl = fetch } = {}) {
+export function createReaderServer({ apiKey = process.env.OPENAI_API_KEY, model = process.env.OPENAI_DOCUMENT_MODEL || 'gpt-4.1-mini', fetchImpl = fetch,
+  extensionId = process.env.FORMMITRA_EXTENSION_ID || '',
+  appOrigin = process.env.FORMMITRA_APP_ORIGIN || 'http://localhost:5173',
+  token = process.env.FORMMITRA_READER_TOKEN || '',
+} = {}) {
+  const extensionOrigin = /^[a-p]{32}$/.test(extensionId) ? `chrome-extension://${extensionId}` : '';
+  const tokenMatches = value => {
+    const expected = Buffer.from(`Bearer ${token}`);
+    const supplied = Buffer.from(value || '');
+    return Boolean(token) && supplied.length === expected.length && timingSafeEqual(expected, supplied);
+  };
   return createServer(async (req, res) => {
     const origin = req.headers.origin || '';
-    const allowed = !origin || /^chrome-extension:\/\/[a-z]{32}$/.test(origin) || /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin) || origin === process.env.FORMMITRA_APP_ORIGIN;
+    const allowed = origin ? (Boolean(extensionOrigin) && origin === extensionOrigin) || origin === appOrigin : tokenMatches(req.headers.authorization);
     res.setHeader('Cache-Control', 'no-store');
     if (!allowed) { res.writeHead(403); res.end(); return; }
     if (origin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     const reply = (status, value) => { if (!res.destroyed) { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(value)); } };
+    if (token && !tokenMatches(req.headers.authorization)) { reply(401, { error: 'Reader token missing or invalid.' }); return; }
     if (req.url !== '/api/read-document' || req.method !== 'POST') { reply(404, { error: 'Not found' }); return; }
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });

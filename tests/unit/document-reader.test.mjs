@@ -63,7 +63,7 @@ test('reader service handles missing key, bounded input and synthetic API extrac
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/api/read-document`;
-  const post = images => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images }) });
+  const post = images => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' }, body: JSON.stringify({ images }) });
   assert.equal((await post([])).status, 400);
   assert.equal((await post(['https://arbitrary.example/image'])).status, 400);
   const response = await post(['data:image/jpeg;base64,AA==']);
@@ -71,6 +71,6 @@ test('reader service handles missing key, bounded input and synthetic API extrac
   const missing = createReaderServer({ apiKey: '' });
   await new Promise(resolve => missing.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => missing.close(resolve)));
-  const noKey = await fetch(`http://127.0.0.1:${missing.address().port}/api/read-document`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ images: ['data:image/jpeg;base64,AA=='] }) });
+  const noKey = await fetch(`http://127.0.0.1:${missing.address().port}/api/read-document`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' }, body: JSON.stringify({ images: ['data:image/jpeg;base64,AA=='] }) });
   assert.equal(noKey.status, 503);
 });

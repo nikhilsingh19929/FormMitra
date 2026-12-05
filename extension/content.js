@@ -4,6 +4,14 @@
  * Never touches passwords, OTPs, CAPTCHAs, billing/mother/school fields.
  */
 (function () {
+  function isTrustedFrame() {
+    try {
+      if (!window.top || window === window.top) return true;
+      return window.origin !== 'null' && /^https?:\/\//.test(window.location.origin) &&
+        window.location.origin === window.top.location.origin;
+    } catch { return false; }
+  }
+  if (!isTrustedFrame()) return;
   if (window.__formMitraInjected) return;
   window.__formMitraInjected = true;
   window.__formMitraUndoStack = [];
@@ -271,6 +279,7 @@
   }
 
   function handleFormMitraMessage(msg) {
+    if (!isTrustedFrame()) return null;
     if (msg?.type === 'FORMMITRA_UNDO') {
       const lastBatch = window.__formMitraUndoStack.pop();
       if (!lastBatch || !lastBatch.length) {
@@ -663,6 +672,7 @@
   }
 
   async function handleFormMitraMessageAsync(msg) {
+    if (!isTrustedFrame()) return null;
     if (msg?.type === 'FORMMITRA_TEACH_PICK') {
       if (typeof document?.addEventListener !== 'function') return { ok: false };
       return new Promise((resolve) => {

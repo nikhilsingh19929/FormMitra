@@ -11,6 +11,7 @@ eng.traineddata
 # Environment & secrets
 .env
 .env.*
+!.env.example
 *.pem
 *.key
 
@@ -24,3 +25,8 @@ Thumbs.db
 *.log
 .vscode/
 .idea/
+
+# Generated Python bytecode and runtime copies (Vite copies from npm packages)
+__pycache__/
+*.py[cod]
+public/tesseract/
