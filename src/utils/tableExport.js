@@ -7,6 +7,7 @@
 
 import * as XLSX from 'xlsx';
 import {
+  BorderStyle,
   Document,
   HeadingLevel,
   Packer,
@@ -14,11 +15,52 @@ import {
   Table,
   TableCell,
   TableRow,
+  ShadingType,
   TextRun,
   WidthType,
 } from 'docx';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+
+
+const DOCX_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '94A3B8' };
+const DOCX_TABLE_BORDERS = {
+  top: DOCX_BORDER, bottom: DOCX_BORDER, left: DOCX_BORDER, right: DOCX_BORDER,
+  insideHorizontal: DOCX_BORDER, insideVertical: DOCX_BORDER,
+};
+// A4 with default margins leaves ~9000 twips. 6-column quotation layout: # / Item / Unit / Qty / Rate / Amount.
+const QUOTE_COL_WIDTHS = [600, 3700, 900, 900, 1700, 1200];
+
+function docxCell(text, { bold = false, width, header = false } = {}) {
+  return new TableCell({
+    width: width ? { size: width, type: WidthType.DXA } : undefined,
+    shading: header ? { type: ShadingType.CLEAR, fill: 'E2E8F0', color: 'auto' } : undefined,
+    margins: { top: 60, bottom: 60, left: 100, right: 100 },
+    children: [
+      new Paragraph({
+        children: [new TextRun({ text: String(text ?? ''), font: 'Noto Sans Devanagari', size: 20, bold: bold || header })],
+      }),
+    ],
+  });
+}
+
+function docxTable(matrix) {
+  const cols = Math.max(...matrix.map((r) => r.length), 1);
+  const widths = cols === 6 ? QUOTE_COL_WIDTHS : Array.from({ length: cols }, () => Math.floor(9000 / cols));
+  return new Table({
+    width: { size: widths.reduce((a, b) => a + b, 0), type: WidthType.DXA },
+    columnWidths: widths,
+    borders: DOCX_TABLE_BORDERS,
+    rows: matrix.map(
+      (row, rIdx) =>
+        new TableRow({
+          tableHeader: rIdx === 0,
+          cantSplit: true,
+          children: widths.map((w, c) => docxCell(row?.[c] ?? '', { width: w, header: rIdx === 0 })),
+        })
+    ),
+  });
+}
 
 function formatRateCell(r) {
   if (r.rateMin == null || r.rateMin === '') return '';
@@ -37,7 +79,7 @@ function toFiniteNumOrEmpty(val) {
 function makeExcelCell(val, forceText = false) {
   if (val === '' || val == null) return { t: 's', v: '' };
   if (!forceText && typeof val === 'number' && Number.isFinite(val)) {
-    return { t: 'n', v: val };
+    return { t: 'n', v: val, z: '#,##0.##' };
   }
   return { t: 's', v: String(val), z: '@' };
 }
@@ -49,8 +91,10 @@ function makeExcelCell(val, forceText = false) {
 export function exportTableToXlsx({ header = {}, rows = [], footer = {}, includeFormulas = false }) {
   const aoa = [];
   if (header.title || header.date) {
+    // Title spans A:F (merged), date sits in G, so data rows keep their original positions.
     aoa.push([
       makeExcelCell(header.title || 'Quotation / Bill', true),
+      makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true), makeExcelCell('', true),
       makeExcelCell(header.date ? `Date: ${header.date}` : '', true),
     ]);
     aoa.push([]);
@@ -104,6 +148,10 @@ export function exportTableToXlsx({ header = {}, rows = [], footer = {}, include
   }
 
   const ws = XLSX.utils.aoa_to_sheet(aoa);
+  if (headerRowIdx > 0) {
+    ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: 5 } }];
+  }
+  ws['!autofilter'] = { ref: `A${headerRowIdx + 1}:G${headerRowIdx + 1 + Math.max(rows.length, 1)}` };
   ws['!cols'] = [{ wch: 6 }, { wch: 36 }, { wch: 10 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 14 }];
   const wb = XLSX.utils.book_new();
   const sheetName = (header.title || 'Quotation').replace(/[\\/?*\[\]:]/g, '').slice(0, 31) || 'Quotation';
@@ -163,17 +211,8 @@ export async function exportDocumentToDocx({ header = {}, docBlocks = [], footer
         })
       );
     } else if (blk.type === 'table' && Array.isArray(blk.rows) && blk.rows.length) {
-      children.push(
-        new Table({
-          width: { size: 100, type: WidthType.PERCENTAGE },
-          rows: blk.rows.map(
-            (row, rIdx) =>
-              new TableRow({
-                children: (row || []).map((cellText) => makeCell(cellText, rIdx === 0)),
-              })
-          ),
-        })
-      );
+      children.push(docxTable(blk.rows));
+      children.push(new Paragraph({ children: [] }));
     } else if (blk.text) {
       children.push(new Paragraph({ children: [makeRun(blk.text, { size: 22 })] }));
     }
@@ -214,23 +253,10 @@ export async function exportTableToDocx({ header = {}, rows = [], docBlocks = []
       children: [new Paragraph({ children: [makeRun(text, { bold, size: 20 })] })],
     });
 
-  const headerRow = new TableRow({
-    children: ['#', 'Item', 'Unit', 'Qty', 'Rate', 'Amount'].map((h) => makeCell(h, true)),
-  });
-
-  const dataRows = rows.map(
-    (r, i) =>
-      new TableRow({
-        children: [
-          makeCell(String(r.sr ?? i + 1)),
-          makeCell(r.item || ''),
-          makeCell(r.unit || ''),
-          makeCell(r.qty != null ? String(r.qty) : ''),
-          makeCell(formatRateCell(r)),
-          makeCell(r.amount != null ? String(r.amount) : ''),
-        ],
-      })
-  );
+  const matrix = [
+    ['#', 'Item', 'Unit', 'Qty', 'Rate', 'Amount'],
+    ...rows.map((r, i) => [String(r.sr ?? i + 1), r.item || '', r.unit || '', r.qty != null ? String(r.qty) : '', formatRateCell(r), r.amount != null ? String(r.amount) : '']),
+  ];
 
   const children = [
     new Paragraph({ children: [makeRun(header.title || 'Quotation / Bill', { bold: true, size: 28 })] }),
@@ -238,12 +264,7 @@ export async function exportTableToDocx({ header = {}, rows = [], docBlocks = []
   if (header.date) {
     children.push(new Paragraph({ children: [makeRun(`Date: ${header.date}`, { size: 20 })] }));
   }
-  children.push(
-    new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      rows: [headerRow, ...dataRows],
-    })
-  );
+  children.push(docxTable(matrix));
   if (footer.grandTotal != null && footer.grandTotal !== '') {
     children.push(new Paragraph({ children: [makeRun(`Grand Total: ${footer.grandTotal}`, { bold: true, size: 22 })] }));
   }

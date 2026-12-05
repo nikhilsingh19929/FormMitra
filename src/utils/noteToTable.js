@@ -502,7 +502,11 @@ async function runOptInAiTableReader(cleanCanvas, signal) {
     signal,
     body: JSON.stringify({ image: dataUrl.split(',')[1] || '', mime: 'image/jpeg' }),
   });
-  if (!resp.ok) throw new Error(`AI reader unavailable (${resp.status})`);
+  if (!resp.ok) {
+    let detail = '';
+    try { detail = (await resp.json())?.error || ''; } catch { /* non-JSON error page (e.g. Vercel protection) */ }
+    throw new Error(`AI reader HTTP ${resp.status}${detail ? `: ${detail}` : ''}`);
+  }
   const parsed = (await resp.json())?.data;
   if (!parsed || !Array.isArray(parsed.rows)) throw new Error('AI reader returned no table');
   return {
@@ -617,17 +621,22 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
       }));
       const fmtRate = (r) =>
         r.rateMin == null ? '' : r.rateMax != null && r.rateMax !== r.rateMin ? `${r.rateMin} TO ${r.rateMax}/-` : `${r.rateMin}/-`;
-      const textLines = [
-        aiRes.header?.title,
-        aiRes.header?.date ? `Date: ${aiRes.header.date}` : '',
-        ...rowsWithCrops.map((r) => [`${r.sr}.`, r.item, r.unit, fmtRate(r)].filter(Boolean).join(' ')),
-        aiRes.footer?.phone ? `Phone: ${aiRes.footer.phone}` : '',
-      ].filter(Boolean);
-      const docBlocks = textLines.map((text, i) => ({ id: `p${pageNum}-ai-${i}`, type: 'paragraph', text, pageNum }));
+      const docBlocks = [
+        {
+          id: `p${pageNum}-ai-table`,
+          type: 'table',
+          pageNum,
+          rows: [
+            ['#', 'Item', 'Unit', 'Qty', 'Rate', 'Amount'],
+            ...rowsWithCrops.map((r) => [String(r.sr), r.item, r.unit, r.qty ?? '', fmtRate(r).replace(/\/-$/, ''), r.amount ?? '']),
+          ],
+        },
+      ];
       const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
       return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl, usedAi: true, pageNum };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
+      console.error('[FormMitra] AI reader failed:', AI_READER_URL, err);
       aiNote = `AI unavailable (${err?.message || 'error'}); used local OCR.`;
       return null;
     }
@@ -661,7 +670,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         confN += 1;
       }
     }
-    if (confN === 0 || confSum / confN < 70) {
+    if (confN === 0 || confSum / confN < 80) {
       const aiFirst = await readWithAi('handwriting detected');
       if (aiFirst) {
         releaseCanvas();

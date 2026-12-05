@@ -63,7 +63,8 @@ export default function NoteExcelTool({
   const [busyMsg, setBusyMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [ocrLang, setOcrLang] = useState('eng+hin');
-  const [useAi, setUseAi] = useState(false);
+  // AI is an internal default: no toggle shown. It still only fires when local OCR cannot read the page.
+  const useAi = true;
 
   const jobIdRef = useRef(0);
   const abortRef = useRef(null);
@@ -122,7 +123,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v2',
+        kind: 'doc-structured-v3',
       }),
     };
   };
@@ -148,7 +149,7 @@ export default function NoteExcelTool({
       }
     }
 
-    setBusyMsg('Processing all pages locally…');
+    setBusyMsg('Reading your note…');
     try {
       const res = await extractStructuredDocumentFromFiles(entries, {
         ocrLang,
@@ -357,31 +358,6 @@ export default function NoteExcelTool({
             {t.wordScopeNote}
           </div>
         )}
-
-        <div className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 space-y-2 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 font-bold text-[#0F172A] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={useAi}
-                onChange={(e) => setUseAi(e.target.checked)}
-                className="rounded accent-[#7C3AED]"
-              />
-              <span>{t.noteAiLabel}</span>
-            </label>
-            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-[#059669]">
-              {useAi ? (
-                <span className="text-[#D97706] inline-flex items-center gap-1">
-                  <ShieldAlert className="w-3.5 h-3.5" /> AI used only if local OCR can't read it
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1">
-                  <ShieldCheck className="w-3.5 h-3.5" /> 100% Local & Digital PDF Text Reused
-                </span>
-              )}
-            </span>
-          </div>
-        </div>
 
         {/* Page Status Pills (Explicit unsupported / locked / blank / digital PDF reuse feedback!) */}
         {pageReports.length > 0 && (

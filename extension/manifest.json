@@ -45,6 +45,7 @@
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "host_permissions": [
     "https://web.whatsapp.com/*",
-    "http://127.0.0.1:8787/*"
+    "http://127.0.0.1:8787/*",
+    "https://form-mitra-three.vercel.app/*"
   ]
 }
