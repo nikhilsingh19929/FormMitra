@@ -190,7 +190,8 @@ export default function App() {
   const [zoomRange, setZoomRange] = useState(null);
   const imageCaptureRef = useRef(null);
 
-  const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_reading', false));
+  // AI reading is an internal default (no user toggle). It is only used when local QR/OCR cannot read the document.
+  const aiEnabled = true;
   const [formFields, setFormFields] = useState(null);
   const [activePageMeta, setActivePageMeta] = useState(null);
   const [learnedSiteMap, setLearnedSiteMap] = useState({});
@@ -209,7 +210,6 @@ export default function App() {
   const localFileCacheRef = useRef(new Map());
   const croppedFilesRef = useRef(new Map());
   const rectifiedFilesRef = useRef(new Map());
-  useEffect(() => writePref('fm_ai_reading', aiEnabled), [aiEnabled]);
 
   // Per-customer state (wiped cleanly on Next Customer)
   const [customerFiles, setCustomerFiles] = useState([]); // { id, file, name, isPdf, previewUrl, password }
@@ -1671,7 +1671,7 @@ export default function App() {
     } else if (resp.reason === 'reload_tab') {
       msg = t.fillReloadTab;
     } else if (resp.reason === 'permission_required') {
-      msg = 'Allow access to this site, or click the FormMitra toolbar icon, then fill again.';
+      msg = 'Click the FormMitra toolbar icon on the target tab to allow access, then fill again.';
     } else {
       msg = t.fillNoMatch;
     }
@@ -1741,7 +1741,7 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
       <HeaderBar
-        aiEnabled={aiEnabled}
+        aiEnabled={false}
         lang={lang}
         setLang={setLang}
         t={t}
@@ -1753,16 +1753,6 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
-        {isExtension && <div className="rounded-2xl border border-slate-200 bg-white p-3 text-xs">
-          <button type="button" className="font-bold text-blue-700" onClick={async () => {
-            try {
-              const { requestActiveTabAccess } = await loadTabAutofill();
-              const requested = await requestActiveTabAccess();
-              setSiteAccessNotice(requested ? 'Accept the site-access request in Chrome, then fill again.' : 'Click the FormMitra toolbar icon on the target tab to allow access.');
-            } catch { setSiteAccessNotice('Click the FormMitra toolbar icon on the target tab to allow access.'); }
-          }}>Allow access to this site</button>
-          {siteAccessNotice && <p role="status">{siteAccessNotice}</p>}
-        </div>}
         {/* Safe Service-Worker Update Prompt (Never discards unsaved work!) */}
         {swWaitingWorker && (
           <div className="bg-[#ECFDF5] border border-[#6EE7B7] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1814,21 +1804,6 @@ export default function App() {
         )}
 
         {/* Persistent Upload Bar, File Tray, & 6 Action Switchers */}
-        {activeTool === 'aadhaar' && (
-          <div className="rounded-2xl border border-slate-200 bg-white px-3 py-2">
-            <label className="flex items-center gap-2 text-sm font-bold cursor-pointer">
-              <input type="checkbox" checked={aiEnabled} onChange={e => { cancelJob(); setAiEnabled(e.target.checked); if (activeCustomerFiles.length) runAadhaarPipeline(activeCustomerFiles, null, e.target.checked); }} />
-              {t.aiReadingLabel}
-            </label>
-            <p className="text-xs text-slate-600 mt-1">
-              {aiEnabled && !isExtension && readerStatus === 'unavailable'
-                ? t.readerUnavailableNote
-                : aiEnabled
-                  ? t.aiReadingDisclosure
-                  : t.localReadingDisclosure}
-            </p>
-          </div>
-        )}
         <WorkspaceTop
           t={t}
           activeTool={activeTool}

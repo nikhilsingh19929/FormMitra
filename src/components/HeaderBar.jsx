@@ -83,13 +83,6 @@ export default function HeaderBar({
           </button>
         </div>
       </div>
-
-      <div className="bg-[#F8FAFC]/90 border-t border-black/[0.04] px-3 py-1 text-center">
-        <p className="text-[10px] sm:text-[11px] font-medium text-[#475569] inline-flex items-center justify-center gap-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-          <span>{aiEnabled ? t.cloudPrivacyNote : t.privacyNote}</span>
-        </p>
-      </div>
     </header>
   );
 }
