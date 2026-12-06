@@ -26,6 +26,9 @@ import {
 } from '../utils/whatsappBatchStore';
 import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName, sectionTotalMismatches } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
+import { isFlagOn } from '../config/flags';
+import { validateExtractionV2, VALIDATION_STATUS } from '../validation/validate';
+import { recommendOutputFormat } from '../pipeline/recommendOutput';
 
 const blocksToText = (blocks = []) =>
   blocks
@@ -712,6 +715,40 @@ export default function NoteExcelTool({
                   {ui('Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.', 'कुछ शब्दों का अंग्रेज़ी रूप नहीं है, वे हिंदी में ही डाउनलोड होंगे। Re-Scan दबाएँ या अंग्रेज़ी खुद लिखें।')}
                 </p>
               )}
+              {(isFlagOn('FM_VALIDATOR_V2') || isFlagOn('FM_OUTPUT_RECO')) && (() => {
+                const v2Check = isFlagOn('FM_VALIDATOR_V2')
+                  ? validateExtractionV2({ header, rows, docBlocks, footer, sectionTotals, pageReports, kind: activeMode === 'word' ? 'letter' : 'estimate' })
+                  : null;
+                const reco = isFlagOn('FM_OUTPUT_RECO')
+                  ? recommendOutputFormat({ docKind: activeMode === 'word' ? 'letter' : 'estimate', rows, docBlocks })
+                  : null;
+                const pillClass = v2Check?.status === VALIDATION_STATUS.VERIFIED
+                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+                  : v2Check?.status === VALIDATION_STATUS.WARNING
+                    ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#92400E]'
+                    : 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]';
+                const statusLabel = v2Check?.status === VALIDATION_STATUS.VERIFIED
+                  ? t.validatorVerified
+                  : v2Check?.status === VALIDATION_STATUS.WARNING
+                    ? t.validatorWarning
+                    : v2Check?.status === VALIDATION_STATUS.INCOMPLETE
+                      ? t.validatorIncomplete
+                      : t.validatorUncertain;
+                return (
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
+                    {v2Check && (
+                      <span className={`px-2.5 py-1 rounded-xl border ${pillClass}`}>
+                        {statusLabel} ({v2Check.status})
+                      </span>
+                    )}
+                    {reco && (
+                      <span className="px-2.5 py-1 rounded-xl border border-[#CBD5E1] bg-white text-[#334155]">
+                        {t.recoOutputPrefix} {reco.recommended.toUpperCase()}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <button
                   type="button"

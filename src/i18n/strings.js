@@ -303,6 +303,11 @@ export const STRINGS = {
     readerUnavailableNote: 'Optional remote AI reader is unavailable on this deployment — 100% offline QR & OCR active.',
     mobileShareHint: 'Mobile / Android: Use Camera above or tap Share → FormMitra directly from WhatsApp chats.',
     desktopWaHint: 'Desktop: Add the Chrome Extension to capture WhatsApp Web photos in 1 click.',
+    validatorVerified: 'Verified',
+    validatorWarning: 'Check math / fields',
+    validatorIncomplete: 'Incomplete capture',
+    validatorUncertain: 'Uncertain read',
+    recoOutputPrefix: 'Suggested output:',
   },
   hi: {
     aiReadingLabel: "AI से पढ़ें (वैकल्पिक)",
@@ -608,5 +613,10 @@ export const STRINGS = {
     readerUnavailableNote: 'वैकल्पिक AI रीडर इस साइट पर उपलब्ध नहीं है — 100% लोकल QR और OCR चालू है।',
     mobileShareHint: 'मोबाइल / Android: ऊपर कैमरा दबाएं या WhatsApp फोटो में Share → FormMitra चुनें।',
     desktopWaHint: 'डेस्कटॉप: WhatsApp Web से 1-क्लिक फोटो लेने के लिए Chrome एक्सटेंशन लगाएं।',
+    validatorVerified: 'सत्यापित',
+    validatorWarning: 'गणना / फ़ील्ड जाँचें',
+    validatorIncomplete: 'अधूरा स्कैन',
+    validatorUncertain: 'अस्पष्ट पाठ',
+    recoOutputPrefix: 'सुझावित फ़ॉर्मेट:',
   },
 };

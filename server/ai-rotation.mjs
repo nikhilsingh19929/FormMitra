@@ -64,6 +64,8 @@ const UNIFIED_PROMPT = [
   'If unreadable or conflicting, use kind "unknown" (and explain in document.issues if ID conflict). Return JSON only.',
 ].join('\n');
 
+import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
+
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
   groq: { base: () => 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', jsonMode: true },
@@ -367,6 +369,18 @@ async function runWithRotation(task, env, fetchImpl) {
     return fallback;
   };
 
+  const imageChars = task.images.reduce((n, im) => n + String(im?.data || '').length, 0);
+  const telemetryBase = (r) => ({
+    task: task.name,
+    provider: r.cand.entry.provider,
+    model: r.cand.model,
+    keyId: r.cand.entry.id,
+    ms: Date.now() - r.t0,
+    hedged: r.hedged,
+    images: task.images.length,
+    imageChars,
+  });
+
   const launch = (hedging = false) => {
     if (launched >= maxAttempts) return false;
     const idx = pick(hedging);
@@ -385,8 +399,8 @@ async function runWithRotation(task, env, fetchImpl) {
     pending.set(
       id,
       callProvider(cand.entry, cand.model, task, env, fetchImpl, Math.min(wanted, remaining), controller.signal).then(
-        (data) => ({ id, ok: true, data, cand, label, t0 }),
-        (err) => ({ id, ok: false, err, cand, label, t0 })
+        (data) => ({ id, ok: true, data, cand, label, t0, hedged: hedging }),
+        (err) => ({ id, ok: false, err, cand, label, t0, hedged: hedging })
       )
     );
     return true;
@@ -404,10 +418,14 @@ async function runWithRotation(task, env, fetchImpl) {
     pending.delete(r.id);
     providerOf.delete(r.id);
     if (r.ok) {
+      const abandoned = pending.size; // parallel attempts still running; they may still be billed by the provider
       controller.abort(); // drop slower parallel attempts
       console.log(`[ai-rotation] ${r.label} ok in ${Date.now() - r.t0}ms`);
+      recordAttempt({ ...telemetryBase(r), ok: true }, env);
+      recordRequest({ task: task.name, ok: true, provider: r.cand.entry.provider, attemptsLaunched: launched, abandoned, totalMs: Date.now() - begin, images: task.images.length }, env);
       return { ok: true, status: 200, provider: r.cand.entry.provider, data: r.data };
     }
+    recordAttempt({ ...telemetryBase(r), ok: false, status: r.err.status, reason: shortReason(r.err) }, env);
     state.cooldown.set(isKeyLevel(r.err) ? r.cand.entry.id : `${r.cand.entry.id}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
     tried.push(`${r.cand.entry.id}:${r.err.message}`);
     attempts.push({ provider: r.cand.entry.provider, model: r.cand.model, reason: shortReason(r.err) });
@@ -415,6 +433,7 @@ async function runWithRotation(task, env, fetchImpl) {
     if (!pending.size) launch();
   }
   console.warn('[ai-rotation] all attempts failed:', tried.join(' | ') || 'every key cooling down');
+  recordRequest({ task: task.name, ok: false, provider: '', attemptsLaunched: launched, abandoned: 0, totalMs: Date.now() - begin, images: task.images.length }, env);
   return { ok: false, status: 503, error: 'AI reader is busy, please try again shortly', attempts };
 }
 

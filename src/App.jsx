@@ -27,6 +27,8 @@ import {
   expireCustomerData,
   wipeActiveCustomerData,
   getCustomerGeneration,
+  getCachedOcrResult,
+  saveCachedOcrResult,
 } from './utils/whatsappBatchStore';
 import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
@@ -37,6 +39,9 @@ const loadTabAutofill = () => import('./utils/tabAutofill');
 import { resolveUnknownFormLabels, saveCachedSiteFieldMap } from './utils/nanoFieldMapper';
 import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithConfidenceGate } from './utils/documentReader';
 import { classifyDocument } from './utils/classifyDocument';
+import { isFlagOn } from './config/flags';
+import { classifyPageV2 } from './pipeline/classifyV2';
+import { buildUnifiedCacheKey } from './pipeline/cache';
 import { detectDualCardRegions } from './utils/docPrep';
 import {
   parseWhatsAppTextPacket,
@@ -216,6 +221,7 @@ export default function App() {
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
   const unifiedCacheRef = useRef(new Map());
+  const shadowTelemetryRef = useRef([]);
   const classificationCacheRef = useRef(new Map());
   const precomputedNoteByEntryRef = useRef({});
   const localFileCacheRef = useRef(new Map());
@@ -1422,6 +1428,33 @@ export default function App() {
             }
 
             const classCacheKey = entry.contentHash || entry.id;
+            const unifiedPersistKey = isFlagOn('FM_CACHE_V2')
+              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto' })
+              : null;
+            const persistedUnified = unifiedPersistKey && !forceFresh
+              ? await getCachedOcrResult(unifiedPersistKey).catch(() => null)
+              : null;
+            if (persistedUnified) {
+              unifiedCacheRef.current.set(entry.id, persistedUnified);
+            }
+            const readUnifiedCached = async (pg) => {
+              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+              const out = await readUnifiedVisionDocument(pg, {
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                token: '',
+                maxDim: 1600,
+                quality: 0.85,
+                timeoutMs: 26_000,
+                forceFresh,
+                signal: controller.signal,
+                cache: unifiedCacheRef.current,
+                cacheKey: entry.id,
+              });
+              if (unifiedPersistKey && out && out.family && out.family !== 'unknown') {
+                saveCachedOcrResult(unifiedPersistKey, out).catch(() => {});
+              }
+              return out;
+            };
             const qr = await extractAadhaarFromCanvases(rawCanvases.canvases);
             if (jobIdRef.current !== myJobId) {
               rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
@@ -1436,7 +1469,17 @@ export default function App() {
               docRes = { ...qr, docType: 'aadhaar', format: t.qrReadLabel };
             } else if (rawCanvases.digitalText && rawCanvases.digitalText.trim().length >= 30) {
               const gate = await routeWithConfidenceGate({
-                classifyInput: { text: rawCanvases.digitalText },
+                classifyInput: {
+                  text: rawCanvases.digitalText,
+                  ...(isFlagOn('FM_CLASSIFIER_V2') || isFlagOn('FM_SHADOW')
+                    ? {
+                        imageStats: {
+                          isRuled: Boolean(latestInputQuality?.isRuled),
+                          handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
+                        },
+                      }
+                    : {}),
+                },
                 classificationCache: classificationCacheRef.current,
                 cacheKey: classCacheKey,
                 forceFresh,
@@ -1445,18 +1488,21 @@ export default function App() {
                 signal: controller.signal,
                 onClassified: (cls) => {
                   if (jobIdRef.current === myJobId) setDetectedKindInfo({ kind: cls.kind, family: cls.family });
+                  if (isFlagOn('FM_SHADOW')) {
+                    const shadowCls = classifyPageV2({
+                      text: rawCanvases.digitalText,
+                      isRuled: Boolean(latestInputQuality?.isRuled),
+                      handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
+                    });
+                    shadowTelemetryRef.current = shadowTelemetryRef.current.slice(-19).concat([{
+                      legacyKind: cls.kind,
+                      v2Kind: shadowCls.docType,
+                      match: cls.family === shadowCls.family,
+                      ts: Date.now(),
+                    }]);
+                  }
                 },
-                readUnified: (pg) => readUnifiedVisionDocument(pg, {
-                  endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
-                  token: '',
-                  maxDim: 1600,
-                  quality: 0.85,
-                  timeoutMs: 26_000,
-                  forceFresh,
-                  signal: controller.signal,
-                  cache: unifiedCacheRef.current,
-                  cacheKey: entry.id,
-                }),
+                readUnified: readUnifiedCached,
               });
               entryClassifications.push({ id: entry.id, ...gate.classification });
               if (gate.unified?.family === 'id' && gate.unified?.document) {
@@ -1469,6 +1515,39 @@ export default function App() {
               } else if (gate.classification.family === 'id' || gate.classification.family === 'unknown') {
                 const parsedDigital = parseAadhaarOcrText(rawCanvases.digitalText, {});
                 docRes = { ...parsedDigital, format: 'Digital PDF Text', ...(gate.readerNotice ? { readerNotice: gate.readerNotice } : {}) };
+              }
+            } else if (
+              isFlagOn('FM_PERF_V2') &&
+              (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
+            ) {
+              // D3: Ruled/handwritten sheet skips redundant pre-AI Tesseract OCR loop and goes directly to AI unified read
+              const unifiedHandwritten = await readUnifiedCached(rawCanvases.canvases.slice(0, 4));
+              if (unifiedHandwritten?.family === 'id' && unifiedHandwritten?.document) {
+                setReaderStatus('available');
+                entryClassifications.push({ id: entry.id, kind: unifiedHandwritten.kind || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });
+                setDetectedKindInfo({ kind: unifiedHandwritten.kind || 'aadhaar', family: 'id' });
+                docRes = unifiedHandwritten.document;
+              } else if (unifiedHandwritten?.family === 'note_excel' && unifiedHandwritten?.note) {
+                setReaderStatus('available');
+                entryClassifications.push({ id: entry.id, kind: unifiedHandwritten.kind || 'note', family: 'note_excel', confidence: 0.9, needsAi: false });
+                setDetectedKindInfo({ kind: unifiedHandwritten.kind || 'note', family: 'note_excel' });
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  precomputedAi: { ...unifiedHandwritten.note, provider: unifiedHandwritten.provider },
+                  croppedPreviewUrl: origUrl,
+                };
+              } else {
+                const ocrFallback = await runSinglePageOcrPass(
+                  rawCanvases.canvases,
+                  (pct) => { if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct })); },
+                  () => jobIdRef.current !== myJobId,
+                  { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }
+                );
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  precomputedOcr: ocrFallback,
+                  croppedPreviewUrl: ocrFallback.cropPreviewUrl || origUrl,
+                };
+                entryClassifications.push({ id: entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
+                setDetectedKindInfo({ kind: 'note', family: 'note_excel' });
               }
             } else {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aadhaarOcrRunning }));
@@ -1487,7 +1566,16 @@ export default function App() {
                   text: ocrPass.text,
                   words: ocrPass.words,
                   ocrConfidence: ocrPass.avgConfidence,
-                  imageStats: { width: ocrPass.pageWidth, height: ocrPass.pageHeight },
+                  imageStats: {
+                    width: ocrPass.pageWidth,
+                    height: ocrPass.pageHeight,
+                    ...(isFlagOn('FM_CLASSIFIER_V2') || isFlagOn('FM_SHADOW')
+                      ? {
+                          isRuled: Boolean(latestInputQuality?.isRuled),
+                          handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
+                        }
+                      : {}),
+                  },
                 },
                 classificationCache: classificationCacheRef.current,
                 cacheKey: classCacheKey,
@@ -1497,21 +1585,22 @@ export default function App() {
                 signal: controller.signal,
                 onClassified: (cls) => {
                   if (jobIdRef.current === myJobId) setDetectedKindInfo({ kind: cls.kind, family: cls.family });
+                  if (isFlagOn('FM_SHADOW')) {
+                    const shadowCls = classifyPageV2({
+                      text: ocrPass.text,
+                      ocrConfidence: ocrPass.avgConfidence,
+                      isRuled: Boolean(latestInputQuality?.isRuled),
+                      handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
+                    });
+                    shadowTelemetryRef.current = shadowTelemetryRef.current.slice(-19).concat([{
+                      legacyKind: cls.kind,
+                      v2Kind: shadowCls.docType,
+                      match: cls.family === shadowCls.family,
+                      ts: Date.now(),
+                    }]);
+                  }
                 },
-                readUnified: (pg) => {
-                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
-                  return readUnifiedVisionDocument(pg, {
-                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
-                    token: '',
-                    maxDim: 1600,
-                    quality: 0.85,
-                    timeoutMs: 26_000,
-                    forceFresh,
-                    signal: controller.signal,
-                    cache: unifiedCacheRef.current,
-                    cacheKey: entry.id,
-                  });
-                },
+                readUnified: readUnifiedCached,
               });
               entryClassifications.push({ id: entry.id, ...gate.classification });
               if (gate.unified?.family === 'id' && gate.unified?.document) {

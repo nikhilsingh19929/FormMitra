@@ -2,6 +2,8 @@ import { createWorker } from 'tesseract.js';
 import { prepareDocument, prepareDocumentAsync, rotateCanvas90 } from './docPrep.js';
 import { lookupIndianPincode, lookupIndianPincodeDetails, resolveDistrictWithPincode, restoreAddressAreaWithPincode } from './indianPincode.js';
 import { partitionHouseholdDocs } from '../core/customerPacket.js';
+import { isFlagOn } from '../config/flags.js';
+import { fastOrientationCheck } from '../pipeline/preprocessV2.js';
 
 const INDIAN_STATES = [
   'Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh',
@@ -1703,7 +1705,7 @@ function scoreIndianIdOcrText(text = '') {
   return score;
 }
 
-async function recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort) {
+async function recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort, orientOpts = {}) {
   const runAtDeg = async (deg) => {
     const rotated = deg === 0 ? cardCanvas : rotateCanvas90(cardCanvas, deg);
     const enhanced = preprocessForXeroxOcr(rotated);
@@ -1717,6 +1719,14 @@ async function recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort) {
   };
 
   let best = await runAtDeg(0);
+  if (isFlagOn('FM_PREPROCESS_V2', orientOpts?.flags) && orientOpts?.family && orientOpts.family !== 'id') {
+    const orientPlan = fastOrientationCheck({
+      width: cardCanvas.width || 0,
+      height: cardCanvas.height || 0,
+      family: orientOpts.family,
+    });
+    if (orientPlan.skipMultiPassOcr) return best;
+  }
   if (best.score >= 45 || shouldAbort?.()) {
     return best;
   }
@@ -1802,7 +1812,10 @@ export async function runSinglePageOcrPass(canvases, onProgress, shouldAbort, op
         pageText = res?.data?.text || '';
         data = res?.data || null;
       } else {
-        const orientRes = await recognizeCanvasBestOrientation(worker, rawCanvas, shouldAbort);
+        const orientRes = await recognizeCanvasBestOrientation(worker, rawCanvas, shouldAbort, {
+          family: options?.family,
+          flags: options?.flags,
+        });
         pageText = orientRes.text || '';
         data = orientRes.data;
         enhancedWidth = orientRes.enhancedWidth;

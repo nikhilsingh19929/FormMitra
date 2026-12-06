@@ -10,6 +10,8 @@ import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
 import { cleanDate, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
+import { isFlagOn } from '../config/flags.js';
+import { validateExtractionV2 } from '../validation/validate.js';
 
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
@@ -618,14 +620,15 @@ async function callAiReaderOnce(images, signal, lastSection) {
  * rotates across providers / keys / models.
  * `rows[].pageIdx` is the 0-based position in `canvases`.
  */
-async function runOptInAiTableReader(canvases, signal, lastSection = '') {
+async function runOptInAiTableReader(canvases, signal, lastSection = '', readerOpts = {}) {
   const list = Array.isArray(canvases) ? canvases : [canvases];
   let images = list.map((c) => canvasToBase64Jpeg(c, 1600, 0.85));
   if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1300, 0.78));
 
+  const maxAttempts = isFlagOn('FM_PERF_V2', readerOpts?.flags) ? 1 : 3;
   let reply = null;
   let lastErr = null;
-  for (let attempt = 0; attempt < 3 && !reply; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts && !reply; attempt++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
       const r = await callAiReaderOnce(images, signal, lastSection);
@@ -638,7 +641,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '') {
       lastErr = err;
       // Our own hourly cap or a rejected request will not get better by retrying.
       if (err.limited || err.status === 400 || err.status === 403) break;
-      if (attempt < 2) await wait(1500 * (attempt + 1), signal);
+      if (attempt + 1 < maxAttempts) await wait(1500 * (attempt + 1), signal);
     }
   }
   if (!reply) throw lastErr || new Error('AI reader failed');
@@ -826,13 +829,22 @@ function buildPositionedLinesFromPrecomputedOcr(precomputedOcr, pageNum, pageWid
   return out;
 }
 
-function formatPrecomputedAiNote(aiRes, pageNum, croppedPreviewUrl = '') {
-  const rowsRaw = Array.isArray(aiRes?.rows) ? aiRes.rows : [];
-  const paragraphsRaw = Array.isArray(aiRes?.paragraphs) ? aiRes.paragraphs : [];
-  const paragraphs = paragraphsRaw
-    .map((x) => ({ pageIdx: 0, text: String(x?.text ?? x ?? '').trim() }))
+export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = '', opts = {}) {
+  const perfV2 = isFlagOn('FM_PERF_V2', opts?.flags);
+  const targetPage = opts?.targetPdfPage != null ? Number(opts.targetPdfPage) : null;
+  const rowsAll = Array.isArray(aiRes?.rows) ? aiRes.rows : [];
+  const paragraphsAll = (Array.isArray(aiRes?.paragraphs) ? aiRes.paragraphs : [])
+    .map((x) => ({ pageIdx: 0, page: Number(x?.page) || 1, text: String(x?.text ?? x ?? '').trim() }))
     .filter((x) => x.text);
-  const isLetter = aiRes?.kind === 'letter' || (paragraphs.length > 0 && !rowsRaw.length);
+
+  const rowsRaw = perfV2 && targetPage != null
+    ? rowsAll.filter((r) => Number(r?.page || 1) === targetPage)
+    : rowsAll;
+  const paragraphs = perfV2 && targetPage != null
+    ? paragraphsAll.filter((p) => p.page === targetPage)
+    : paragraphsAll;
+
+  const isLetter = aiRes?.kind === 'letter' || (paragraphsAll.length > 0 && !rowsAll.length);
 
   const rowsWithCrops = stitchSections(
     (isLetter ? [] : rowsRaw).map((r, i) => {
@@ -906,10 +918,10 @@ function formatPrecomputedAiNote(aiRes, pageNum, croppedPreviewUrl = '') {
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, croppedPreviewUrl: passedPreviewUrl = '' } = options;
+  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, croppedPreviewUrl: passedPreviewUrl = '', targetPdfPage = null, flags = null } = options;
 
   if (precomputedAi) {
-    return formatPrecomputedAiNote(precomputedAi, pageNum, passedPreviewUrl || precomputedOcr?.cropPreviewUrl || '');
+    return formatPrecomputedAiNote(precomputedAi, pageNum, passedPreviewUrl || precomputedOcr?.cropPreviewUrl || '', { targetPdfPage, flags });
   }
 
   if (precomputedOcr) {
@@ -958,7 +970,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
   const readWithAi = async () => {
     onProgress?.(`Page ${pageNum}: reading with AI…`);
     try {
-      const aiRes = await runOptInAiTableReader(cleanCanvas, signal);
+      const aiRes = await runOptInAiTableReader(cleanCanvas, signal, '', { flags });
       const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
@@ -1288,7 +1300,9 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
           } else {
             const entryPre = precomputedByEntryId?.[entry.id];
             const pagePreOcr = entryPre?.pages?.[dp.pageNum - 1] || (dp.pageNum === 1 ? entryPre?.precomputedOcr : null);
-            const pagePreAi = dp.pageNum === 1 ? entryPre?.precomputedAi : null;
+            const perfV2 = isFlagOn('FM_PERF_V2', options?.flags);
+            const hasMultiPageUnified = Boolean(perfV2 && entryPre?.precomputedAi && dp.pageNum <= 4);
+            const pagePreAi = (dp.pageNum === 1 || hasMultiPageUnified) ? entryPre?.precomputedAi : null;
             let res;
             if (pagePreAi || pagePreOcr) {
               previewCanvas.width = 0;
@@ -1301,6 +1315,8 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
                 pageNum: globalPage,
                 precomputedOcr: pagePreOcr || null,
                 precomputedAi: pagePreAi || null,
+                targetPdfPage: perfV2 ? dp.pageNum : null,
+                flags: options?.flags || null,
                 croppedPreviewUrl: entryPre?.croppedPreviewUrl || pagePreviews[globalPage] || '',
               });
             } else {
@@ -1432,8 +1448,8 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
   const renumberedRows = stitchSections(allRows).map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
   const meta = mergePageMeta(pageMetas);
   const totals = validateTableTotals(renumberedRows, meta.footer);
-
-  return {
+  const docKind = renumberedRows.length === 0 && allBlocks.some((b) => b.type === 'paragraph') ? 'letter' : 'table';
+  const out = {
     header: meta.header,
     rows: renumberedRows,
     docBlocks: allBlocks,
@@ -1444,6 +1460,18 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     sectionTotals,
     croppedPreviewUrl: pagePreviews[1] || '',
     usedAi: pageAcc.usedAiAny,
-    kind: renumberedRows.length === 0 && allBlocks.some((b) => b.type === 'paragraph') ? 'letter' : 'table',
+    kind: docKind,
   };
+  if (isFlagOn('FM_VALIDATOR_V2', options?.flags)) {
+    out.validationV2 = validateExtractionV2({
+      header: out.header,
+      rows: out.rows,
+      docBlocks: out.docBlocks,
+      footer: out.footer,
+      sectionTotals: out.sectionTotals,
+      pageReports: out.pageReports,
+      kind: out.kind,
+    });
+  }
+  return out;
 }
