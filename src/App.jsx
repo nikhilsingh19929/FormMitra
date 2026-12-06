@@ -1528,10 +1528,15 @@ export default function App() {
               }
             } else if (
               isFlagOn('FM_PERF_V2') &&
-              (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
+              (activeTool === 'note_excel' || latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
             ) {
-              // D3: Ruled/handwritten sheet skips redundant pre-AI Tesseract OCR loop and goes directly to AI unified read
-              const unifiedHandwritten = await readUnifiedCached(rawCanvases.canvases.slice(0, 4));
+              // Skip slow mobile pre-AI Tesseract loop: invoke high-accuracy unified AI directly (~4-7s) and only run local OCR if AI fails.
+              let unifiedHandwritten = null;
+              try {
+                unifiedHandwritten = await readUnifiedCached(rawCanvases.canvases.slice(0, 4));
+              } catch {
+                unifiedHandwritten = null;
+              }
               if (unifiedHandwritten?.family === 'id' && unifiedHandwritten?.document) {
                 setReaderStatus('available');
                 entryClassifications.push({ id: entry.id, kind: unifiedHandwritten.kind || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });

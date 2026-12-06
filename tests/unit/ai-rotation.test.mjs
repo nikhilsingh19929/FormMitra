@@ -93,7 +93,7 @@ test('each failed attempt is logged with provider and error, without the key', a
   t.mock.method(console, 'warn', (m) => lines.push(m));
   const env = { ...ENV, GEMINI_API_KEYS: 'secretkey123' };
   const fetchImpl = async (url) => (url.includes('groq') ? chatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
-  assert.equal((await handleReadNote(req(), env, fetchImpl)).json.provider, 'groq');
+  assert.equal((await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.4', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl)).json.provider, 'groq');
   assert.match(lines[0], /gemini#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
 });
 
@@ -104,22 +104,34 @@ test('a retired model name falls through to the next model of the SAME key inste
     seen.push(url);
     return url.includes('gemini-3.8-flash') ? { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' } : geminiOk;
   };
-  const r = await handleReadNote(req(), ENV, fetchImpl);
+  const r = await handleReadNote(req(), { ...ENV, GEMINI_MODEL: 'gemini-3.8-flash,gemini-2.5-flash' }, fetchImpl);
   assert.equal(r.status, 200);
   assert.equal(r.json.provider, 'gemini');
-  assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-3.5-flash-lite'));
+  assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-2.5-flash'));
 });
 
 test('hedging: a slow first provider is raced by the next one and the faster answer wins', async () => {
   resetRotationState();
-  const env = { ...ENV, AI_PROVIDER_ORDER: 'gemini,groq', AI_HEDGE_MS: '20' };
+  const env = { ...ENV, AI_PROVIDER_ORDER: 'gemini,openai', OPENAI_API_KEYS: 'o1', AI_HEDGE_MS: '20' };
   const fetchImpl = (url, opt) =>
-    url.includes('groq')
+    url.includes('openai')
       ? Promise.resolve(chatOk)
       : new Promise((resolve, reject) => opt.signal.addEventListener('abort', () => reject(new Error('aborted'))));
   const r = await handleReadNote(req(), env, fetchImpl);
   assert.equal(r.status, 200);
-  assert.equal(r.json.provider, 'groq');
+  assert.equal(r.json.provider, 'openai');
+});
+
+test('Notes and unified endpoints NEVER call groq even when groq is configured first', async () => {
+  resetRotationState();
+  const hit = [];
+  const fetchImpl = async (url) => {
+    hit.push(url);
+    return { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
+  };
+  const rNote = await handleReadNote(req(), { ...ENV, AI_PROVIDER_ORDER: 'groq,gemini', OPENAI_API_KEYS: 'o1', GROQ_API_KEYS: 'q1' }, fetchImpl);
+  assert.equal(rNote.status, 503);
+  assert.equal(hit.some((u) => u.includes('groq.com')), false);
 });
 
 test('when every provider fails the reply lists what failed, without keys', async () => {

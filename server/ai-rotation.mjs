@@ -88,7 +88,10 @@ const ENV_KEYS = {
   cloudflare: ['CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_API_TOKEN'],
 };
 
-const DEFAULT_ORDER = 'gemini,openrouter,groq,sambanova,nvidia,cloudflare,openai';
+const DEFAULT_ORDER = 'gemini,openrouter,openai,nvidia,groq,sambanova,cloudflare';
+// High-accuracy vision providers ONLY for Note -> Excel and unified auto-route.
+// Fast / smaller vision models (groq, sambanova, cloudflare) are reserved for non-note tasks or explicit document fallback.
+const HIGH_ACCURACY_NOTE_PROVIDERS = new Set(['gemini', 'openrouter', 'openai', 'nvidia']);
 const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
 
 export function resetRotationState() {
@@ -103,11 +106,12 @@ function splitList(v) {
   return String(v || '').split(/[,\s]+/).map((x) => x.trim()).filter(Boolean);
 }
 
-export function buildPool(env = process.env) {
+export function buildPool(env = process.env, allowedProviders = null) {
   const order = splitList(env.AI_PROVIDER_ORDER || DEFAULT_ORDER).map((p) => p.toLowerCase());
   const pool = [];
   for (const provider of order) {
     if (!ENV_KEYS[provider]) continue;
+    if (allowedProviders && !allowedProviders.has(provider)) continue;
     if (provider === 'cloudflare' && !env.CLOUDFLARE_ACCOUNT_ID) continue;
     const keys = ENV_KEYS[provider].flatMap((name) => splitList(env[name]));
     [...new Set(keys)].forEach((key, i) => pool.push({ provider, key, id: `${provider}#${i + 1}` }));
@@ -115,7 +119,7 @@ export function buildPool(env = process.env) {
   return pool;
 }
 
-const MODEL_FALLBACKS = { gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] };
+const MODEL_FALLBACKS = { gemini: ['gemini-2.5-flash', 'gemini-2.0-flash'] };
 
 /** Models tried (in order) for one key. `<PROVIDER>_MODEL` may hold one name or a comma separated list. */
 function modelsFor(provider, env) {
@@ -251,11 +255,8 @@ async function callProvider(entry, model, task, env, fetchImpl, timeoutMs, outer
     headers = { 'Content-Type': 'application/json', 'x-goog-api-key': entry.key };
     body = {
       contents: [{ parts: [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))] }],
-      // Gemini 3.x models think by default and reject thinkingBudget:0 on some tiers, so only the older 2.5 line gets it.
-      // Thinking tokens count toward maxOutputTokens, so 3.x gets extra headroom to avoid truncated JSON.
-      generationConfig: model.startsWith('gemini-2.5')
-        ? { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192, thinkingConfig: { thinkingBudget: 0 } }
-        : { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
+      // Keep Gemini's default thinking budget intact for high-accuracy handwriting/table extraction.
+      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
     };
   } else {
     const cfg = OPENAI_COMPAT[entry.provider];
@@ -328,7 +329,7 @@ function hedgeTimer(ms) {
  *   first valid answer wins, so one slow provider no longer costs the whole timeout.
  */
 async function runWithRotation(task, env, fetchImpl) {
-  const pool = buildPool(env);
+  const pool = buildPool(env, task.allowedProviders || null);
   if (!pool.length) return { ok: false, status: 503, error: 'AI reader is not configured' };
   const mode = (env.AI_ROTATION || 'failover').toLowerCase();
   const begin = Date.now();
@@ -505,12 +506,13 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
   const extra = Math.max(0, list.length - 1);
   return runWithRotation({
     name: 'note',
+    allowedProviders: HIGH_ACCURACY_NOTE_PROVIDERS,
     prompt: buildNotePrompt(list.length, lastSection),
     images: list,
     parse: parseModelJson,
-    timeoutMs: 14_000 + extra * 6_000,
-    geminiTimeoutMs: 35_000 + extra * 6_000,
-    hedgeMs: 14_000,
+    timeoutMs: 22_000 + extra * 6_000,
+    geminiTimeoutMs: 42_000 + extra * 6_000,
+    hedgeMs: 28_000,
     deadlineMs: 55_000,
   }, env, fetchImpl);
 }
@@ -531,12 +533,13 @@ export function readDocumentWithRotation(images, env = process.env, fetchImpl = 
 export function readUnifiedWithRotation(images, env = process.env, fetchImpl = fetch) {
   return runWithRotation({
     name: 'unified',
+    allowedProviders: HIGH_ACCURACY_NOTE_PROVIDERS,
     prompt: UNIFIED_PROMPT,
     images,
     parse: parseUnifiedDocumentJson,
-    hedgeMs: 12_000,
-    timeoutMs: 18_000,
-    geminiTimeoutMs: 35_000,
+    hedgeMs: 24_000,
+    timeoutMs: 22_000,
+    geminiTimeoutMs: 38_000,
     deadlineMs: 52_000,
   }, env, fetchImpl);
 }

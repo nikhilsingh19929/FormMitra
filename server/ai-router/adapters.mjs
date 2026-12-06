@@ -30,10 +30,16 @@ function splitKeys(val) {
 }
 
 export function buildProviderPoolV2(env = process.env, opts = {}) {
-  const order = String(env.AI_PROVIDER_ORDER || 'gemini,openai,groq,openrouter,sambanova,nvidia,cloudflare')
+  const mode = String(opts.mode || 'note').toLowerCase();
+  const noteOnlyHighAccuracy = mode === 'note' || mode === 'auto';
+  const defaultOrder = noteOnlyHighAccuracy
+    ? 'gemini,openrouter,openai,nvidia'
+    : 'gemini,openrouter,openai,groq,sambanova,nvidia,cloudflare';
+  const highAccuracyAllow = new Set(['gemini', 'openrouter', 'openai', 'nvidia']);
+  const order = String(env.AI_PROVIDER_ORDER || defaultOrder)
     .split(',')
     .map((s) => s.trim().toLowerCase())
-    .filter((p) => p in PROVIDER_CAPABILITIES);
+    .filter((p) => (p in PROVIDER_CAPABILITIES) && (!noteOnlyHighAccuracy || highAccuracyAllow.has(p)));
 
   const requireStructured = Boolean(opts.requireStructured);
   const pool = [];

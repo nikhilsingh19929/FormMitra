@@ -57,7 +57,7 @@ export async function routeAiRequest({
     return { ok: false, errorCode: 'bad_request', message: 'images array required', attemptCount: 0, latencyMs: 0, failedAttempts: [] };
   }
 
-  const allEntries = buildProviderPoolV2(env, { requireStructured });
+  const allEntries = buildProviderPoolV2(env, { mode, requireStructured });
   const candidates = allEntries.filter((e) => healthStore.isAvailable(e.slotId));
 
   if (candidates.length === 0) {
