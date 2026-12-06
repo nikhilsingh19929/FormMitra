@@ -618,7 +618,7 @@ export default function App() {
 
   const openCamera = async (fallbackNativePicker) => {
     setJob((j) => ({ ...j, error: '' }));
-    cameraTargetRef.current = autoRouteRef.current ? 'aadhaar' : activeTool;
+    cameraTargetRef.current = autoRouteRef.current ? null : activeTool;
     setCameraShots([]);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -724,7 +724,7 @@ export default function App() {
     for (let i = 0; i < 100 && pendingShotsRef.current > 0; i++) await new Promise((r) => setTimeout(r, 30));
     await intakeQueueRef.current;
     const tray = customerFilesRef.current;
-    if (tray.length) runSelectedAction(cameraTargetRef.current, tray);
+    if (tray.length) runSelectedAction(cameraTargetRef.current || 'aadhaar', tray);
   };
 
   /**
@@ -743,8 +743,9 @@ export default function App() {
 
   const intakeFilesNow = async (valid, opts = {}) => {
 
-    const targetTool = opts.targetTool || (autoRouteRef.current ? 'aadhaar' : activeTool);
-    if (autoRouteRef.current && targetTool === 'aadhaar') autoRouteIntakeRef.current = true;
+    const isAutoRouting = Boolean(!opts.targetTool && autoRouteRef.current);
+    const targetTool = opts.targetTool || (isAutoRouting ? 'aadhaar' : activeTool);
+    if (isAutoRouting) autoRouteIntakeRef.current = true;
     const selectOnly = Boolean(opts.selectOnly);
     const source = opts.source || 'local';
     if (clearingCustomerRef.current || customerStorageError) return;
@@ -793,7 +794,7 @@ export default function App() {
     setSelectedFileIds(nextSelectedIds);
     const isSilentAutoRoute = Boolean(autoRouteIntakeRef.current && activeTool === 'note_excel' && !opts.targetTool);
     if (targetTool !== activeTool && !isSilentAutoRoute) setActiveTool(targetTool);
-    if (targetTool !== 'scanner' && isFullTabScanner) setIsFullTabScanner(false);
+    if (targetTool !== 'scanner' && isFullTabScanner && !isSilentAutoRoute) setIsFullTabScanner(false);
 
     // Selecting WA Scan and uploading MUST populate Scanner batch immediately
     if (targetTool === 'scanner') {
@@ -837,7 +838,7 @@ export default function App() {
     runSelectedAction(targetTool, targetedEntries.length ? targetedEntries : nextTray);
   };
 
-  const handleIncomingFiles = (fileList) => intakeFiles(fileList, { targetTool: autoRouteRef.current ? 'aadhaar' : activeTool, source: 'upload' });
+  const handleIncomingFiles = (fileList) => intakeFiles(fileList, { ...(autoRouteRef.current ? {} : { targetTool: activeTool }), source: 'upload' });
 
   const handleToggleSelectFile = (fileId) => {
     setSelectedFileIds((prev) => {
@@ -1783,12 +1784,7 @@ export default function App() {
               idFileIds: idEntries.map((c) => c.id),
               noteFileIds: noteEntries.map((c) => c.id),
             });
-            setActiveTool('aadhaar');
-          } else if (idEntries.length > 0 && noteEntries.length === 0) {
-            setActiveTool('aadhaar');
           } else if (idEntries.length === 0 && noteEntries.length > 0) {
-            setActiveTool('note_excel');
-            setNoteTriggerKey((k) => k + 1);
             setRouteNotice({ to: 'note_excel', kind: noteEntries[0].kind });
           }
         }
@@ -1873,10 +1869,14 @@ export default function App() {
         (['birth_certificate', 'passing_certificate'].includes(d.docType) ||
           d.aadhaarNumber || d.panNumber || d.passportNumber || d.maskedAadhaar || (d.dob && d.name));
       const anyIdFound = hasIdentity(finalData) || latestPerEntryDocs.some(hasIdentity);
-      if (shouldAutoRoute && autoRouteRef.current && !anyIdFound && !isMixedAutoBatch) {
-        setActiveTool('note_excel');
-        setNoteTriggerKey((k) => k + 1);
-        setRouteNotice({ to: 'note_excel' });
+      if (shouldAutoRoute && autoRouteRef.current) {
+        if ((anyIdFound || isMixedAutoBatch) && activeTool !== 'aadhaar') {
+          setActiveTool('aadhaar');
+        } else if (!anyIdFound && !isMixedAutoBatch) {
+          setActiveTool('note_excel');
+          setNoteTriggerKey((k) => k + 1);
+          setRouteNotice({ to: 'note_excel' });
+        }
       }
     } catch (err) {
       if (err?.name === 'AbortError' || err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
