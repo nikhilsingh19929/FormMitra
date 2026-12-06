@@ -68,10 +68,10 @@ import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
 
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
-  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', jsonMode: true },
-  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-3.8-flash' },
+  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct', jsonMode: true },
+  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
   nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
-  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'gemma-4-31B-it' },
+  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-3.2-11B-Vision-Instruct' },
   cloudflare: {
     base: (env) => `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID || '')}/ai/v1`,
     model: '@cf/meta/llama-3.2-11b-vision-instruct',
@@ -351,10 +351,15 @@ async function runWithRotation(task, env, fetchImpl) {
   const tried = [];
   const attempts = [];
   let launched = 0;
+  let deadModelSkips = 0;
 
   const isCooled = ({ entry, model }) => {
     const now = Date.now();
-    return (state.cooldown.get(entry.id) || 0) > now || (state.cooldown.get(`${entry.id}@${model}`) || 0) > now;
+    return (
+      (state.cooldown.get(entry.id) || 0) > now ||
+      (state.cooldown.get(`${entry.id}@${model}`) || 0) > now ||
+      (state.cooldown.get(`${entry.provider}@${model}`) || 0) > now
+    );
   };
 
   // A hedge prefers a provider that is not already running, so a slow provider is really raced by another one.
@@ -427,6 +432,14 @@ async function runWithRotation(task, env, fetchImpl) {
     }
     recordAttempt({ ...telemetryBase(r), ok: false, status: r.err.status, reason: shortReason(r.err) }, env);
     state.cooldown.set(isKeyLevel(r.err) ? r.cand.entry.id : `${r.cand.entry.id}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
+    if (r.err.status === 404) {
+      // Cache dead/retired model name provider-wide and do not burn a limited attempt slot on it.
+      state.cooldown.set(`${r.cand.entry.provider}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
+      if (deadModelSkips < 4 && launched > 0) {
+        deadModelSkips += 1;
+        launched -= 1;
+      }
+    }
     tried.push(`${r.cand.entry.id}:${r.err.message}`);
     attempts.push({ provider: r.cand.entry.provider, model: r.cand.model, reason: shortReason(r.err) });
     console.warn(`[ai-rotation] ${r.label} failed after ${Date.now() - r.t0}ms: ${r.err.message}`);
@@ -439,7 +452,15 @@ async function runWithRotation(task, env, fetchImpl) {
 
 function allowedOrigins(env) {
   const list = splitList(env.FORMMITRA_APP_ORIGIN).map((o) => o.replace(/\/$/, ''));
-  if (env.FORMMITRA_EXTENSION_ID) list.push(`chrome-extension://${env.FORMMITRA_EXTENSION_ID}`);
+  for (const host of [env.VERCEL_URL, env.VERCEL_BRANCH_URL, env.VERCEL_PROJECT_PRODUCTION_URL]) {
+    if (host && list.length > 0) {
+      const clean = String(host).trim().replace(/^https?:\/\//, '').replace(/\/$/, '');
+      if (clean) list.push(`https://${clean}`);
+    }
+  }
+  for (const extId of splitList(env.FORMMITRA_EXTENSION_ID)) {
+    list.push(extId.startsWith('chrome-extension://') ? extId : `chrome-extension://${extId}`);
+  }
   return list;
 }
 
@@ -493,9 +514,10 @@ export function readDocumentWithRotation(images, env = process.env, fetchImpl = 
     prompt: DOC_PROMPT,
     images,
     parse: parseDocumentJson,
-    hedgeMs: 7_000,
-    timeoutMs: 14_000,
-    deadlineMs: 22_000,
+    hedgeMs: 8_000,
+    timeoutMs: 16_000,
+    geminiTimeoutMs: 26_000,
+    deadlineMs: 42_000,
   }, env, fetchImpl);
 }
 
@@ -505,9 +527,10 @@ export function readUnifiedWithRotation(images, env = process.env, fetchImpl = f
     prompt: UNIFIED_PROMPT,
     images,
     parse: parseUnifiedDocumentJson,
-    hedgeMs: 7_000,
-    timeoutMs: 14_000,
-    deadlineMs: 22_000,
+    hedgeMs: 12_000,
+    timeoutMs: 18_000,
+    geminiTimeoutMs: 35_000,
+    deadlineMs: 52_000,
   }, env, fetchImpl);
 }
 

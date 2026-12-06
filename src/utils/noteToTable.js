@@ -625,7 +625,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
   let images = list.map((c) => canvasToBase64Jpeg(c, 1600, 0.85));
   if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1300, 0.78));
 
-  const maxAttempts = isFlagOn('FM_PERF_V2', readerOpts?.flags) ? 1 : 3;
+  const maxAttempts = isFlagOn('FM_PERF_V2', readerOpts?.flags) ? 2 : 3;
   let reply = null;
   let lastErr = null;
   for (let attempt = 0; attempt < maxAttempts && !reply; attempt++) {

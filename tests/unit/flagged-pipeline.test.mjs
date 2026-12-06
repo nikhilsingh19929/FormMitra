@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -5,6 +7,7 @@ import { formatPrecomputedAiNote } from '../../src/utils/noteToTable.js';
 import { classifyPageV2 } from '../../src/pipeline/classifyV2.js';
 import { isFlagOn, isServerFlagOn } from '../../src/config/flags.js';
 import { STRINGS } from '../../src/i18n/strings.js';
+import { readUnifiedVisionDocument } from '../../src/utils/documentReader.js';
 
 test('flagged pipeline (D4): formatPrecomputedAiNote keeps legacy all-rows when FM_PERF_V2=0, filters per PDF page when FM_PERF_V2=1', () => {
   const preAi = {
@@ -50,5 +53,53 @@ test('flagged pipeline: new EN/HI i18n keys are non-empty flat strings on both l
     assert.equal(typeof STRINGS.hi[k], 'string');
     assert.ok(STRINGS.en[k].trim().length > 0);
     assert.ok(STRINGS.hi[k].trim().length > 0);
+  }
+});
+
+test('Note to Excel is 1st/default tool & Word is default format; unified reader retries transient 503', async (t) => {
+  const hubSrc = readFileSync(path.join(process.cwd(), 'src/components/HomeHub.jsx'), 'utf8');
+  assert.ok(hubSrc.indexOf("id: 'note_excel'") < hubSrc.indexOf("id: 'aadhaar'"));
+
+  const noteToolSrc = readFileSync(path.join(process.cwd(), 'src/components/NoteExcelTool.jsx'), 'utf8');
+  assert.ok(noteToolSrc.includes("mode = 'word'"));
+  assert.ok(noteToolSrc.indexOf("updateMode('word')") < noteToolSrc.indexOf("updateMode('excel')"));
+
+  const appSrc = readFileSync(path.join(process.cwd(), 'src/App.jsx'), 'utf8');
+  assert.ok(appSrc.includes("initialRoute.tool || 'note_excel'"));
+  assert.ok(appSrc.includes("readPref('fm_converter_mode', 'word')"));
+
+  let fetchCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    if (fetchCalls === 1) {
+      return { ok: false, status: 503, json: async () => ({ error: 'cold start' }) };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        kind: 'letter',
+        family: 'note_excel',
+        provider: 'gemini',
+        note: { kind: 'letter', paragraphs: [{ page: 1, text: 'Dear Sir' }], rows: [] },
+      }),
+    };
+  });
+  const fakeCanvas = {
+    width: 400,
+    height: 300,
+    getContext: () => ({ drawImage: () => {} }),
+    toDataURL: () => 'data:image/jpeg;base64,AAAA',
+  };
+  globalThis.document = {
+    createElement: () => ({ ...fakeCanvas }),
+  };
+  try {
+    const out = await readUnifiedVisionDocument([fakeCanvas], { endpoint: '/api/read-document', retryTransient: true });
+    assert.equal(fetchCalls, 2);
+    assert.equal(out.kind, 'letter');
+    assert.equal(out.family, 'note_excel');
+  } finally {
+    delete globalThis.document;
   }
 });

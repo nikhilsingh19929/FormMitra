@@ -53,7 +53,7 @@ export default function NoteExcelTool({
   lang = 'en',
   customerFiles = [],
   triggerKey = 0,
-  mode = 'excel',
+  mode = 'word',
   active = true,
   setMode = null,
   savedEditsByDocKey = {},
@@ -61,7 +61,7 @@ export default function NoteExcelTool({
   onClearDocEdits = null,
   precomputedByEntryId = {},
 }) {
-  const [localMode, setLocalMode] = useState(mode || 'excel');
+  const [localMode, setLocalMode] = useState(mode || 'word');
   const activeMode = setMode ? mode : localMode;
   const updateMode = (next) => {
     if (setMode) setMode(next);
@@ -348,17 +348,8 @@ export default function NoteExcelTool({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {/* Separated Word vs Excel mode switcher */}
+          {/* Separated Word vs Excel mode switcher (Word default & first) */}
           <div className="inline-flex rounded-xl bg-white border border-[#C4B5FD] p-0.5">
-            <button
-              type="button"
-              onClick={() => updateMode('excel')}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
-                activeMode === 'excel' ? 'bg-[#059669] text-white' : 'text-[#334155]'
-              }`}
-            >
-              {t.modeExcelBtn || 'Excel Table'}
-            </button>
             <button
               type="button"
               onClick={() => updateMode('word')}
@@ -367,6 +358,15 @@ export default function NoteExcelTool({
               }`}
             >
               {t.modeWordBtn || 'Editable Word'}
+            </button>
+            <button
+              type="button"
+              onClick={() => updateMode('excel')}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                activeMode === 'excel' ? 'bg-[#059669] text-white' : 'text-[#334155]'
+              }`}
+            >
+              {t.modeExcelBtn || 'Excel Table'}
             </button>
           </div>
 

@@ -52,20 +52,20 @@ export default function WorkspaceTop({
 
   const actions = [
     {
-      id: 'aadhaar',
-      title: t.cardAadhaarTitle,
-      badge: t.cardAadhaarBadge,
-      IconComp: AadhaarCandyIcon,
-      activeBorder: 'ring-2 ring-[#0284C7] bg-[#F0F9FF]',
-      badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
-    },
-    {
       id: 'note_excel',
       title: t.cardNoteExcelTitle || 'Note → Excel',
       badge: t.cardNoteExcelBadge || 'XLS/DOC',
       IconComp: NoteExcelCandyIcon,
       activeBorder: 'ring-2 ring-[#7C3AED] bg-[#F5F3FF]',
       badgeStyle: 'bg-[#EDE9FE] text-[#6D28D9]',
+    },
+    {
+      id: 'aadhaar',
+      title: t.cardAadhaarTitle,
+      badge: t.cardAadhaarBadge,
+      IconComp: AadhaarCandyIcon,
+      activeBorder: 'ring-2 ring-[#0284C7] bg-[#F0F9FF]',
+      badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
     },
     {
       id: 'photo',

@@ -170,7 +170,7 @@ export default function App() {
     () => initialRoute.workspace || `ws-${Date.now().toString(36)}`
   );
   const [activeTool, setActiveTool] = useState(
-    () => initialRoute.tool || 'aadhaar'
+    () => initialRoute.tool || 'note_excel'
   );
   // Auto-route: uploads are detected first (ID -> Read & Fill, anything else -> Note -> Excel).
   // Any manual tool tap, or a tool forced by the URL, turns it off until the next customer.
@@ -186,7 +186,7 @@ export default function App() {
   const [activeBatchId, setActiveBatchId] = useState(() => initialRoute.batch || '');
   const [selectedFileIds, setSelectedFileIds] = useState([]);
   const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
-  const [converterMode, setConverterMode] = useState(() => readPref('fm_converter_mode', 'excel'));
+  const [converterMode, setConverterMode] = useState(() => readPref('fm_converter_mode', 'word'));
   const [recoverySnapshot, setRecoverySnapshot] = useState(null);
   const [swWaitingWorker, setSwWaitingWorker] = useState(null);
   const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
@@ -240,7 +240,7 @@ export default function App() {
   selectedFileIdsRef.current = selectedFileIds;
   activeBatchIdRef.current = activeBatchId;
   // The Note -> Excel tool stays mounted once opened, so switching tools does not cancel a running read.
-  const noteToolOpenedRef = useRef(false);
+  const noteToolOpenedRef = useRef((initialRoute.tool || 'note_excel') === 'note_excel');
   const openedToolsRef = useRef(new Set());
   const [aadhaarState, setAadhaarState] = useState({
     data: null,
@@ -418,7 +418,7 @@ export default function App() {
               setSelectedFileIds(
                 savedWs.selectedFileIds?.length ? savedWs.selectedFileIds : (savedWs.files || []).map((f) => f.id)
               );
-              setActiveTool(route.tool || savedWs.activeTool || 'aadhaar');
+              setActiveTool(route.tool || savedWs.activeTool || 'note_excel');
               setActiveBatchId(savedWs.activeBatchId || '');
               setCroppedFileIds(savedWs.croppedFileIds || []);
               if (savedWs.aadhaarState) setAadhaarState(savedWs.aadhaarState);
@@ -787,7 +787,8 @@ export default function App() {
     selectedFileIdsRef.current = nextSelectedIds;
     setCustomerFiles(nextTray);
     setSelectedFileIds(nextSelectedIds);
-    if (targetTool !== activeTool) setActiveTool(targetTool);
+    const isSilentAutoRoute = Boolean(autoRouteIntakeRef.current && activeTool === 'note_excel' && !opts.targetTool);
+    if (targetTool !== activeTool && !isSilentAutoRoute) setActiveTool(targetTool);
     if (targetTool !== 'scanner' && isFullTabScanner) setIsFullTabScanner(false);
 
     // Selecting WA Scan and uploading MUST populate Scanner batch immediately
@@ -913,14 +914,14 @@ export default function App() {
     setActiveBatchId('');
     selectedFileIdsRef.current = [];
     activeBatchIdRef.current = '';
-    noteToolOpenedRef.current = false;
+    noteToolOpenedRef.current = true;
     openedToolsRef.current.clear();
     setIsFullTabScanner(false);
     setRecoverySnapshot(null);
     autoRouteRef.current = true;
     autoRouteIntakeRef.current = false;
     setRouteNotice(null);
-    setActiveTool('aadhaar');
+    setActiveTool('note_excel');
     jobIdRef.current += 1; // Immediately cancel running work
     customerFilesRef.current.forEach((f) => {
       if (f.previewUrl) URL.revokeObjectURL(f.previewUrl);
@@ -969,7 +970,7 @@ export default function App() {
     setWhatsAppText(ws.whatsAppText || '');
     setNoteEditsByDocKey(ws.noteEditsByDocKey || {});
     if (ws.converterMode) setConverterMode(ws.converterMode);
-    setActiveTool(ws.activeTool || 'aadhaar');
+    setActiveTool(ws.activeTool || 'note_excel');
   };
 
   const handleParkCurrent = () => {
@@ -1040,7 +1041,7 @@ export default function App() {
     setNoteEditsByDocKey(target.noteEditsByDocKey || {});
     if (target.converterMode) setConverterMode(target.converterMode);
     setCroppedFileIds(target.croppedFileIds || []);
-    setActiveTool(target.activeTool || 'aadhaar');
+    setActiveTool(target.activeTool || 'note_excel');
     setRecoverySnapshot(null);
   };
 
@@ -1444,7 +1445,8 @@ export default function App() {
                 token: '',
                 maxDim: 1600,
                 quality: 0.85,
-                timeoutMs: 26_000,
+                timeoutMs: 48_000,
+                retryTransient: true,
                 forceFresh,
                 signal: controller.signal,
                 cache: unifiedCacheRef.current,
@@ -1777,9 +1779,10 @@ export default function App() {
               idFileIds: idEntries.map((c) => c.id),
               noteFileIds: noteEntries.map((c) => c.id),
             });
+            setActiveTool('aadhaar');
+          } else if (idEntries.length > 0 && noteEntries.length === 0) {
+            setActiveTool('aadhaar');
           } else if (idEntries.length === 0 && noteEntries.length > 0) {
-            if (noteEntries[0].kind === 'letter' && converterMode !== 'word') setConverterMode('word');
-            else if (['bill', 'quotation', 'table_other'].includes(noteEntries[0].kind) && converterMode !== 'excel') setConverterMode('excel');
             setActiveTool('note_excel');
             setNoteTriggerKey((k) => k + 1);
             setRouteNotice({ to: 'note_excel', kind: noteEntries[0].kind });
@@ -2413,7 +2416,7 @@ export default function App() {
             lang={lang}
             customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
-            active={activeTool === 'note_excel' && !cameraOpen}
+            active={activeTool === 'note_excel' && !cameraOpen && !(autoRouteRef.current && job.active)}
             mode={converterMode}
             setMode={setConverterMode}
             precomputedByEntryId={precomputedNoteByEntry}

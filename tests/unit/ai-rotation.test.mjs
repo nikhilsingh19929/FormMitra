@@ -239,3 +239,26 @@ test('Unified mode (mode=auto): classifies and extracts in ONE call, validates k
   assert.equal(r.json.family, 'note_excel');
   assert.equal(r.json.note.rows[0].item, 'Kitchen');
 });
+
+test('404 dead model across multiple Gemini keys does not burn AI_MAX_ATTEMPTS and still reaches fallback provider', async () => {
+  resetRotationState();
+  const urls = [];
+  const fetchImpl = async (url) => {
+    urls.push(url);
+    if (url.includes('generativelanguage')) {
+      return url.includes('gemini-3.8-flash')
+        ? { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' }
+        : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
+    }
+    return chatOk;
+  };
+  const r = await handleReadNote(
+    req(),
+    { ...ENV, AI_MAX_ATTEMPTS: '3', AI_PROVIDER_ORDER: 'gemini,groq', CLOUDFLARE_API_TOKENS: '' },
+    fetchImpl
+  );
+  assert.equal(r.status, 200);
+  assert.equal(r.json.provider, 'groq');
+  // Second Gemini key should skip cached 404 model name gemini-3.8-flash cleanly and reach groq within AI_MAX_ATTEMPTS=3
+  assert.equal(urls.filter((u) => u.includes('gemini-3.8-flash')).length, 1);
+});
