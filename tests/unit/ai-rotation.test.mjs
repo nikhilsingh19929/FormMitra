@@ -107,7 +107,7 @@ test('a retired model name falls through to the next model of the SAME key inste
   const r = await handleReadNote(req(), ENV, fetchImpl);
   assert.equal(r.status, 200);
   assert.equal(r.json.provider, 'gemini');
-  assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-2.5-flash'));
+  assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-3.5-flash-lite'));
 });
 
 test('hedging: a slow first provider is raced by the next one and the faster answer wins', async () => {

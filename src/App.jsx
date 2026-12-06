@@ -38,6 +38,7 @@ import { extractAadhaarViaOcr, parseAadhaarOcrText, mergeDocumentExtractions, ru
 const loadTabAutofill = () => import('./utils/tabAutofill');
 import { resolveUnknownFormLabels, saveCachedSiteFieldMap } from './utils/nanoFieldMapper';
 import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithConfidenceGate } from './utils/documentReader';
+import { resolveStartupRoute } from './utils/startupRoute';
 import { classifyDocument } from './utils/classifyDocument';
 import { isFlagOn } from './config/flags';
 import { classifyPageV2 } from './pipeline/classifyV2';
@@ -163,7 +164,10 @@ function writePref(key, val) {
 }
 
 export default function App() {
-  const initialRoute = useRef(parseRouteParamsFromUrl()).current;
+  const initialRoute = useRef(resolveStartupRoute(
+    parseRouteParamsFromUrl(),
+    globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.type || 'navigate'
+  )).current;
   // Remembered operator preferences (kept across Next Customer!)
   const [lang, setLang] = useState(() => readPref('fm_lang', 'en'));
   const [workspaceId, setWorkspaceId] = useState(
@@ -174,7 +178,7 @@ export default function App() {
   );
   // Auto-route: uploads are detected first (ID -> Read & Fill, anything else -> Note -> Excel).
   // Any manual tool tap, or a tool forced by the URL, turns it off until the next customer.
-  const autoRouteRef = useRef(!initialRoute.tool);
+  const autoRouteRef = useRef(!initialRoute.tool || initialRoute.reloaded);
   const autoRouteIntakeRef = useRef(false);
   const [routeNotice, setRouteNotice] = useState(null);
   const [detectedKindInfo, setDetectedKindInfo] = useState(null);
@@ -186,7 +190,7 @@ export default function App() {
   const [activeBatchId, setActiveBatchId] = useState(() => initialRoute.batch || '');
   const [selectedFileIds, setSelectedFileIds] = useState([]);
   const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
-  const [converterMode, setConverterMode] = useState(() => readPref('fm_converter_mode', 'word'));
+  const [converterMode, setConverterMode] = useState('excel');
   const [recoverySnapshot, setRecoverySnapshot] = useState(null);
   const [swWaitingWorker, setSwWaitingWorker] = useState(null);
   const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
@@ -305,7 +309,7 @@ export default function App() {
     if (url.toString() !== window.location.href) {
       window.history.pushState({ tool: activeTool, workspaceId, activeBatchId, isFullTabScanner }, '', url.toString());
     }
-  }, [activeTool, workspaceId, activeBatchId, isFullTabScanner]);
+  }, [activeTool, workspaceId, activeBatchId, isFullTabScanner, startupReady]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -379,10 +383,10 @@ export default function App() {
         if (!alive || generation !== getCustomerGeneration()) return;
         if (alive && parked.length) setParkedCustomers(parked);
 
-        const route = parseRouteParamsFromUrl();
+        const route = initialRoute;
         const meta = await getActiveBatchMeta();
         const recentWhatsapp =
-          meta?.batchId && meta.source === 'whatsapp' && Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
+          !route.reloaded && meta?.batchId && meta.source === 'whatsapp' && Date.now() - (meta.updatedAt || 0) < 5 * 60 * 1000;
 
         if (route.batch || route.shared || recentWhatsapp) {
           const targetBatch = route.batch ? await getBatchById(route.batch) : await getLatestBatch();
@@ -426,7 +430,7 @@ export default function App() {
               setRoleAssignments(savedWs.roleAssignments || {});
               setWhatsAppText(savedWs.whatsAppText || '');
               setNoteEditsByDocKey(savedWs.noteEditsByDocKey || {});
-              if (savedWs.converterMode) setConverterMode(savedWs.converterMode);
+              // Reload starts in Excel while restoring the saved files/edits.
             } else {
               // Fresh launch: offer explicit "Recover previous work" instead of silently opening old customer
               setRecoverySnapshot(savedWs);

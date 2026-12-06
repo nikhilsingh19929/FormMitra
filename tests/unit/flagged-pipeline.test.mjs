@@ -56,17 +56,17 @@ test('flagged pipeline: new EN/HI i18n keys are non-empty flat strings on both l
   }
 });
 
-test('Note to Excel is 1st/default tool & Word is default format; unified reader retries transient 503', async (t) => {
+test('Note to Excel is 1st/default tool & Excel is default format; unified reader retries transient 503', async (t) => {
   const hubSrc = readFileSync(path.join(process.cwd(), 'src/components/HomeHub.jsx'), 'utf8');
   assert.ok(hubSrc.indexOf("id: 'note_excel'") < hubSrc.indexOf("id: 'aadhaar'"));
 
   const noteToolSrc = readFileSync(path.join(process.cwd(), 'src/components/NoteExcelTool.jsx'), 'utf8');
-  assert.ok(noteToolSrc.includes("mode = 'word'"));
+  assert.ok(noteToolSrc.includes("mode = 'excel'"));
   assert.ok(noteToolSrc.indexOf("updateMode('word')") < noteToolSrc.indexOf("updateMode('excel')"));
 
   const appSrc = readFileSync(path.join(process.cwd(), 'src/App.jsx'), 'utf8');
   assert.ok(appSrc.includes("initialRoute.tool || 'note_excel'"));
-  assert.ok(appSrc.includes("readPref('fm_converter_mode', 'word')"));
+  assert.ok(appSrc.includes("const [converterMode, setConverterMode] = useState('excel')"));
 
   let fetchCalls = 0;
   t.mock.method(globalThis, 'fetch', async () => {

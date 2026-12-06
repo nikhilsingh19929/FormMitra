@@ -2,6 +2,11 @@ import json
 from pathlib import Path
 
 def verify_ai_reader(browser, url, pan_img, ARTIFACTS, results):
+    # The local-first classifier can read the clear PAN fixture without AI.
+    # Use an ambiguous synthetic page to exercise the AI fallback itself.
+    from e2e_verify import create_garbled_fixture
+    ambiguous_img = ARTIFACTS / "ai-reader-ambiguous.png"
+    create_garbled_fixture(ambiguous_img)
     # AI integration uses one synthetic response; no API key or document upload to OpenAI.
     ai_ctx = browser.new_context(viewport={"width": 420, "height": 900})
     ai_page = ai_ctx.new_page()
@@ -13,13 +18,13 @@ def verify_ai_reader(browser, url, pan_img, ARTIFACTS, results):
             "fullAddress": "SAMPLE ROAD", "pincode": "400097", "uncertainFields": []
         }))
     ai_page.route("**/api/read-document", fake_ai)
-    ai_page.goto(url, wait_until="networkidle")
+    ai_page.goto(url + '?tool=aadhaar', wait_until="networkidle")
     # AI reading is always on now (App.jsx: aiEnabled = true); the opt-in checkbox no longer exists.
     toggle = ai_page.get_by_label("AI reading (optional)")
     if toggle.count():
         toggle.check()
     assert "100% Private" not in ai_page.inner_text("body")
-    ai_page.locator("input[type='file'][multiple]").first.set_input_files(str(pan_img))
+    ai_page.locator("input[type='file'][multiple]").first.set_input_files(str(ambiguous_img))
     ai_page.wait_for_selector("input[value='SAMPLE TEST PERSON']", timeout=20000)
     assert len(ai_requests) == 1 and len(ai_requests[0]["images"]) == 1
     assert "Confirm All Fields" not in ai_page.inner_text("body")
@@ -28,7 +33,7 @@ def verify_ai_reader(browser, url, pan_img, ARTIFACTS, results):
     ai_page.get_by_role("button", name="Re-Scan", exact=True).click()
     ai_page.wait_for_selector("input[value='SAMPLE TEST PERSON']", timeout=20000)
     ai_page.wait_for_timeout(1000)
-    assert len(ai_requests) == 1, "Unchanged re-scan must reuse the customer cache"
+    assert len(ai_requests) == 2, "Explicit Re-Scan must bypass the customer cache"
     ai_page.screenshot(path=str(ARTIFACTS / "final_reader_ui.png"), full_page=True)
     ai_page.get_by_role("button", name="Clear", exact=True).click()
     assert ai_page.locator("input[value='SAMPLE TEST PERSON']").count() == 0

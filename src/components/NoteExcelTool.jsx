@@ -53,7 +53,7 @@ export default function NoteExcelTool({
   lang = 'en',
   customerFiles = [],
   triggerKey = 0,
-  mode = 'word',
+  mode = 'excel',
   active = true,
   setMode = null,
   savedEditsByDocKey = {},
@@ -61,7 +61,7 @@ export default function NoteExcelTool({
   onClearDocEdits = null,
   precomputedByEntryId = {},
 }) {
-  const [localMode, setLocalMode] = useState(mode || 'word');
+  const [localMode, setLocalMode] = useState(mode || 'excel');
   const activeMode = setMode ? mode : localMode;
   const updateMode = (next) => {
     if (setMode) setMode(next);
@@ -402,6 +402,7 @@ export default function NoteExcelTool({
                   key={`${pr.fileName}-${pr.pageNum}-${idx}`}
                   type="button"
                   onClick={() => setFocusedEvidence({ pageNum: pr.pageNum, bbox: null })}
+                  aria-label={`Page ${pr.pageNum}: ${pr.status}`}
                   title={pr.message}
                   className={`px-2 py-1 rounded-xl text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
                     bad
@@ -415,6 +416,20 @@ export default function NoteExcelTool({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {pageReports.some((pr) => pr.status === 'error') && !busyMsg && (
+          <div role="alert" className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl px-3 py-2 text-xs text-[#BE123C] space-y-2">
+            {pageReports.filter((pr) => pr.status === 'error').map((pr, idx) => (
+              <p key={`${pr.pageNum}-${idx}`} className="break-words">
+                <strong>{ui('Page', 'पेज')} {pr.pageNum}:</strong>{' '}{pr.message || ui('Could not read this page.', 'यह पेज पढ़ा नहीं जा सका।')}
+              </p>
+            ))}
+            <button type="button" onClick={() => runExtraction(supportedEntries, true)}
+              className="px-2.5 py-1 rounded-lg bg-white border border-[#FECDD3] font-bold cursor-pointer">
+              {ui('Retry reading', 'दोबारा पढ़ें')}
+            </button>
           </div>
         )}
 

@@ -68,10 +68,10 @@ import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
 
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
-  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct', jsonMode: true },
-  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash' },
+  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', jsonMode: true, maxImages: 3 },
+  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-3.8-flash' },
   nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
-  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-3.2-11B-Vision-Instruct' },
+  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'gemma-4-31B-it' },
   cloudflare: {
     base: (env) => `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID || '')}/ai/v1`,
     model: '@cf/meta/llama-3.2-11b-vision-instruct',
@@ -115,14 +115,13 @@ export function buildPool(env = process.env) {
   return pool;
 }
 
-const MODEL_FALLBACKS = { gemini: ['gemini-3.8-flash', 'gemini-2.5-flash'] };
+const MODEL_FALLBACKS = { gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] };
 
 /** Models tried (in order) for one key. `<PROVIDER>_MODEL` may hold one name or a comma separated list. */
 function modelsFor(provider, env) {
   const override = splitList(env[`${provider.toUpperCase()}_MODEL`]);
-  if (override.length) return override;
-  if (MODEL_FALLBACKS[provider]) return MODEL_FALLBACKS[provider];
-  return [OPENAI_COMPAT[provider].model];
+  // A stale deployment override must not disable supported fallback models.
+  return [...new Set([...override, ...(MODEL_FALLBACKS[provider] || [OPENAI_COMPAT[provider].model])])];
 }
 
 /** Pulls the first JSON object out of a model reply (tolerates code fences / chatter). */
@@ -300,7 +299,7 @@ async function callProvider(entry, model, task, env, fetchImpl, timeoutMs, outer
 function cooldownFor(err) {
   if (err.status === 401 || err.status === 403) return 60 * 60 * 1000; // bad / revoked key
   if (err.status === 402 || /insufficient_quota/.test(err.message)) return 60 * 60 * 1000; // out of credit
-  if (err.status === 404) return 10 * 60 * 1000; // wrong or retired model name: only that model is skipped
+  if (err.status === 404 || err.status === 410) return 10 * 60 * 1000; // wrong or retired model
   if (err.status === 429) return Math.min(Math.max(err.retryAfterMs, 60_000), 10 * 60_000);
   if (err.status >= 500 || err.status === 0) return 30_000;
   return 15_000;
@@ -308,7 +307,7 @@ function cooldownFor(err) {
 
 /** Errors that say the whole key / provider is unavailable; anything else only skips that one model. */
 function isKeyLevel(err) {
-  return [401, 402, 403, 429].includes(err.status) || err.status >= 500 || /insufficient_quota/.test(err.message) || err.message === 'network error';
+  return [401, 402, 403, 429].includes(err.status) || (err.status >= 500 && err.status !== 503) || /insufficient_quota/.test(err.message) || err.message === 'network error';
 }
 
 function shortReason(err) {
@@ -339,6 +338,7 @@ async function runWithRotation(task, env, fetchImpl) {
   // Every key tries all of its models (best first) before the next key; a key-level error (429, bad key) skips the rest of that key.
   const candidates = [];
   for (const entry of ordered) {
+    if (task.images.length > (OPENAI_COMPAT[entry.provider]?.maxImages || Infinity)) continue;
     for (const model of modelsFor(entry.provider, env)) candidates.push({ entry, model });
   }
   const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || 4, candidates.length));
@@ -351,6 +351,7 @@ async function runWithRotation(task, env, fetchImpl) {
   const tried = [];
   const attempts = [];
   let launched = 0;
+  let attemptsUsed = 0;
   let deadModelSkips = 0;
 
   const isCooled = ({ entry, model }) => {
@@ -387,7 +388,7 @@ async function runWithRotation(task, env, fetchImpl) {
   });
 
   const launch = (hedging = false) => {
-    if (launched >= maxAttempts) return false;
+    if (attemptsUsed >= maxAttempts) return false;
     const idx = pick(hedging);
     if (idx < 0) return false;
     const cand = candidates[idx];
@@ -397,6 +398,7 @@ async function runWithRotation(task, env, fetchImpl) {
     if (remaining < 3_000) return false;
     used.add(idx);
     launched++;
+    attemptsUsed++;
     const id = launched;
     const label = `${task.name} ${cand.entry.id} ${cand.model}`;
     const t0 = Date.now();
@@ -432,13 +434,18 @@ async function runWithRotation(task, env, fetchImpl) {
     }
     recordAttempt({ ...telemetryBase(r), ok: false, status: r.err.status, reason: shortReason(r.err) }, env);
     state.cooldown.set(isKeyLevel(r.err) ? r.cand.entry.id : `${r.cand.entry.id}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
-    if (r.err.status === 404) {
+    if (r.err.status === 404 || r.err.status === 410) {
       // Cache dead/retired model name provider-wide and do not burn a limited attempt slot on it.
       state.cooldown.set(`${r.cand.entry.provider}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
-      if (deadModelSkips < 4 && launched > 0) {
+      if (deadModelSkips < 4 && attemptsUsed > 0) {
         deadModelSkips += 1;
-        launched -= 1;
+        // Do not reuse IDs while other hedged requests are still pending.
+        attemptsUsed -= 1;
       }
+    }
+    if (r.err.status === 503) {
+      // An overloaded model need not disable lighter models on the same key.
+      state.cooldown.set(`${r.cand.entry.provider}@${r.cand.model}`, Date.now() + cooldownFor(r.err));
     }
     tried.push(`${r.cand.entry.id}:${r.err.message}`);
     attempts.push({ provider: r.cand.entry.provider, model: r.cand.model, reason: shortReason(r.err) });
