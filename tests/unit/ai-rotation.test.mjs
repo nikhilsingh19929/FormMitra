@@ -92,7 +92,8 @@ test('each failed attempt is logged with provider and error, without the key', a
   const lines = [];
   t.mock.method(console, 'warn', (m) => lines.push(m));
   const env = { ...ENV, GEMINI_API_KEYS: 'secretkey123' };
-  const fetchImpl = async (url) => (url.includes('groq') ? chatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
+  const docChatOk = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
+  const fetchImpl = async (url) => (url.includes('groq') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
   assert.equal((await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.4', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl)).json.provider, 'groq');
   assert.match(lines[0], /gemini#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
 });
@@ -110,28 +111,80 @@ test('a retired model name falls through to the next model of the SAME key inste
   assert.ok(seen[0].includes('gemini-3.8-flash') && seen[1].includes('gemini-2.5-flash'));
 });
 
-test('hedging: a slow first provider is raced by the next one and the faster answer wins', async () => {
+test('hedging: a slow first provider is raced by the next one and the faster answer wins on document reader', async () => {
   resetRotationState();
+  const docReply = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
   const env = { ...ENV, AI_PROVIDER_ORDER: 'gemini,openai', OPENAI_API_KEYS: 'o1', AI_HEDGE_MS: '20' };
   const fetchImpl = (url, opt) =>
     url.includes('openai')
-      ? Promise.resolve(chatOk)
+      ? Promise.resolve(docReply)
       : new Promise((resolve, reject) => opt.signal.addEventListener('abort', () => reject(new Error('aborted'))));
-  const r = await handleReadNote(req(), env, fetchImpl);
+  const r = await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.5', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl);
   assert.equal(r.status, 200);
   assert.equal(r.json.provider, 'openai');
 });
 
-test('Notes and unified endpoints NEVER call groq even when groq is configured first', async () => {
+test('Notes and unified endpoints use Gemini exclusively and NEVER call groq or other providers', async () => {
   resetRotationState();
   const hit = [];
   const fetchImpl = async (url) => {
     hit.push(url);
     return { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
   };
-  const rNote = await handleReadNote(req(), { ...ENV, AI_PROVIDER_ORDER: 'groq,gemini', OPENAI_API_KEYS: 'o1', GROQ_API_KEYS: 'q1' }, fetchImpl);
+  const mixedEnv = {
+    ...ENV,
+    AI_PROVIDER_ORDER: 'groq,openrouter,openai,nvidia,sambanova,cloudflare,gemini',
+    OPENROUTER_API_KEYS: 'or1',
+    OPENAI_API_KEYS: 'o1',
+    NVIDIA_API_KEYS: 'n1',
+    SAMBANOVA_API_KEYS: 's1',
+    CLOUDFLARE_ACCOUNT_ID: 'acc',
+    GROQ_API_KEYS: 'q1',
+  };
+  const rNote = await handleReadNote(req(), mixedEnv, fetchImpl);
   assert.equal(rNote.status, 503);
-  assert.equal(hit.some((u) => u.includes('groq.com')), false);
+  assert.ok(hit.length >= 1);
+  assert.equal(hit.every((u) => u.includes('generativelanguage.googleapis.com')), true);
+
+  resetRotationState();
+  hit.length = 0;
+  const rAuto = await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.6', body: { images: ['data:image/jpeg;base64,AAAA'], mode: 'auto' } }, mixedEnv, fetchImpl);
+  assert.equal(rAuto.status, 503);
+  assert.ok(hit.length >= 1);
+  assert.equal(hit.every((u) => u.includes('generativelanguage.googleapis.com')), true);
+});
+
+test('single-key Gemini 429 on 3.8-flash falls back to 3.5-flash-lite and never bricks warm container on transient cooldown', async () => {
+  resetRotationState();
+  let calls = 0;
+  const fetchImpl = async (url) => {
+    calls++;
+    if (url.includes('gemini-3.8-flash')) {
+      return { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
+    }
+    return geminiOk;
+  };
+  const singleEnv = { ...ENV, GEMINI_API_KEYS: 'g1' };
+  const r1 = await handleReadNote(req(), singleEnv, fetchImpl);
+  assert.equal(r1.status, 200);
+  assert.equal(r1.json.provider, 'gemini');
+  assert.equal(calls, 2);
+
+  // Even if both models transiently 429, the next request still probes Gemini instead of 14ms cooldown bricking
+  resetRotationState();
+  let failAll = true;
+  const probeUrls = [];
+  const probeFetch = async (url) => {
+    probeUrls.push(url);
+    return failAll ? { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' } : geminiOk;
+  };
+  const rFail = await handleReadNote(req(), singleEnv, probeFetch);
+  assert.equal(rFail.status, 503);
+  failAll = false;
+  const before = probeUrls.length;
+  const rRecover = await handleReadNote(req(), singleEnv, probeFetch);
+  assert.equal(rRecover.status, 200);
+  assert.ok(probeUrls.length > before);
 });
 
 test('when every provider fails the reply lists what failed, without keys', async () => {
@@ -255,6 +308,7 @@ test('Unified mode (mode=auto): classifies and extracts in ONE call, validates k
 test('404 dead model across multiple Gemini keys does not burn AI_MAX_ATTEMPTS and still reaches fallback provider', async () => {
   resetRotationState();
   const urls = [];
+  const docChatOk = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
   const fetchImpl = async (url) => {
     urls.push(url);
     if (url.includes('generativelanguage')) {
@@ -262,10 +316,10 @@ test('404 dead model across multiple Gemini keys does not burn AI_MAX_ATTEMPTS a
         ? { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' }
         : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
     }
-    return chatOk;
+    return docChatOk;
   };
-  const r = await handleReadNote(
-    req(),
+  const r = await handleReadDocument(
+    { method: 'POST', origin: 'https://app.example', ip: '8.8.8.9', body: { images: ['data:image/jpeg;base64,AAAA'] } },
     { ...ENV, AI_MAX_ATTEMPTS: '3', AI_PROVIDER_ORDER: 'gemini,groq', CLOUDFLARE_API_TOKENS: '' },
     fetchImpl
   );

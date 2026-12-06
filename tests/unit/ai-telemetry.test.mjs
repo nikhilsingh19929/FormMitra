@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRecord, emit, telemetryEnabled } from '../../server/ai-telemetry.mjs';
-import { handleReadNote, resetRotationState } from '../../server/ai-rotation.mjs';
+import { handleReadDocument, handleReadNote, resetRotationState } from '../../server/ai-rotation.mjs';
 
 const ENV = {
   FORMMITRA_APP_ORIGIN: 'https://app.example',
@@ -10,9 +10,11 @@ const ENV = {
   AI_PROVIDER_ORDER: 'gemini,groq',
 };
 const good = JSON.stringify({ rows: [{ sr: 1, item: 'x', rateMin: 5 }] });
+const goodDoc = JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' });
 const geminiOk = { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: good }] } }] }) };
-const chatOk = { ok: true, json: async () => ({ choices: [{ message: { content: good } }] }) };
+const docChatOk = { ok: true, json: async () => ({ choices: [{ message: { content: goodDoc } }] }) };
 const req = () => ({ method: 'POST', origin: 'https://app.example', ip: '9.9.9.9', body: { image: 'AAAA', mime: 'image/jpeg' } });
+const docReq = () => ({ method: 'POST', origin: 'https://app.example', ip: '9.9.9.9', body: { images: ['data:image/jpeg;base64,AAAA'] } });
 const telemetryLines = (lines) => lines.filter((l) => String(l).startsWith('[ai-telemetry] ')).map((l) => JSON.parse(String(l).slice('[ai-telemetry] '.length)));
 
 test('telemetry is off unless AI_TELEMETRY is set', () => {
@@ -43,20 +45,20 @@ test('router emits per-attempt and per-request records without leaking keys, and
   const lines = [];
   t.mock.method(console, 'log', (m) => lines.push(m));
   t.mock.method(console, 'warn', (m) => lines.push(m));
-  const fetchImpl = async (url) => (url.includes('groq') ? chatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' });
-  const r = await handleReadNote(req(), { ...ENV, AI_TELEMETRY: '1' }, fetchImpl);
+  const fetchImpl = async (url) => (url.includes('groq') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' });
+  const r = await handleReadDocument(docReq(), { ...ENV, GEMINI_MODEL: 'gemini-3.8-flash', AI_TELEMETRY: '1' }, fetchImpl);
   assert.equal(r.status, 200);
   assert.equal(r.json.provider, 'groq');
 
   const recs = telemetryLines(lines);
   const attempts = recs.filter((x) => x.type === 'attempt');
-  assert.deepEqual(attempts.map((a) => [a.provider, a.ok]), [['gemini', false], ['groq', true]]);
+  assert.deepEqual(attempts.map((a) => [a.provider, a.ok]), [['gemini', false], ['gemini', false], ['groq', true]]);
   assert.equal(attempts[0].status, 429);
   assert.equal(attempts[0].keyId, 'gemini#1');
   const request = recs.find((x) => x.type === 'request');
   assert.equal(request.ok, true);
   assert.equal(request.provider, 'groq');
-  assert.equal(request.attemptsLaunched, 2);
+  assert.equal(request.attemptsLaunched, 3);
   const all = lines.map(String).join('\n');
   assert.ok(!all.includes('secretgeminikey') && !all.includes('secretgroqkey'));
 });

@@ -1,13 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { handleReadNote, resetRotationState } from '../../server/ai-rotation.mjs';
+import { handleReadDocument, handleReadNote, resetRotationState } from '../../server/ai-rotation.mjs';
 
 const good = { kind: 'table', rows: [{ item: 'Synthetic work', rateMin: 100 }] };
-const reply = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(good) } }] }) };
+const goodDoc = { docType: 'pan', name: 'Synthetic Person', panNumber: 'ABCDE1234F' };
+const docReply = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify(goodDoc) } }] }) };
 const request = { method: 'POST', origin: 'https://app.example', ip: 'test', body: { images: ['AAAA'], mime: 'image/jpeg' } };
+const docRequest = { method: 'POST', origin: 'https://app.example', ip: 'test', body: { images: ['data:image/jpeg;base64,AAAA'] } };
 const env = { FORMMITRA_APP_ORIGIN: request.origin, AI_HEDGE_MS: '0' };
 
-test('note reader uses currently supported Groq and SambaNova vision defaults', async () => {
+test('document reader uses currently supported Groq, SambaNova, and OpenRouter vision defaults', async () => {
   for (const [provider, keyName, expectedModel] of [
     ['groq', 'GROQ_API_KEY', 'qwen/qwen3.8-27b'],
     ['sambanova', 'SAMBANOVA_API_KEY', 'gemma-4-31B-it'],
@@ -15,9 +17,9 @@ test('note reader uses currently supported Groq and SambaNova vision defaults', 
   ]) {
     resetRotationState();
     const sent = [];
-    const result = await handleReadNote(request, { ...env, AI_PROVIDER_ORDER: provider, [keyName]: 'synthetic-key' }, async (_, options) => {
+    const result = await handleReadDocument(docRequest, { ...env, AI_PROVIDER_ORDER: provider, [keyName]: 'synthetic-key' }, async (_, options) => {
       sent.push(JSON.parse(options.body));
-      return reply;
+      return docReply;
     });
     assert.equal(result.status, 200);
     assert.equal(sent[0].model, expectedModel);
@@ -25,18 +27,19 @@ test('note reader uses currently supported Groq and SambaNova vision defaults', 
   }
 });
 
-test('four-page notes skip a provider that accepts only three images', async () => {
+test('four-page documents skip a provider that accepts only three images', async () => {
   resetRotationState();
   const urls = [];
-  const result = await handleReadNote({ ...request, body: { ...request.body, images: ['AAAA', 'AAAA', 'AAAA', 'AAAA'] } }, {
+  const img = 'data:image/jpeg;base64,AAAA';
+  const result = await handleReadDocument({ ...docRequest, body: { images: [img, img, img, img] } }, {
     ...env, AI_PROVIDER_ORDER: 'groq,openrouter', GROQ_API_KEY: 'synthetic-key', OPENROUTER_API_KEY: 'synthetic-key',
-  }, async (url) => { urls.push(url); return reply; });
+  }, async (url) => { urls.push(url); return docReply; });
   assert.equal(result.status, 200);
   assert.equal(result.json.provider, 'openrouter');
   assert.equal(urls.length, 1);
 });
 
-test('an overloaded Gemini model can fall back to its lighter model', async () => {
+test('an overloaded Gemini model can fall back to its lighter model on notes', async () => {
   resetRotationState();
   const urls = [];
   const result = await handleReadNote(request, { ...env, AI_PROVIDER_ORDER: 'gemini', GEMINI_API_KEY: 'synthetic-key' }, async (url) => {
@@ -53,7 +56,7 @@ for (const status of [404, 410]) {
   test(`retired configured model HTTP ${status} falls back to current default within one attempt budget`, async () => {
     resetRotationState();
     const models = [];
-    const result = await handleReadNote(request, {
+    const result = await handleReadDocument(docRequest, {
       ...env, AI_PROVIDER_ORDER: 'groq', GROQ_API_KEY: 'synthetic-key',
       GROQ_MODEL: 'old-retired-model', AI_MAX_ATTEMPTS: '1',
     }, async (_, options) => {
@@ -61,7 +64,7 @@ for (const status of [404, 410]) {
       models.push(model);
       return model === 'old-retired-model'
         ? { ok: false, status, headers: new Headers(), text: async () => 'Model retired' }
-        : reply;
+        : docReply;
     });
     assert.equal(result.status, 200);
     assert.deepEqual(models, ['old-retired-model', 'qwen/qwen3.8-27b']);
@@ -71,9 +74,9 @@ for (const status of [404, 410]) {
 test('a healthy configured model stays first and does not call fallbacks', async () => {
   resetRotationState();
   const models = [];
-  const result = await handleReadNote(request, { ...env, AI_PROVIDER_ORDER: 'groq', GROQ_API_KEY: 'synthetic-key', GROQ_MODEL: 'my-working-model' }, async (_, options) => {
+  const result = await handleReadDocument(docRequest, { ...env, AI_PROVIDER_ORDER: 'groq', GROQ_API_KEY: 'synthetic-key', GROQ_MODEL: 'my-working-model' }, async (_, options) => {
     models.push(JSON.parse(options.body).model);
-    return reply;
+    return docReply;
   });
   assert.equal(result.status, 200);
   assert.deepEqual(models, ['my-working-model']);
@@ -82,14 +85,14 @@ test('a healthy configured model stays first and does not call fallbacks', async
 test('a retired hedged attempt cannot overwrite another provider that is still running', async () => {
   resetRotationState();
   let retireFirst;
-  const result = await handleReadNote(request, {
+  const result = await handleReadDocument(docRequest, {
     ...env, AI_HEDGE_MS: '5', AI_MAX_ATTEMPTS: '3', AI_PROVIDER_ORDER: 'gemini,groq',
     GEMINI_API_KEY: 'synthetic-key', GROQ_API_KEY: 'synthetic-key',
   }, async (url) => {
     if (url.includes('groq.com')) {
       setTimeout(() => retireFirst({ ok: false, status: 404, headers: new Headers(), text: async () => 'Retired model' }), 0);
       await new Promise(resolve => setTimeout(resolve, 35));
-      return reply;
+      return docReply;
     }
     if (url.includes('gemini-3.8-flash')) {
       return new Promise(resolve => { retireFirst = resolve; });

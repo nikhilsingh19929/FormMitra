@@ -918,7 +918,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, croppedPreviewUrl: passedPreviewUrl = '', targetPdfPage = null, flags = null } = options;
+  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, aiNote: passedAiNote = '', croppedPreviewUrl: passedPreviewUrl = '', targetPdfPage = null, flags = null } = options;
 
   if (precomputedAi) {
     return formatPrecomputedAiNote(precomputedAi, pageNum, passedPreviewUrl || precomputedOcr?.cropPreviewUrl || '', { targetPdfPage, flags });
@@ -931,6 +931,9 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     const { rows, docBlocks, rawLines } = linesToTableAndBlocks(positionedLines, pageNum, w, h);
     const meta = extractHeaderAndFooterMeta(rawLines);
     const totals = validateTableTotals(rows, meta.footer);
+    if (passedAiNote && shouldRejectAiFallbackLocalRead({ rows, docBlocks, rawLines })) {
+      throw new Error(`${passedAiNote} Offline reading cannot read this page, so nothing is shown. Press Re-Scan in a moment.`);
+    }
     return {
       header: meta.header,
       rows,
@@ -939,10 +942,52 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
       ...totals,
       croppedPreviewUrl: passedPreviewUrl || precomputedOcr.cropPreviewUrl || '',
       usedAi: false,
-      aiNote: '',
+      aiNote: passedAiNote || '',
       pageNum,
       rawLines,
     };
+  }
+
+  const canUseAi = Boolean(useAi);
+  let aiNote = '';
+  // Send the original document image / rendered PDF page directly to Gemini so strokes, edges, and totals are never clipped.
+  const readWithAi = async (previewUrl) => {
+    onProgress?.(`Page ${pageNum}: reading with AI…`);
+    try {
+      const aiRes = await runOptInAiTableReader(sourceCanvas, signal, '', { flags });
+      const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
+        ...r,
+        id: `p${pageNum}-row-${i + 1}`,
+        pageNum,
+        cropUrl: '', // the AI does not say where a row is on the page, so no photo strip is guessed
+        bbox: null,
+      })));
+      const docBlocks = aiRes.kind === 'letter'
+        ? aiRes.paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
+        : [
+            {
+              id: `p${pageNum}-ai-table`,
+              type: 'table',
+              pageNum,
+              rows: aiTableRows(rowsWithCrops, 'en'),
+            },
+          ];
+      const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
+      return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl: previewUrl, usedAi: true, pageNum };
+    } catch (err) {
+      if (err?.name === 'AbortError') throw err;
+      console.error('[FormMitra] AI reader failed:', AI_READER_URL, err);
+      aiNote = `AI unavailable (${err?.message || 'error'}).`;
+      return null;
+    }
+  };
+
+  if (canUseAi) {
+    const origPreviewUrl = sourceCanvas.toDataURL('image/jpeg', 0.88);
+    const aiFirst = await readWithAi(origPreviewUrl);
+    if (aiFirst) {
+      return { ...aiFirst, aiNote: '' };
+    }
   }
 
   onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
@@ -964,55 +1009,12 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
     }
   }
   const croppedPreviewUrl = cleanCanvas.toDataURL('image/jpeg', 0.88);
-  const canUseAi = Boolean(useAi);
-  let aiNote = '';
-  // Spends the user's API quota: called once per page (the server rotates providers; the client retries transient errors).
-  const readWithAi = async () => {
-    onProgress?.(`Page ${pageNum}: reading with AI…`);
-    try {
-      const aiRes = await runOptInAiTableReader(cleanCanvas, signal, '', { flags });
-      const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
-        ...r,
-        id: `p${pageNum}-row-${i + 1}`,
-        pageNum,
-        cropUrl: '', // the AI does not say where a row is on the page, so no photo strip is guessed
-        bbox: null,
-      })));
-      const docBlocks = aiRes.kind === 'letter'
-        ? aiRes.paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
-        : [
-            {
-              id: `p${pageNum}-ai-table`,
-              type: 'table',
-              pageNum,
-              rows: aiTableRows(rowsWithCrops, 'en'),
-            },
-          ];
-      const totals = validateTableTotals(rowsWithCrops, aiRes.footer);
-      return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl, usedAi: true, pageNum };
-    } catch (err) {
-      if (err?.name === 'AbortError') throw err;
-      console.error('[FormMitra] AI reader failed:', AI_READER_URL, err);
-      aiNote = `AI unavailable (${err?.message || 'error'}).`;
-      return null;
-    }
-  };
   const releaseCanvas = () => {
     if (cleanCanvas !== sourceCanvas) {
       cleanCanvas.width = 0;
       cleanCanvas.height = 0;
     }
   };
-
-  // AI FIRST: handwriting is exactly what local OCR cannot read, and loading + probing Tesseract first only
-  // made every page slower. Local OCR is now the fallback, used when the AI could not be reached.
-  if (canUseAi) {
-    const aiFirst = await readWithAi();
-    if (aiFirst) {
-      releaseCanvas();
-      return { ...aiFirst, aiNote: '' };
-    }
-  }
 
   const w = cleanCanvas.width;
   const h = cleanCanvas.height;
@@ -1157,12 +1159,14 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
     for (let i = 0; i < entries.length; i++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const src = await loadImageFn(entries[i].file, 2200);
-      try {
-        prepared.push(await prepareNotePageForAi(src, i + 1, onProgress));
-      } finally {
-        src.width = 0;
-        src.height = 0;
-      }
+      prepared.push({
+        canvas: src,
+        previewUrl: src.toDataURL('image/jpeg', 0.88),
+        release: () => {
+          src.width = 0;
+          src.height = 0;
+        },
+      });
     }
     const allRows = [];
     let header = null;
@@ -1232,6 +1236,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     (e) => e?.file &&
       !precomputedByEntryId?.[e.id]?.precomputedOcr &&
       !precomputedByEntryId?.[e.id]?.precomputedAi &&
+      !precomputedByEntryId?.[e.id]?.aiError &&
       !(e.isPdf || e.file.type === 'application/pdf' || /\.pdf$/i.test(e.name || '')) &&
       (e.file.type?.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(e.name || ''))
   );
@@ -1304,6 +1309,18 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
             const hasMultiPageUnified = Boolean(perfV2 && entryPre?.precomputedAi && dp.pageNum <= 4);
             const pagePreAi = (dp.pageNum === 1 || hasMultiPageUnified) ? entryPre?.precomputedAi : null;
             let res;
+            if (entryPre?.aiError && dp.pageNum === 1) {
+              previewCanvas.width = 0;
+              previewCanvas.height = 0;
+              pageReports.push({
+                fileName: entry.name,
+                pageNum: globalPage,
+                pdfPage: dp.pageNum,
+                status: 'error',
+                message: entryPre.aiError,
+              });
+              continue;
+            }
             if (pagePreAi || pagePreOcr) {
               previewCanvas.width = 0;
               previewCanvas.height = 0;
@@ -1315,6 +1332,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
                 pageNum: globalPage,
                 precomputedOcr: pagePreOcr || null,
                 precomputedAi: pagePreAi || null,
+                aiNote: entryPre?.aiNote || '',
                 targetPdfPage: perfV2 ? dp.pageNum : null,
                 flags: options?.flags || null,
                 croppedPreviewUrl: entryPre?.croppedPreviewUrl || pagePreviews[globalPage] || '',
@@ -1341,9 +1359,10 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
               pdfPage: dp.pageNum,
               status: res.rows?.length || res.docBlocks?.length ? 'ocr' : 'blank',
               aiProvider: res.provider || '',
+              aiNote: res.aiNote || '',
               message:
                 res.rows?.length || res.docBlocks?.length
-                  ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.`
+                  ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`
                   : 'No readable text found on this scanned page.',
             });
           }
@@ -1396,6 +1415,16 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     globalPage += 1;
     try {
       const entryPre = precomputedByEntryId?.[entry.id];
+      if (entryPre?.aiError) {
+        if (entryPre.croppedPreviewUrl) pagePreviews[globalPage] = entryPre.croppedPreviewUrl;
+        pageReports.push({
+          fileName: entry.name,
+          pageNum: globalPage,
+          status: 'error',
+          message: entryPre.aiError,
+        });
+        continue;
+      }
       let res;
       if (entryPre?.precomputedAi || entryPre?.precomputedOcr) {
         res = await extractNoteOrBillTable(null, {
@@ -1406,6 +1435,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
           pageNum: globalPage,
           precomputedOcr: entryPre.precomputedOcr || null,
           precomputedAi: entryPre.precomputedAi || null,
+          aiNote: entryPre.aiNote || '',
           croppedPreviewUrl: entryPre.croppedPreviewUrl || '',
         });
       } else {

@@ -1530,12 +1530,14 @@ export default function App() {
               isFlagOn('FM_PERF_V2') &&
               (activeTool === 'note_excel' || latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
             ) {
-              // Skip slow mobile pre-AI Tesseract loop: invoke high-accuracy unified AI directly (~4-7s) and only run local OCR if AI fails.
+              // Skip slow mobile pre-AI Tesseract loop: invoke Gemini unified AI directly and report honest failure if unavailable.
               let unifiedHandwritten = null;
+              let unifiedError = '';
               try {
                 unifiedHandwritten = await readUnifiedCached(rawCanvases.canvases.slice(0, 4));
-              } catch {
+              } catch (err) {
                 unifiedHandwritten = null;
+                unifiedError = err?.message || 'Gemini AI reader unavailable';
               }
               if (unifiedHandwritten?.family === 'id' && unifiedHandwritten?.document) {
                 setReaderStatus('available');
@@ -1550,7 +1552,16 @@ export default function App() {
                   precomputedAi: { ...unifiedHandwritten.note, provider: unifiedHandwritten.provider },
                   croppedPreviewUrl: origUrl,
                 };
+              } else if (unifiedError && (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)) {
+                setReaderStatus('unavailable');
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  aiError: unifiedError,
+                  croppedPreviewUrl: origUrl,
+                };
+                entryClassifications.push({ id: entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
+                setDetectedKindInfo({ kind: 'note', family: 'note_excel' });
               } else {
+                if (unifiedError) setReaderStatus('unavailable');
                 const ocrFallback = await runSinglePageOcrPass(
                   rawCanvases.canvases,
                   (pct) => { if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct })); },
@@ -1559,6 +1570,7 @@ export default function App() {
                 );
                 precomputedNoteByEntryRef.current[entry.id] = {
                   precomputedOcr: ocrFallback,
+                  aiNote: unifiedError,
                   croppedPreviewUrl: ocrFallback.cropPreviewUrl || origUrl,
                 };
                 entryClassifications.push({ id: entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
@@ -1631,6 +1643,7 @@ export default function App() {
                 if (gate.readerNotice) setReaderStatus('unavailable');
                 precomputedNoteByEntryRef.current[entry.id] = {
                   precomputedOcr: ocrPass,
+                  aiNote: gate.readerNotice || '',
                   croppedPreviewUrl: ocrPass.cropPreviewUrl || origUrl,
                 };
                 if (gate.classification.family !== 'note_excel') {

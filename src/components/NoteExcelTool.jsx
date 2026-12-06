@@ -151,7 +151,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v10', // v9: AI-first reading + row math checks (older cached reads may hold wrong offline text)
+        kind: 'doc-structured-v11', // v11: Gemini-exclusive notes + honest error surfacing (invalidate old fallback cache)
       }),
     };
   };

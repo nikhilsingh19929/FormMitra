@@ -17,7 +17,7 @@ export const PROVIDER_CAPABILITIES = Object.freeze({
 const OPENAI_ENDPOINTS = Object.freeze({
   openai: { url: 'https://api.openai.com/v1/chat/completions', defaultModel: 'gpt-4.1-mini' },
   groq: { url: 'https://api.groq.com/openai/v1/chat/completions', defaultModel: 'meta-llama/llama-4-scout-17b-16e-instruct' },
-  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'google/gemini-2.5-flash' },
+  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'google/gemini-3.8-flash' },
   sambanova: { url: 'https://api.sambanova.ai/v1/chat/completions', defaultModel: 'Llama-3.2-11B-Vision-Instruct' },
   nvidia: { url: 'https://integrate.api.nvidia.com/v1/chat/completions', defaultModel: 'meta/llama-3.2-90b-vision-instruct' },
 });
@@ -31,15 +31,15 @@ function splitKeys(val) {
 
 export function buildProviderPoolV2(env = process.env, opts = {}) {
   const mode = String(opts.mode || 'note').toLowerCase();
-  const noteOnlyHighAccuracy = mode === 'note' || mode === 'auto';
-  const defaultOrder = noteOnlyHighAccuracy
-    ? 'gemini,openrouter,openai,nvidia'
+  const noteOnlyGemini = mode === 'note' || mode === 'auto';
+  const defaultOrder = noteOnlyGemini
+    ? 'gemini'
     : 'gemini,openrouter,openai,groq,sambanova,nvidia,cloudflare';
-  const highAccuracyAllow = new Set(['gemini', 'openrouter', 'openai', 'nvidia']);
+  const geminiOnlyAllow = new Set(['gemini']);
   const order = String(env.AI_PROVIDER_ORDER || defaultOrder)
     .split(',')
     .map((s) => s.trim().toLowerCase())
-    .filter((p) => (p in PROVIDER_CAPABILITIES) && (!noteOnlyHighAccuracy || highAccuracyAllow.has(p)));
+    .filter((p) => (p in PROVIDER_CAPABILITIES) && (!noteOnlyGemini || geminiOnlyAllow.has(p)));
 
   const requireStructured = Boolean(opts.requireStructured);
   const pool = [];
@@ -50,7 +50,7 @@ export function buildProviderPoolV2(env = process.env, opts = {}) {
 
     if (provider === 'gemini') {
       const keys = splitKeys(env.GEMINI_API_KEYS || env.GEMINI_API_KEY);
-      const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
+      const model = env.GEMINI_MODEL || 'gemini-3.8-flash';
       keys.forEach((key, idx) => pool.push({ slotId: `gemini#${idx + 1}`, provider, key, model, caps }));
     } else if (provider === 'cloudflare') {
       const keys = splitKeys(env.CLOUDFLARE_API_TOKENS || env.CLOUDFLARE_API_TOKEN);
