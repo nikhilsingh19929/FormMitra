@@ -636,6 +636,9 @@ export default function App() {
         }
         const caps = track.getCapabilities?.() || {};
         setHasTorch(Boolean(caps.torch));
+        if (caps.focusMode?.includes?.('continuous') && track.applyConstraints) {
+          track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+        }
         if (caps.zoom && typeof caps.zoom.min === 'number' && typeof caps.zoom.max === 'number') {
           setZoomRange({ min: caps.zoom.min, max: caps.zoom.max, step: caps.zoom.step || 0.2 });
           setCameraZoom(caps.zoom.min);
@@ -2504,10 +2507,10 @@ export default function App() {
         </div>
       </main>
 
-      {/* Live Camera Modal */}
+      {/* Live Camera Modal (Desktop / Fallback) */}
       {cameraOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-4 space-y-3 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
+          <div className="bg-white rounded-3xl max-w-2xl w-full p-3 sm:p-4 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between">
               <span className="text-sm font-extrabold text-[#0F172A]">{t.cameraTitle}</span>
               <button
@@ -2518,36 +2521,34 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <video ref={videoRef} autoPlay playsInline className="w-full rounded-2xl bg-black max-h-80 object-cover" />
-            {(hasTorch || zoomRange) && (
-              <div className="flex items-center justify-between gap-3 px-1">
-                {hasTorch && (
-                  <button
-                    type="button"
-                    onClick={toggleTorch}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
-                      torchOn ? 'bg-[#F59E0B] text-white' : 'bg-[#F1F5F9] text-[#0F172A]'
-                    }`}
-                  >
-                    {torchOn ? 'Torch On' : 'Torch'}
-                  </button>
-                )}
-                {zoomRange && (
-                  <label className="flex items-center gap-2 text-xs font-bold text-[#334155] flex-1">
-                    <span>Zoom</span>
-                    <input
-                      type="range"
-                      min={zoomRange.min}
-                      max={zoomRange.max}
-                      step={zoomRange.step}
-                      value={cameraZoom}
-                      onChange={(e) => changeCameraZoom(e.target.value)}
-                      className="flex-1 accent-[#2563EB]"
-                    />
-                  </label>
-                )}
-              </div>
-            )}
+            <video ref={videoRef} autoPlay playsInline className="w-full rounded-2xl bg-black max-h-[65vh] object-contain" />
+            <div className="flex items-center justify-between gap-3 px-1">
+              <button
+                type="button"
+                disabled={!hasTorch}
+                onClick={toggleTorch}
+                title={hasTorch ? 'Toggle flash / torch' : 'Flash unsupported by this browser webcam'}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  torchOn ? 'bg-[#F59E0B] text-white' : 'bg-[#F1F5F9] text-[#0F172A]'
+                }`}
+              >
+                {torchOn ? 'Flash On' : 'Flash'}
+              </button>
+              {zoomRange && (
+                <label className="flex items-center gap-2 text-xs font-bold text-[#334155] flex-1">
+                  <span>Zoom</span>
+                  <input
+                    type="range"
+                    min={zoomRange.min}
+                    max={zoomRange.max}
+                    step={zoomRange.step}
+                    value={cameraZoom}
+                    onChange={(e) => changeCameraZoom(e.target.value)}
+                    className="flex-1 accent-[#2563EB]"
+                  />
+                </label>
+              )}
+            </div>
             {cameraShots.length > 0 && (
               <div className="flex items-center gap-1.5 overflow-x-auto px-1">
                 {cameraShots.map((src, i) => (

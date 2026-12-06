@@ -40,9 +40,14 @@ export default function WorkspaceTop({
   };
 
   const handleCameraClick = () => {
+    // On phones/tablets, launch the real native device Camera app directly so autofocus,
+    // manual focus, HDR, and flash (Auto/On/Off) all work natively instead of a cramped web box.
+    if (isTouch && cameraInputRef.current) {
+      cameraInputRef.current.value = '';
+      cameraInputRef.current.click();
+      return;
+    }
     const hasGetUserMedia = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-    // Live in-app camera on every device: it stays open so several pages can be shot back to back.
-    // The native one-photo camera sheet is only the fallback (in-app browsers, blocked permission).
     if (!hasGetUserMedia) {
       cameraInputRef.current?.click();
       return;
