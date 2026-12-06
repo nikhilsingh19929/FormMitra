@@ -7,6 +7,9 @@ import {
   normalizeDate,
   hasUsableReading,
   readVisionDocument,
+  readUnifiedVisionDocument,
+  normalizeUnifiedKind,
+  routeWithConfidenceGate,
   createExtractionCoordinator,
 } from '../../src/utils/documentReader.js';
 import { createReaderServer, makeVisionRequest } from '../../server/document-reader.mjs';
@@ -196,4 +199,117 @@ test('P2-4, P2-5, P2-8: readVisionDocument rejects empty fields, forwards timeou
   assert.equal(r3.name, 'FRESH PERSON');
   assert.equal(fetchCalls, callsBeforeCacheHit + 1);
   assert.equal(cache.get('file-1').name, 'FRESH PERSON');
+});
+
+test('AI gate: 0 fetch for local accepts, 1 combined fetch for ambiguous, invalid kind -> unknown, fallback & cache bypass', async (t) => {
+  const fakeCanvas = { width: 100, height: 100, toDataURL: () => 'data:image/jpeg;base64,AA==' };
+  let fetchCount = 0;
+  let serverPayload = { kind: 'bogus_kind', document: { docType: 'pan', name: 'SAMPLE', panNumber: 'ABCDE1234F' } };
+  let shouldFail = false;
+
+  t.mock.method(globalThis, 'fetch', async (_url, opt) => {
+    fetchCount++;
+    const body = JSON.parse(opt.body);
+    assert.equal(body.mode, 'auto');
+    if (shouldFail) return { ok: false, status: 503, json: async () => ({ error: 'AI busy' }) };
+    return { ok: true, json: async () => serverPayload };
+  });
+
+  // 1. Local accept (clear bill) -> 0 fetch calls
+  const classCache = new Map();
+  const localOut = await routeWithConfidenceGate({
+    classifyInput: { text: 'TAX INVOICE\nGSTIN: 27AAAAA0000A1Z5\nQty 5 Rate 200 Amount 1000\nGrand Total: 1000', ocrConfidence: 90 },
+    classificationCache: classCache,
+    cacheKey: 'hash-bill',
+    aiEnabled: true,
+    canvases: [fakeCanvas],
+    readUnified: (pg) => readUnifiedVisionDocument(pg, { endpoint: '/api/read-document' }),
+  });
+  assert.equal(localOut.classification.kind, 'bill');
+  assert.equal(localOut.usedAi, false);
+  assert.equal(fetchCount, 0);
+
+  // 2. Cache hit without forceFresh -> still 0 fetch; forceFresh -> re-classifies
+  const cachedHit = await routeWithConfidenceGate({
+    classifyInput: { text: 'ambiguous text' }, // ignored because cache hits
+    classificationCache: classCache,
+    cacheKey: 'hash-bill',
+    aiEnabled: true,
+    canvases: [fakeCanvas],
+    readUnified: (pg) => readUnifiedVisionDocument(pg, { endpoint: '/api/read-document' }),
+  });
+  assert.equal(cachedHit.classification.kind, 'bill');
+  assert.equal(fetchCount, 0);
+
+  // 3. Ambiguous input -> exactly 1 fetch; invalid kind validated to 'unknown'
+  assert.equal(normalizeUnifiedKind('made_up_kind'), 'unknown');
+  const ambOut = await routeWithConfidenceGate({
+    classifyInput: { text: 'unclear scan', ocrConfidence: 35 },
+    classificationCache: classCache,
+    cacheKey: 'hash-amb',
+    aiEnabled: true,
+    canvases: [fakeCanvas],
+    readUnified: (pg) => readUnifiedVisionDocument(pg, { endpoint: '/api/read-document' }),
+  });
+  assert.equal(fetchCount, 1);
+  assert.equal(ambOut.usedAi, true);
+  assert.equal(ambOut.unified.kind, 'unknown');
+  assert.equal(ambOut.unified.document.panNumber, 'ABCDE1234F');
+
+  // 4. forceFresh bypasses classificationCache and AI failure falls back safely
+  shouldFail = true;
+  const failOut = await routeWithConfidenceGate({
+    classifyInput: { text: 'unclear scan', ocrConfidence: 35 },
+    classificationCache: classCache,
+    cacheKey: 'hash-amb',
+    forceFresh: true,
+    aiEnabled: true,
+    canvases: [fakeCanvas],
+    readUnified: (pg) => readUnifiedVisionDocument(pg, { endpoint: '/api/read-document' }),
+  });
+  assert.equal(fetchCount, 2);
+  assert.equal(failOut.usedAi, false);
+  assert.equal(failOut.unified, null);
+  assert.match(failOut.readerNotice, /AI busy/);
+});
+
+test('Mixed batch per-file classification and cancellation on removal', async () => {
+  const coordinator = createExtractionCoordinator();
+  const classCache = new Map();
+
+  // Mixed batch: entry 1 = Aadhaar, entry 2 = GST Bill -> each preserves own family/kind
+  const res1 = await routeWithConfidenceGate({
+    classifyInput: { text: 'Government of India\nUIDAI\n1234 5678 9012', ocrConfidence: 88 },
+    classificationCache: classCache,
+    cacheKey: 'hash-id',
+    aiEnabled: true,
+  });
+  const res2 = await routeWithConfidenceGate({
+    classifyInput: { text: 'TAX INVOICE\nGSTIN: 27AAAAA0000A1Z5\nQty 2 Rate 500 Amount 1000\nGrand Total: 1000', ocrConfidence: 88 },
+    classificationCache: classCache,
+    cacheKey: 'hash-bill',
+    aiEnabled: true,
+  });
+  assert.equal(res1.classification.family, 'id');
+  assert.equal(res2.classification.family, 'note_excel');
+
+  // Removal invalidates pending classification
+  let resolveSlow;
+  let committedClass = null;
+  const job = coordinator.start();
+  const pending = job.run(
+    (signal) => routeWithConfidenceGate({
+      classifyInput: { text: 'noisy', ocrConfidence: 30 },
+      aiEnabled: true,
+      canvases: [{ width: 10, height: 10 }],
+      signal,
+      readUnified: () => new Promise((resolve) => { resolveSlow = resolve; }),
+    }),
+    { onSuccess: (r) => { committedClass = r; } }
+  );
+  coordinator.cancel();
+  resolveSlow?.({ kind: 'bill', family: 'note_excel', note: { rows: [{ item: 'x', rateMin: 1 }] } });
+  const out = await pending;
+  assert.equal(out, null);
+  assert.equal(committedClass, null);
 });

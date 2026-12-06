@@ -766,11 +766,172 @@ export function appendPageExtractionResult(acc, res) {
   return acc;
 }
 
+function buildPositionedLinesFromPrecomputedOcr(precomputedOcr, pageNum, pageWidth, pageHeight) {
+  const lines = Array.isArray(precomputedOcr?.lines) ? precomputedOcr.lines : [];
+  const gapThresh = Math.max(18, pageWidth * 0.035);
+  const out = [];
+
+  for (const ln of lines) {
+    const text = String(ln?.text || '').replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const words = Array.isArray(ln?.words) ? ln.words.filter((w) => w?.text && w?.bbox) : [];
+    let x0 = ln?.x0 ?? 0;
+    let y0 = ln?.y0 ?? 0;
+    let x1 = ln?.x1 ?? pageWidth;
+    let y1 = ln?.y1 ?? 0;
+    const positionedCells = [];
+
+    if (words.length >= 2) {
+      x0 = Math.min(...words.map((w) => w.bbox.x0 ?? 0));
+      y0 = Math.min(...words.map((w) => w.bbox.y0 ?? 0));
+      x1 = Math.max(...words.map((w) => w.bbox.x1 ?? x0));
+      y1 = Math.max(...words.map((w) => w.bbox.y1 ?? y0));
+
+      const sorted = [...words].sort((a, b) => (a.bbox.x0 ?? 0) - (b.bbox.x0 ?? 0));
+      let cur = { texts: [sorted[0].text], x0: sorted[0].bbox.x0 ?? 0, x1: sorted[0].bbox.x1 ?? 0 };
+      for (let i = 1; i < sorted.length; i++) {
+        const w = sorted[i];
+        const wx0 = w.bbox.x0 ?? 0;
+        const wx1 = w.bbox.x1 ?? wx0;
+        if (wx0 - cur.x1 > gapThresh) {
+          positionedCells.push({ text: cur.texts.join(' '), x0: cur.x0, x1: cur.x1 });
+          cur = { texts: [w.text], x0: wx0, x1: wx1 };
+        } else {
+          cur.texts.push(w.text);
+          cur.x1 = Math.max(cur.x1, wx1);
+        }
+      }
+      positionedCells.push({ text: cur.texts.join(' '), x0: cur.x0, x1: cur.x1 });
+    }
+
+    out.push({
+      text,
+      x0,
+      x1,
+      y0,
+      y1,
+      height: Math.max(12, y1 - y0),
+      pageNum,
+      cropUrl: ln?.cropUrl || '',
+      positionedCells: positionedCells.length >= 2 ? positionedCells : null,
+      cells: positionedCells.length >= 2 ? positionedCells.map((c) => c.text) : null,
+    });
+  }
+
+  if (!out.length && typeof precomputedOcr?.text === 'string') {
+    for (const lineText of precomputedOcr.text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)) {
+      out.push({ text: lineText, x0: 0, x1: pageWidth, y0: 0, y1: 16, height: 16, pageNum, cropUrl: '', positionedCells: null, cells: null });
+    }
+  }
+  return out;
+}
+
+function formatPrecomputedAiNote(aiRes, pageNum, croppedPreviewUrl = '') {
+  const rowsRaw = Array.isArray(aiRes?.rows) ? aiRes.rows : [];
+  const paragraphsRaw = Array.isArray(aiRes?.paragraphs) ? aiRes.paragraphs : [];
+  const paragraphs = paragraphsRaw
+    .map((x) => ({ pageIdx: 0, text: String(x?.text ?? x ?? '').trim() }))
+    .filter((x) => x.text);
+  const isLetter = aiRes?.kind === 'letter' || (paragraphs.length > 0 && !rowsRaw.length);
+
+  const rowsWithCrops = stitchSections(
+    (isLetter ? [] : rowsRaw).map((r, i) => {
+      const measure = String(r.measure || '').trim();
+      const item = String(r.item || '').trim();
+      const rateMin = r.rateMin != null && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
+      const rateMax = rangeUpper(r.rateMin, r.rateMax);
+      const fromSize = measureToFeet(measure);
+      const qty = r.qty != null && Number.isFinite(Number(r.qty)) ? Number(r.qty) : fromSize;
+      const amount = r.amount != null && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
+      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount });
+      return {
+        id: `p${pageNum}-row-${i + 1}`,
+        sr: Number(r.sr) || i + 1,
+        item,
+        ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
+        section: String(r.section || '').trim(),
+        ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
+        measure,
+        unit: String(r.unit || '').trim(),
+        qty,
+        rateMin,
+        rateMax,
+        amount,
+        flag: reasons.length > 0,
+        flagReason: reasons.join('; '),
+        pageNum,
+        cropUrl: '',
+        bbox: null,
+      };
+    })
+  );
+
+  const docBlocks = isLetter
+    ? paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
+    : [{ id: `p${pageNum}-ai-table`, type: 'table', pageNum, rows: aiTableRows(rowsWithCrops, 'en') }];
+
+  const header = splitInvocation({
+    ...englishFields(aiRes?.header),
+    invocation: aiRes?.header?.invocation,
+    title: aiRes?.header?.title,
+    subtitle: aiRes?.header?.subtitle,
+    date: cleanDate(normalizeIndicDigits(aiRes?.header?.date || '')),
+  });
+  const sectionTotals = (Array.isArray(aiRes?.sectionTotals) ? aiRes.sectionTotals : [])
+    .map((t) => ({ section: String(t?.section || '').trim(), total: t?.total != null && Number.isFinite(Number(t.total)) ? Number(t.total) : null }))
+    .filter((t) => t.section && t.total != null);
+  const footer = {
+    phone: normalizeIndicDigits(aiRes?.footer?.phone || ''),
+    grandTotal: aiRes?.footer?.grandTotal != null && Number.isFinite(Number(aiRes.footer.grandTotal)) ? Number(aiRes.footer.grandTotal) : null,
+  };
+  const totals = validateTableTotals(rowsWithCrops, footer);
+  return {
+    provider: String(aiRes?.provider || ''),
+    kind: isLetter ? 'letter' : 'table',
+    paragraphs: isLetter ? paragraphs : [],
+    header,
+    rows: rowsWithCrops,
+    docBlocks,
+    sectionTotals,
+    footer,
+    ...totals,
+    croppedPreviewUrl,
+    usedAi: true,
+    aiNote: '',
+    pageNum,
+  };
+}
+
 /**
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1 } = options;
+  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, croppedPreviewUrl: passedPreviewUrl = '' } = options;
+
+  if (precomputedAi) {
+    return formatPrecomputedAiNote(precomputedAi, pageNum, passedPreviewUrl || precomputedOcr?.cropPreviewUrl || '');
+  }
+
+  if (precomputedOcr) {
+    const w = precomputedOcr.pageWidth || sourceCanvas?.width || 1000;
+    const h = precomputedOcr.pageHeight || sourceCanvas?.height || 1400;
+    const positionedLines = buildPositionedLinesFromPrecomputedOcr(precomputedOcr, pageNum, w, h);
+    const { rows, docBlocks, rawLines } = linesToTableAndBlocks(positionedLines, pageNum, w, h);
+    const meta = extractHeaderAndFooterMeta(rawLines);
+    const totals = validateTableTotals(rows, meta.footer);
+    return {
+      header: meta.header,
+      rows,
+      docBlocks,
+      footer: meta.footer,
+      ...totals,
+      croppedPreviewUrl: passedPreviewUrl || precomputedOcr.cropPreviewUrl || '',
+      usedAi: false,
+      aiNote: '',
+      pageNum,
+      rawLines,
+    };
+  }
 
   onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
   const prep = await prepareDocumentAsync(sourceCanvas, 'document-page', {
@@ -1038,7 +1199,7 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
  * - Returns both Excel `rows` and Word `docBlocks` + per-page preview URLs so UI shows evidence boxes.
  */
 export async function extractStructuredDocumentFromFiles(fileEntries = [], options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null } = options;
+  const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null, precomputedByEntryId = {} } = options;
 
   const pageAcc = {
     allRows: [],
@@ -1054,8 +1215,12 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
   let batchMetaPushed = false;
 
   // Two or more photos are pages of one note: read them together so continuation pages keep their section.
+  // Skip batching entries that already have precomputed single-pass OCR or unified AI results.
   const imageEntries = (fileEntries || []).filter(
-    (e) => e?.file && !(e.isPdf || e.file.type === 'application/pdf' || /\.pdf$/i.test(e.name || '')) &&
+    (e) => e?.file &&
+      !precomputedByEntryId?.[e.id]?.precomputedOcr &&
+      !precomputedByEntryId?.[e.id]?.precomputedAi &&
+      !(e.isPdf || e.file.type === 'application/pdf' || /\.pdf$/i.test(e.name || '')) &&
       (e.file.type?.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif)$/i.test(e.name || ''))
   );
   let batch = null;
@@ -1121,18 +1286,37 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
               message: rows.length || docBlocks.length ? 'Reused digital PDF text directly (no OCR needed).' : 'Page contained minimal text.',
             });
           } else {
-            const hiCanvas = await renderSinglePdfPage(opened.pdf, dp.pageNum, 2.1);
-            previewCanvas.width = 0;
-            previewCanvas.height = 0;
-            const res = await extractNoteOrBillTable(hiCanvas, {
-              ocrLang,
-              useAi,
-              signal,
-              onProgress,
-              pageNum: globalPage,
-            });
-            hiCanvas.width = 0;
-            hiCanvas.height = 0;
+            const entryPre = precomputedByEntryId?.[entry.id];
+            const pagePreOcr = entryPre?.pages?.[dp.pageNum - 1] || (dp.pageNum === 1 ? entryPre?.precomputedOcr : null);
+            const pagePreAi = dp.pageNum === 1 ? entryPre?.precomputedAi : null;
+            let res;
+            if (pagePreAi || pagePreOcr) {
+              previewCanvas.width = 0;
+              previewCanvas.height = 0;
+              res = await extractNoteOrBillTable(null, {
+                ocrLang,
+                useAi: false,
+                signal,
+                onProgress,
+                pageNum: globalPage,
+                precomputedOcr: pagePreOcr || null,
+                precomputedAi: pagePreAi || null,
+                croppedPreviewUrl: entryPre?.croppedPreviewUrl || pagePreviews[globalPage] || '',
+              });
+            } else {
+              const hiCanvas = await renderSinglePdfPage(opened.pdf, dp.pageNum, 2.1);
+              previewCanvas.width = 0;
+              previewCanvas.height = 0;
+              res = await extractNoteOrBillTable(hiCanvas, {
+                ocrLang,
+                useAi,
+                signal,
+                onProgress,
+                pageNum: globalPage,
+              });
+              hiCanvas.width = 0;
+              hiCanvas.height = 0;
+            }
             if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
             appendPageExtractionResult(pageAcc, res);
             pageReports.push({
@@ -1195,17 +1379,32 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     // Image file
     globalPage += 1;
     try {
-      if (!loadImageFn) throw new Error('Image loader unavailable');
-      const canvas = await loadImageFn(entry.file, 2200);
-      const res = await extractNoteOrBillTable(canvas, {
-        ocrLang,
-        useAi,
-        signal,
-        onProgress,
-        pageNum: globalPage,
-      });
-      canvas.width = 0;
-      canvas.height = 0;
+      const entryPre = precomputedByEntryId?.[entry.id];
+      let res;
+      if (entryPre?.precomputedAi || entryPre?.precomputedOcr) {
+        res = await extractNoteOrBillTable(null, {
+          ocrLang,
+          useAi: false,
+          signal,
+          onProgress,
+          pageNum: globalPage,
+          precomputedOcr: entryPre.precomputedOcr || null,
+          precomputedAi: entryPre.precomputedAi || null,
+          croppedPreviewUrl: entryPre.croppedPreviewUrl || '',
+        });
+      } else {
+        if (!loadImageFn) throw new Error('Image loader unavailable');
+        const canvas = await loadImageFn(entry.file, 2200);
+        res = await extractNoteOrBillTable(canvas, {
+          ocrLang,
+          useAi,
+          signal,
+          onProgress,
+          pageNum: globalPage,
+        });
+        canvas.width = 0;
+        canvas.height = 0;
+      }
       if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
       appendPageExtractionResult(pageAcc, res);
       pageReports.push({

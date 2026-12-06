@@ -1,3 +1,5 @@
+import { ALLOWED_DOCUMENT_KINDS, classifyDocument, familyForKind } from './classifyDocument.js';
+
 const FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality', 'mobile', 'email', 'category', 'qualification', 'income'];
 const USABLE_IDENTITY_FIELDS = ['name', 'givenName', 'fatherName', 'motherName', 'dob', 'aadhaarNumber', 'panNumber', 'passportNumber', 'passportExpiry', 'pincode', 'fullAddress', 'careOf', 'mobile', 'email'];
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 1500) : '';
@@ -126,10 +128,9 @@ export async function readDocument(canvases, { readQr, readLocal, readVision, ai
   return readerNotice ? { ...result, readerNotice } : result;
 }
 
-export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9, timeoutMs = 26_000, forceFresh = false }) {
-  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
+function encodeCanvasesToDataUrls(canvases, maxDim = 2200, quality = 0.9) {
   if (canvases.length > 4) throw new Error('AI supports up to four document pages together.');
-  const images = canvases.map(canvas => {
+  return canvases.map(canvas => {
     const scale = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
     if (scale === 1) return canvas.toDataURL('image/jpeg', quality);
     const resized = document.createElement('canvas');
@@ -139,11 +140,19 @@ export async function readVisionDocument(canvases, { endpoint, signal, cache, ca
     resized.width = resized.height = 0;
     return image;
   });
-  if (token === undefined) {
-    try { token = sessionStorage.getItem('fm_reader_token') || ''; } catch { token = ''; }
-  }
+}
+
+function resolveReaderToken(token) {
+  if (token !== undefined) return token;
+  try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
+}
+
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9, timeoutMs = 26_000, forceFresh = false }) {
+  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
+  const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
+  const resolvedToken = resolveReaderToken(token);
   const response = await fetch(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
     body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
   });
   const body = await response.json().catch(() => ({}));
@@ -152,4 +161,130 @@ export async function readVisionDocument(canvases, { endpoint, signal, cache, ca
   if (!hasUsableReading(result) && !result.identityConflict) throw new Error('Reader returned no usable fields.');
   if (cache && cacheKey) cache.set(cacheKey, result);
   return result;
+}
+
+export function normalizeUnifiedKind(rawKind) {
+  const k = typeof rawKind === 'string' ? rawKind.trim().toLowerCase() : 'unknown';
+  return ALLOWED_DOCUMENT_KINDS.includes(k) ? k : 'unknown';
+}
+
+export function normalizeUnifiedVisionReading(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Reader returned an invalid document.');
+  const kind = normalizeUnifiedKind(raw.kind);
+  const family = kind !== 'unknown' ? familyForKind(kind) : 'unknown';
+
+  let document = null;
+  const rawDoc = raw.document && typeof raw.document === 'object' && !Array.isArray(raw.document)
+    ? raw.document
+    : (raw.docType || (!raw.note && !Array.isArray(raw.rows) && !Array.isArray(raw.paragraphs)) ? raw : null);
+  if (rawDoc) {
+    const normalized = normalizeVisionReading(rawDoc);
+    if (hasUsableReading(normalized) || normalized.identityConflict) {
+      document = normalized;
+    }
+  }
+
+  let note = null;
+  const rawNote = raw.note && typeof raw.note === 'object' && !Array.isArray(raw.note)
+    ? raw.note
+    : (Array.isArray(raw.rows) || Array.isArray(raw.paragraphs) ? raw : null);
+  if (rawNote) {
+    const hasRows = Array.isArray(rawNote.rows) && rawNote.rows.length > 0;
+    const hasText = Array.isArray(rawNote.paragraphs) && rawNote.paragraphs.some(x => String(x?.text ?? x ?? '').trim().length > 0);
+    if (hasRows || hasText) {
+      note = {
+        ...rawNote,
+        kind: rawNote.kind === 'letter' || kind === 'letter' ? 'letter' : 'table',
+        rows: Array.isArray(rawNote.rows) ? rawNote.rows : [],
+        paragraphs: Array.isArray(rawNote.paragraphs) ? rawNote.paragraphs : [],
+      };
+    }
+  }
+
+  if (!document && !note) throw new Error('Reader returned no usable fields.');
+  const resolvedFamily = family !== 'unknown' ? family : document ? 'id' : 'note_excel';
+  return {
+    kind,
+    family: resolvedFamily,
+    provider: typeof raw.provider === 'string' ? raw.provider : '',
+    document,
+    note,
+  };
+}
+
+export async function readUnifiedVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1600, quality = 0.85, timeoutMs = 26_000, forceFresh = false }) {
+  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
+  const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
+  const resolvedToken = resolveReaderToken(token);
+  const response = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
+    body: JSON.stringify({ images, mode: 'auto' }),
+    signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
+  const result = normalizeUnifiedVisionReading(body);
+  if (cache && cacheKey) cache.set(cacheKey, result);
+  return result;
+}
+
+export async function routeWithConfidenceGate({
+  classifyInput = {},
+  classificationCache = null,
+  cacheKey = null,
+  forceFresh = false,
+  aiEnabled = false,
+  canvases = [],
+  readUnified = null,
+  signal = null,
+  onClassified = null,
+} = {}) {
+  checkAbort(signal);
+  let classification = !forceFresh && classificationCache && cacheKey ? classificationCache.get(cacheKey) : null;
+  if (!classification) {
+    classification = classifyDocument(classifyInput);
+    if (classificationCache && cacheKey) classificationCache.set(cacheKey, classification);
+  }
+  checkAbort(signal);
+  onClassified?.(classification);
+
+  if (!classification.needsAi || !aiEnabled || !readUnified || !canvases?.length) {
+    return { classification, unified: null, usedAi: false, readerNotice: '' };
+  }
+
+  try {
+    const unified = await readUnified(canvases);
+    checkAbort(signal);
+    const validatedKind = normalizeUnifiedKind(unified?.kind);
+    const resolvedFamily = validatedKind !== 'unknown'
+      ? familyForKind(validatedKind)
+      : (unified?.family === 'id' || unified?.family === 'note_excel' ? unified.family : 'unknown');
+    if (validatedKind !== 'unknown') {
+      classification = {
+        ...classification,
+        kind: validatedKind,
+        family: resolvedFamily,
+        needsAi: false,
+        evidence: Array.from(new Set([...(classification.evidence || []), 'ai_unified'])),
+      };
+      if (classificationCache && cacheKey) classificationCache.set(cacheKey, classification);
+      onClassified?.(classification);
+    }
+    return {
+      classification,
+      unified: { ...unified, kind: validatedKind, family: resolvedFamily },
+      usedAi: true,
+      readerNotice: '',
+    };
+  } catch (error) {
+    checkAbort(signal);
+    if (error?.name === 'AbortError') throw error;
+    return {
+      classification,
+      unified: null,
+      usedAi: false,
+      readerNotice: error?.message || 'AI reader unavailable',
+    };
+  }
 }

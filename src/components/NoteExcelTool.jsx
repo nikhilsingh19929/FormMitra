@@ -56,6 +56,7 @@ export default function NoteExcelTool({
   savedEditsByDocKey = {},
   onUpdateEdits = null,
   onClearDocEdits = null,
+  precomputedByEntryId = {},
 }) {
   const [localMode, setLocalMode] = useState(mode || 'excel');
   const activeMode = setMode ? mode : localMode;
@@ -178,6 +179,7 @@ export default function NoteExcelTool({
       const res = await extractStructuredDocumentFromFiles(entries, {
         ocrLang,
         useAi,
+        precomputedByEntryId: forceFresh ? {} : precomputedByEntryId,
         signal: controller.signal,
         loadImageFn: loadImageFileToCanvas,
         onProgress: (msg) => {

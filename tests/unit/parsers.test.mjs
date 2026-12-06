@@ -7,7 +7,7 @@ import path from 'node:path';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '../..');
 
-const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions, splitPersonNameParts, extractColumnAddressFromWords, extractGenderFromText } = await import('../../src/utils/aadhaarOcr.js');
+const { parseAadhaarOcrText, verifyIcaoCheckDigit, mergeDocumentExtractions, splitPersonNameParts, extractColumnAddressFromWords, extractGenderFromText, runSinglePageOcrPass, extractAadhaarViaOcr } = await import('../../src/utils/aadhaarOcr.js');
 const { lookupIndianPincode, restoreAddressAreaWithPincode } = await import('../../src/utils/indianPincode.js');
 const { computeInverseHomography, prepareDocument, registerDocumentDetector, validateDetectedQuad } = await import('../../src/utils/docPrep.js');
 const { confirmDisplayedFields } = await import('../../src/utils/documentReader.js');
@@ -822,4 +822,45 @@ test('P1-1, P1-2, P1-3, P2-8, Audit: App.jsx wiring and single-doc identityConfl
   assert.ok(fillFn.includes('if (d.identityConflict)'));
   assert.ok(fillFn.includes('fillStatus:'));
   assert.ok(fillFn.includes("aadhaarNumber: pickSafe('aadhaarNumber', d.aadhaarNumber)"));
+});
+
+test('runSinglePageOcrPass + extractAadhaarViaOcr reuse single OCR pass without calling worker.recognize twice', async () => {
+  let recognizeCalls = 0;
+  const fakeWorker = {
+    recognize: async () => {
+      recognizeCalls++;
+      return {
+        data: {
+          text: 'INCOME TAX DEPARTMENT\nPermanent Account Number\nABCDE1234F\nSAMPLE PERSON\nSAMPLE FATHER\n01/01/1990',
+          blocks: [{
+            paragraphs: [{
+              lines: [
+                { text: 'INCOME TAX DEPARTMENT', confidence: 90, words: [{ text: 'INCOME', confidence: 90, bbox: { x0: 10, y0: 10, x1: 90, y1: 30 } }] },
+                { text: 'ABCDE1234F', confidence: 92, words: [{ text: 'ABCDE1234F', confidence: 92, bbox: { x0: 10, y0: 40, x1: 140, y1: 60 } }] },
+                { text: 'SAMPLE PERSON', confidence: 88, words: [{ text: 'SAMPLE', confidence: 88, bbox: { x0: 10, y0: 70, x1: 80, y1: 90 } }] },
+              ],
+            }],
+          }],
+        },
+      };
+    },
+  };
+  const fakeCanvas = { width: 800, height: 500 };
+  const ocrOnce = await runSinglePageOcrPass([fakeCanvas], null, () => false, { worker: fakeWorker });
+  assert.equal(recognizeCalls, 1);
+  assert.equal(ocrOnce.avgConfidence, 90);
+
+  const idExtracted = await extractAadhaarViaOcr([fakeCanvas], null, () => false, { worker: fakeWorker, precomputedOcr: ocrOnce });
+  assert.equal(recognizeCalls, 1); // ZERO extra OCR passes!
+  assert.equal(idExtracted.docType, 'pan');
+  assert.equal(idExtracted.panNumber, 'ABCDE1234F');
+
+  // Verify App.jsx integrates classifyDocument, routeWithConfidenceGate, detectedKindInfo, mixedBatchInfo, and precomputedByEntryId
+  const appCode = readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
+  assert.ok(appCode.includes('routeWithConfidenceGate'));
+  assert.ok(appCode.includes('runSinglePageOcrPass'));
+  assert.ok(appCode.includes('classificationCacheRef'));
+  assert.ok(appCode.includes('detectedKindInfo'));
+  assert.ok(appCode.includes('mixedBatchInfo'));
+  assert.ok(appCode.includes('precomputedByEntryId={precomputedNoteByEntry}'));
 });

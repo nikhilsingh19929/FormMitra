@@ -32,10 +32,11 @@ import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPre
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
-import { extractAadhaarViaOcr, parseAadhaarOcrText, mergeDocumentExtractions } from './utils/aadhaarOcr';
+import { extractAadhaarViaOcr, parseAadhaarOcrText, mergeDocumentExtractions, runSinglePageOcrPass } from './utils/aadhaarOcr';
 const loadTabAutofill = () => import('./utils/tabAutofill');
 import { resolveUnknownFormLabels, saveCachedSiteFieldMap } from './utils/nanoFieldMapper';
-import { readDocument, readVisionDocument } from './utils/documentReader';
+import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithConfidenceGate } from './utils/documentReader';
+import { classifyDocument } from './utils/classifyDocument';
 import { detectDualCardRegions } from './utils/docPrep';
 import {
   parseWhatsAppTextPacket,
@@ -171,6 +172,9 @@ export default function App() {
   const autoRouteRef = useRef(!initialRoute.tool);
   const autoRouteIntakeRef = useRef(false);
   const [routeNotice, setRouteNotice] = useState(null);
+  const [detectedKindInfo, setDetectedKindInfo] = useState(null);
+  const [mixedBatchInfo, setMixedBatchInfo] = useState(null);
+  const [precomputedNoteByEntry, setPrecomputedNoteByEntry] = useState({});
   const [isFullTabScanner, setIsFullTabScanner] = useState(
     () => initialRoute.layout === 'fulltab'
   );
@@ -211,6 +215,9 @@ export default function App() {
   const [siteAccessNotice, setSiteAccessNotice] = useState('');
   const visionAbortRef = useRef(null);
   const readerCacheRef = useRef(new Map());
+  const unifiedCacheRef = useRef(new Map());
+  const classificationCacheRef = useRef(new Map());
+  const precomputedNoteByEntryRef = useRef({});
   const localFileCacheRef = useRef(new Map());
   const croppedFilesRef = useRef(new Map());
   const rectifiedFilesRef = useRef(new Map());
@@ -840,6 +847,11 @@ export default function App() {
     jobIdRef.current += 1;
     localFileCacheRef.current.delete(id);
     readerCacheRef.current.delete(id);
+    unifiedCacheRef.current.delete(id);
+    classificationCacheRef.current.delete(id);
+    if (target?.contentHash) classificationCacheRef.current.delete(target.contentHash);
+    delete precomputedNoteByEntryRef.current[id];
+    setPrecomputedNoteByEntry({ ...precomputedNoteByEntryRef.current });
     croppedFilesRef.current.delete(id);
     rectifiedFilesRef.current.delete(id);
     setCroppedFileIds((prev) => prev.filter((cid) => cid !== id));
@@ -851,11 +863,14 @@ export default function App() {
       setJob({ active: false, stage: '', progress: 0, error: '' });
       setPwdPrompt(null);
       setRouteNotice(null);
+      setDetectedKindInfo(null);
+      setMixedBatchInfo(null);
       setPerEntryDocs([]);
       setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
       setNoteEditsByDocKey({});
     } else {
       setPwdPrompt((prev) => (prev?.fileId === id ? null : prev));
+      setMixedBatchInfo(null);
       if (activeTool === 'aadhaar') {
         runAadhaarPipeline(remaining);
       } else {
@@ -872,6 +887,12 @@ export default function App() {
     const wipe = deleteData === false ? Promise.resolve() : wipeActiveCustomerData();
     visionAbortRef.current?.abort();
     readerCacheRef.current.clear();
+    unifiedCacheRef.current.clear();
+    classificationCacheRef.current.clear();
+    precomputedNoteByEntryRef.current = {};
+    setPrecomputedNoteByEntry({});
+    setDetectedKindInfo(null);
+    setMixedBatchInfo(null);
     localFileCacheRef.current.clear();
     croppedFilesRef.current.clear();
     rectifiedFilesRef.current.clear();
@@ -1194,6 +1215,7 @@ export default function App() {
     const myJobId = ++jobIdRef.current;
     const shouldAutoRoute = autoRouteRef.current && autoRouteIntakeRef.current;
     autoRouteIntakeRef.current = false;
+    setMixedBatchInfo(null);
     setPwdPrompt(null);
     setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
 
@@ -1305,6 +1327,7 @@ export default function App() {
       let latestQrData = null;
       let latestGenericQr = null;
       let latestPerEntryDocs = [];
+      let isMixedAutoBatch = false;
 
       if (preCroppedCanvases) {
         const canvases = [...preCroppedCanvases];
@@ -1336,11 +1359,16 @@ export default function App() {
           tray.forEach((entry) => {
             localFileCacheRef.current.delete(entry.id);
             readerCacheRef.current.delete(entry.id);
+            unifiedCacheRef.current.delete(entry.id);
+            classificationCacheRef.current.delete(entry.id);
+            if (entry.contentHash) classificationCacheRef.current.delete(entry.contentHash);
+            delete precomputedNoteByEntryRef.current[entry.id];
             croppedFilesRef.current.delete(entry.id);
           });
           setCroppedFileIds([]);
         }
         const entryDocsList = [];
+        const entryClassifications = [];
         for (const entry of tray) {
           if (jobIdRef.current !== myJobId) return;
           if (singleCropOverride && entry.id === singleCropOverride.fileId) {
@@ -1386,7 +1414,135 @@ export default function App() {
           }
 
           let docRes = null;
-          if (readingMode) {
+          if (readingMode && shouldAutoRoute) {
+            if (rawCanvases.digitalText) latestDigitalText = rawCanvases.digitalText;
+            const origUrl = rawCanvases.canvases[0] ? canvasToCompactUrl(rawCanvases.canvases[0], 960) : '';
+            if (!latestVersions && origUrl) {
+              latestVersions = { originalUrl: origUrl, colourUrl: '', grayscaleUrl: '', textUrl: '' };
+            }
+
+            const classCacheKey = entry.contentHash || entry.id;
+            const qr = await extractAadhaarFromCanvases(rawCanvases.canvases);
+            if (jobIdRef.current !== myJobId) {
+              rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+              return;
+            }
+            if (qr) {
+              latestQrData = qr;
+              const qrClass = classifyDocument({ qr });
+              classificationCacheRef.current.set(classCacheKey, qrClass);
+              setDetectedKindInfo({ kind: qrClass.kind, family: qrClass.family });
+              entryClassifications.push({ id: entry.id, ...qrClass });
+              docRes = { ...qr, docType: 'aadhaar', format: t.qrReadLabel };
+            } else if (rawCanvases.digitalText && rawCanvases.digitalText.trim().length >= 30) {
+              const gate = await routeWithConfidenceGate({
+                classifyInput: { text: rawCanvases.digitalText },
+                classificationCache: classificationCacheRef.current,
+                cacheKey: classCacheKey,
+                forceFresh,
+                aiEnabled: readingMode,
+                canvases: rawCanvases.canvases.slice(0, 4),
+                signal: controller.signal,
+                onClassified: (cls) => {
+                  if (jobIdRef.current === myJobId) setDetectedKindInfo({ kind: cls.kind, family: cls.family });
+                },
+                readUnified: (pg) => readUnifiedVisionDocument(pg, {
+                  endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                  token: '',
+                  maxDim: 1600,
+                  quality: 0.85,
+                  timeoutMs: 26_000,
+                  forceFresh,
+                  signal: controller.signal,
+                  cache: unifiedCacheRef.current,
+                  cacheKey: entry.id,
+                }),
+              });
+              entryClassifications.push({ id: entry.id, ...gate.classification });
+              if (gate.unified?.family === 'id' && gate.unified?.document) {
+                docRes = gate.unified.document;
+              } else if (gate.unified?.family === 'note_excel' && gate.unified?.note) {
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  precomputedAi: { ...gate.unified.note, provider: gate.unified.provider },
+                  croppedPreviewUrl: origUrl,
+                };
+              } else if (gate.classification.family === 'id' || gate.classification.family === 'unknown') {
+                const parsedDigital = parseAadhaarOcrText(rawCanvases.digitalText, {});
+                docRes = { ...parsedDigital, format: 'Digital PDF Text', ...(gate.readerNotice ? { readerNotice: gate.readerNotice } : {}) };
+              }
+            } else {
+              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aadhaarOcrRunning }));
+              const ocrPass = await runSinglePageOcrPass(
+                rawCanvases.canvases,
+                (pct) => { if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct })); },
+                () => jobIdRef.current !== myJobId,
+                { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }
+              );
+              if (jobIdRef.current !== myJobId) {
+                rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+                return;
+              }
+              const gate = await routeWithConfidenceGate({
+                classifyInput: {
+                  text: ocrPass.text,
+                  words: ocrPass.words,
+                  ocrConfidence: ocrPass.avgConfidence,
+                  imageStats: { width: ocrPass.pageWidth, height: ocrPass.pageHeight },
+                },
+                classificationCache: classificationCacheRef.current,
+                cacheKey: classCacheKey,
+                forceFresh,
+                aiEnabled: readingMode,
+                canvases: rawCanvases.canvases.slice(0, 4),
+                signal: controller.signal,
+                onClassified: (cls) => {
+                  if (jobIdRef.current === myJobId) setDetectedKindInfo({ kind: cls.kind, family: cls.family });
+                },
+                readUnified: (pg) => {
+                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+                  return readUnifiedVisionDocument(pg, {
+                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                    token: '',
+                    maxDim: 1600,
+                    quality: 0.85,
+                    timeoutMs: 26_000,
+                    forceFresh,
+                    signal: controller.signal,
+                    cache: unifiedCacheRef.current,
+                    cacheKey: entry.id,
+                  });
+                },
+              });
+              entryClassifications.push({ id: entry.id, ...gate.classification });
+              if (gate.unified?.family === 'id' && gate.unified?.document) {
+                setReaderStatus('available');
+                docRes = gate.unified.document;
+              } else if (gate.unified?.family === 'note_excel' && gate.unified?.note) {
+                setReaderStatus('available');
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  precomputedAi: { ...gate.unified.note, provider: gate.unified.provider },
+                  croppedPreviewUrl: ocrPass.cropPreviewUrl || origUrl,
+                };
+              } else {
+                if (gate.readerNotice) setReaderStatus('unavailable');
+                precomputedNoteByEntryRef.current[entry.id] = {
+                  precomputedOcr: ocrPass,
+                  croppedPreviewUrl: ocrPass.cropPreviewUrl || origUrl,
+                };
+                if (gate.classification.family !== 'note_excel') {
+                  docRes = await extractAadhaarViaOcr(rawCanvases.canvases, null, () => jobIdRef.current !== myJobId, {
+                    ocrLang: lang === 'hi' ? 'eng+hin' : 'eng',
+                    precomputedOcr: ocrPass,
+                  });
+                  if (gate.readerNotice && docRes) docRes = { ...docRes, readerNotice: gate.readerNotice };
+                }
+              }
+            }
+            rawCanvases.canvases.forEach((c) => {
+              c.width = 0;
+              c.height = 0;
+            });
+          } else if (readingMode) {
             if (rawCanvases.digitalText) latestDigitalText = rawCanvases.digitalText;
             if (!latestVersions && rawCanvases.canvases[0]) {
               latestVersions = {
@@ -1515,12 +1671,31 @@ export default function App() {
             entryDocsList.push(docRes);
           }
         }
+        setPrecomputedNoteByEntry({ ...precomputedNoteByEntryRef.current });
         latestPerEntryDocs = entryDocsList.filter(Boolean);
         setPerEntryDocs(latestPerEntryDocs);
         extracted = mergeDocumentExtractions(entryDocsList, {
           roleAssignments,
           textHints: parseWhatsAppTextPacket(whatsAppText),
         });
+
+        const idEntries = entryClassifications.filter((c) => c.family === 'id');
+        const noteEntries = entryClassifications.filter((c) => c.family === 'note_excel');
+        if (shouldAutoRoute && autoRouteRef.current && entryClassifications.length > 0) {
+          if (idEntries.length > 0 && noteEntries.length > 0) {
+            isMixedAutoBatch = true;
+            setMixedBatchInfo({
+              idFileIds: idEntries.map((c) => c.id),
+              noteFileIds: noteEntries.map((c) => c.id),
+            });
+          } else if (idEntries.length === 0 && noteEntries.length > 0) {
+            if (noteEntries[0].kind === 'letter' && converterMode !== 'word') setConverterMode('word');
+            else if (['bill', 'quotation', 'table_other'].includes(noteEntries[0].kind) && converterMode !== 'excel') setConverterMode('excel');
+            setActiveTool('note_excel');
+            setNoteTriggerKey((k) => k + 1);
+            setRouteNotice({ to: 'note_excel', kind: noteEntries[0].kind });
+          }
+        }
       }
 
       if (jobIdRef.current !== myJobId) return;
@@ -1593,7 +1768,7 @@ export default function App() {
         error: hasData || extracted?.docType === 'unknown' ? '' : t.aadhaarNotFound,
       });
 
-      // Not an ID? Open Note -> Excel instead (unless the operator has picked a tool meanwhile).
+      // Not an ID? Open Note -> Excel instead (unless the operator has picked a tool meanwhile or batch is mixed).
       const ID_TYPES = ['aadhaar', 'pan', 'passport', 'birth_certificate', 'passing_certificate'];
       // An ID needs an actual identifier. A handwritten page that merely defaults to "aadhaar" is not an ID.
       const hasIdentity = (d) =>
@@ -1602,7 +1777,7 @@ export default function App() {
         (['birth_certificate', 'passing_certificate'].includes(d.docType) ||
           d.aadhaarNumber || d.panNumber || d.passportNumber || d.maskedAadhaar || (d.dob && d.name));
       const anyIdFound = hasIdentity(finalData) || latestPerEntryDocs.some(hasIdentity);
-      if (shouldAutoRoute && autoRouteRef.current && !anyIdFound) {
+      if (shouldAutoRoute && autoRouteRef.current && !anyIdFound && !isMixedAutoBatch) {
         setActiveTool('note_excel');
         setNoteTriggerKey((k) => k + 1);
         setRouteNotice({ to: 'note_excel' });
@@ -1906,6 +2081,63 @@ export default function App() {
           isBusy={job.active}
         />
 
+        {detectedKindInfo && customerFiles.length > 0 && (
+          <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-2xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-[#1E40AF]">
+              {t.detectedPrefix || 'Detected:'}{' '}
+              {({
+                aadhaar: t.kindAadhaar,
+                pan: t.kindPan,
+                passport: t.kindPassport,
+                other_id: t.kindOtherId,
+                letter: t.kindLetter,
+                note: t.kindNote,
+                quotation: t.kindQuotation,
+                bill: t.kindBill,
+                table_other: t.kindTableOther,
+                unknown: t.kindUnknown,
+              }[detectedKindInfo.kind] || detectedKindInfo.kind)}
+            </span>
+          </div>
+        )}
+
+        {mixedBatchInfo && (
+          <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-extrabold text-[#92400E]">
+              {t.mixedBatchNotice || 'Mixed batch: both ID and Note/Bill files detected'}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  autoRouteRef.current = false;
+                  selectedFileIdsRef.current = mixedBatchInfo.idFileIds;
+                  setSelectedFileIds(mixedBatchInfo.idFileIds);
+                  setMixedBatchInfo(null);
+                  setActiveTool('aadhaar');
+                }}
+                className="px-2.5 py-1 rounded-lg bg-white border border-[#D97706] text-[11px] font-extrabold text-[#92400E] cursor-pointer active:scale-95"
+              >
+                {t.mixedBatchReadIds || 'Open IDs'} ({mixedBatchInfo.idFileIds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  autoRouteRef.current = false;
+                  selectedFileIdsRef.current = mixedBatchInfo.noteFileIds;
+                  setSelectedFileIds(mixedBatchInfo.noteFileIds);
+                  setMixedBatchInfo(null);
+                  setActiveTool('note_excel');
+                  setNoteTriggerKey((k) => k + 1);
+                }}
+                className="px-2.5 py-1 rounded-lg bg-[#7C3AED] text-white text-[11px] font-extrabold cursor-pointer active:scale-95"
+              >
+                {t.mixedBatchOpenNotes || 'Open Note → Excel'} ({mixedBatchInfo.noteFileIds.length})
+              </button>
+            </div>
+          </div>
+        )}
+
         {routeNotice && activeTool === 'note_excel' && (
           <div className="bg-[#F5F3FF] border border-[#C4B5FD] rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
             <span className="text-xs font-extrabold text-[#5B21B6]">{t.routeNotIdNotice}</span>
@@ -2095,6 +2327,7 @@ export default function App() {
             active={activeTool === 'note_excel' && !cameraOpen}
             mode={converterMode}
             setMode={setConverterMode}
+            precomputedByEntryId={precomputedNoteByEntry}
             savedEditsByDocKey={noteEditsByDocKey}
             onUpdateEdits={(docKey, editState) =>
               setNoteEditsByDocKey((prev) => ({ ...prev, [docKey]: editState }))

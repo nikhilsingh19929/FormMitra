@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPool, handleReadDocument, handleReadNote, parseDocumentJson, parseModelJson, readDocumentWithRotation, resetRotationState } from '../../server/ai-rotation.mjs';
+import { buildPool, handleReadDocument, handleReadNote, parseDocumentJson, parseModelJson, parseUnifiedDocumentJson, readDocumentWithRotation, resetRotationState } from '../../server/ai-rotation.mjs';
 
 const ENV = {
   FORMMITRA_APP_ORIGIN: 'https://app.example',
@@ -194,4 +194,48 @@ test('P2-4: readDocumentWithRotation bounds total time with aligned deadline and
   assert.equal(out.ok, true);
   assert.equal(out.data.identityConflict, false);
   assert.match(seenPrompts[0], /identityConflict \(boolean\)/);
+});
+
+test('Unified mode (mode=auto): classifies and extracts in ONE call, validates kind enum, rejects empty replies', async () => {
+  resetRotationState();
+  // Invalid kind falls back to 'unknown' while preserving valid note payload
+  const badEnum = parseUnifiedDocumentJson(JSON.stringify({
+    kind: 'invalid_category',
+    note: { kind: 'table', rows: [{ sr: 1, item: 'Door', rateMin: 1200 }] },
+  }));
+  assert.equal(badEnum.kind, 'unknown');
+  assert.equal(badEnum.note.rows.length, 1);
+
+  assert.throws(() => parseUnifiedDocumentJson('{"kind":"bill","note":{"rows":[],"paragraphs":[]}}'), /no rows or text/);
+
+  let calls = 0;
+  const fetchImpl = async () => {
+    calls++;
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                kind: 'quotation',
+                document: null,
+                note: { kind: 'table', rows: [{ sr: 1, item: 'Kitchen', unit: 'SFT', qty: 10, rateMin: 600, amount: 6000 }], paragraphs: [] },
+              }),
+            }],
+          },
+        }],
+      }),
+    };
+  };
+  const r = await handleReadDocument(
+    { method: 'POST', origin: 'https://app.example', ip: '8.8.8.8', body: { images: ['data:image/jpeg;base64,AAAA'], mode: 'auto' } },
+    { ...ENV, CLOUDFLARE_API_TOKENS: '' },
+    fetchImpl
+  );
+  assert.equal(r.status, 200);
+  assert.equal(calls, 1);
+  assert.equal(r.json.kind, 'quotation');
+  assert.equal(r.json.family, 'note_excel');
+  assert.equal(r.json.note.rows[0].item, 'Kitchen');
 });

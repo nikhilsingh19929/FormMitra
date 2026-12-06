@@ -6,6 +6,8 @@ import ExcelJS from 'exceljs';
 import {
   appendPageExtractionResult,
   extractHeaderAndFooterMeta,
+  extractNoteOrBillTable,
+  extractStructuredDocumentFromFiles,
   measureToFeet,
   parseQuotationRow,
   rowCheckReasons,
@@ -320,4 +322,68 @@ test('P2-9: appendPageExtractionResult propagates sectionTotals from scanned PDF
   });
   assert.equal(acc.usedAiAny, true);
   assert.deepEqual(acc.sectionTotals, [{ section: 'Kitchen', total: 5000 }]);
+});
+
+test('Single-OCR & Unified-AI reuse: extractNoteOrBillTable & extractStructuredDocumentFromFiles reuse precomputed results with 0 extra OCR/AI calls', async () => {
+  const precomputedOcr = {
+    pageWidth: 1000,
+    pageHeight: 1400,
+    cropPreviewUrl: 'data:image/jpeg;base64,PRE',
+    lines: [
+      { text: 'TAX INVOICE 14/02/2026', words: [{ text: 'TAX', bbox: { x0: 50, y0: 30, x1: 120, y1: 50 } }] },
+      {
+        text: '1. Laminate Sheet SFT 10 600 6000',
+        words: [
+          { text: '1.', bbox: { x0: 20, y0: 100, x1: 45, y1: 120 } },
+          { text: 'Laminate Sheet', bbox: { x0: 70, y0: 100, x1: 300, y1: 120 } },
+          { text: 'SFT', bbox: { x0: 380, y0: 100, x1: 440, y1: 120 } },
+          { text: '10', bbox: { x0: 500, y0: 100, x1: 550, y1: 120 } },
+          { text: '600', bbox: { x0: 620, y0: 100, x1: 700, y1: 120 } },
+          { text: '6000', bbox: { x0: 800, y0: 100, x1: 900, y1: 120 } },
+        ],
+      },
+      { text: 'Grand Total: 6000', words: [{ text: 'Grand', bbox: { x0: 50, y0: 200, x1: 140, y1: 220 } }] },
+    ],
+  };
+
+  const reused = await extractNoteOrBillTable(null, { precomputedOcr, pageNum: 1 });
+  assert.equal(reused.usedAi, false);
+  assert.equal(reused.rows.length, 1);
+  assert.equal(reused.rows[0].amount, 6000);
+  assert.equal(reused.footer.grandTotal, 6000);
+  assert.equal(reused.croppedPreviewUrl, 'data:image/jpeg;base64,PRE');
+
+  // extractStructuredDocumentFromFiles skips loadImageFn / AI when precomputedByEntryId has entry
+  const fakeEntry = { id: 'f1', name: 'bill.jpg', file: { type: 'image/jpeg', name: 'bill.jpg' } };
+  const batchRes = await extractStructuredDocumentFromFiles([fakeEntry], {
+    useAi: true,
+    loadImageFn: () => { throw new Error('must not re-decode image'); },
+    precomputedByEntryId: { f1: { precomputedOcr, croppedPreviewUrl: 'data:image/jpeg;base64,PRE' } },
+  });
+  assert.equal(batchRes.rows.length, 1);
+  assert.equal(batchRes.rows[0].qty, 10);
+  assert.equal(batchRes.usedAi, false);
+
+  const aiEntry = { id: 'f2', name: 'note.jpg', file: { type: 'image/jpeg', name: 'note.jpg' } };
+  const aiBatch = await extractStructuredDocumentFromFiles([aiEntry], {
+    useAi: true,
+    loadImageFn: () => { throw new Error('must not re-decode image'); },
+    precomputedByEntryId: {
+      f2: {
+        precomputedAi: {
+          provider: 'gemini',
+          kind: 'letter',
+          paragraphs: [{ page: 1, text: 'Please grant NOC for connection transfer.' }],
+          rows: [],
+          header: { title: 'NOC Application' },
+          sectionTotals: [],
+          footer: {},
+        },
+        croppedPreviewUrl: 'data:image/jpeg;base64,AI',
+      },
+    },
+  });
+  assert.equal(aiBatch.kind, 'letter');
+  assert.equal(aiBatch.usedAi, true);
+  assert.equal(aiBatch.docBlocks[0].text, 'Please grant NOC for connection transfer.');
 });

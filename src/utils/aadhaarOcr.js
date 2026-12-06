@@ -1740,13 +1740,137 @@ async function recognizeCanvasBestOrientation(worker, cardCanvas, shouldAbort) {
   return best;
 }
 
+function collectOcrLinesFromData(data, imgW, imgH, targetArr) {
+  if (!Array.isArray(data?.blocks)) return;
+  for (const blk of data.blocks) {
+    for (const para of blk.paragraphs || []) {
+      for (const ln of para.lines || []) {
+        targetArr.push({
+          text: (ln.text || '').trim(),
+          confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
+          imgWidth: imgW,
+          imgHeight: imgH,
+          words: (ln.words || []).map((w) => ({
+            text: (w.text || '').trim(),
+            confidence: typeof w.confidence === 'number' ? w.confidence : 0,
+            bbox: w.bbox || null,
+          })),
+        });
+      }
+    }
+  }
+}
+
+/**
+ * Runs at most ONE local OCR pass per canvas and returns reusable raw OCR text,
+ * word/line structures, and average confidence for both classification and extraction.
+ */
+export async function runSinglePageOcrPass(canvases, onProgress, shouldAbort, options = {}) {
+  const list = Array.isArray(canvases) ? canvases.filter(Boolean) : [];
+  if (!list.length) {
+    return { text: '', lines: [], words: [], avgConfidence: null, cropPreviewUrl: '', srcCardWidth: 0, pageWidth: 1000, pageHeight: 1400 };
+  }
+  currentProgressCb = onProgress || null;
+  const worker = options?.worker || await getWarmWorker(options?.ocrLang || 'eng');
+  const prePreparedWidths = Array.isArray(options?.sourceWidths) ? options.sourceWidths : null;
+  const prePreviewUrls = Array.isArray(options?.cropPreviewUrls) ? options.cropPreviewUrls : null;
+
+  let combinedText = '';
+  const allLines = [];
+  let cropPreviewUrl = '';
+  let minCardWidth = Infinity;
+  let firstW = 1000;
+  let firstH = 1400;
+
+  try {
+    for (let cIdx = 0; cIdx < list.length; cIdx++) {
+      const rawCanvas = list[cIdx];
+      if (shouldAbort?.()) throw new Error('ABORTED');
+      if (cIdx === 0) {
+        firstW = rawCanvas.width || 1000;
+        firstH = rawCanvas.height || 1400;
+      }
+      minCardWidth = Math.min(minCardWidth, prePreparedWidths?.[cIdx] || rawCanvas.width || 0);
+
+      let pageText = '';
+      let data = null;
+      let enhancedWidth = rawCanvas.width || 1000;
+      let enhancedHeight = rawCanvas.height || 1400;
+
+      if (options?.worker) {
+        const res = await worker.recognize(rawCanvas, {}, { text: true, blocks: true });
+        pageText = res?.data?.text || '';
+        data = res?.data || null;
+      } else {
+        const orientRes = await recognizeCanvasBestOrientation(worker, rawCanvas, shouldAbort);
+        pageText = orientRes.text || '';
+        data = orientRes.data;
+        enhancedWidth = orientRes.enhancedWidth;
+        enhancedHeight = orientRes.rotated?.height || enhancedHeight;
+        if (!cropPreviewUrl) {
+          if (orientRes.deg === 0 && prePreviewUrls?.[cIdx]) {
+            cropPreviewUrl = prePreviewUrls[cIdx];
+          } else {
+            const activeCardCanvas = orientRes.rotated;
+            const pScale = Math.min(1, 640 / activeCardCanvas.width);
+            const pCanvas = document.createElement('canvas');
+            pCanvas.width = Math.round(activeCardCanvas.width * pScale);
+            pCanvas.height = Math.round(activeCardCanvas.height * pScale);
+            pCanvas.getContext('2d').drawImage(activeCardCanvas, 0, 0, pCanvas.width, pCanvas.height);
+            cropPreviewUrl = pCanvas.toDataURL('image/jpeg', 0.82);
+            pCanvas.width = 0;
+            pCanvas.height = 0;
+          }
+        }
+        if (orientRes.rotated && orientRes.rotated !== rawCanvas) {
+          orientRes.rotated.width = 0;
+          orientRes.rotated.height = 0;
+        }
+      }
+
+      if (!cropPreviewUrl && prePreviewUrls?.[cIdx]) cropPreviewUrl = prePreviewUrls[cIdx];
+      combinedText += (combinedText ? '\n' : '') + pageText;
+      collectOcrLinesFromData(data, enhancedWidth, enhancedHeight, allLines);
+    }
+  } finally {
+    currentProgressCb = null;
+  }
+
+  const validConfs = allLines.map((l) => l.confidence).filter((c) => typeof c === 'number' && c > 5);
+  const avgConfidence = validConfs.length ? Math.round(validConfs.reduce((a, b) => a + b, 0) / validConfs.length) : null;
+  const words = allLines.flatMap((l) => l.words || []);
+
+  return {
+    text: combinedText,
+    lines: allLines,
+    words,
+    avgConfidence,
+    cropPreviewUrl,
+    srcCardWidth: minCardWidth === Infinity ? 0 : minCardWidth,
+    pageWidth: firstW,
+    pageHeight: firstH,
+  };
+}
+
 /**
  * Isolates card bounds, deskews tilted smartphone photos, applies local contrast,
  * and runs OCR with line-level confidence scoring.
  */
 export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, options = {}) {
+  const precomputed = options?.precomputedOcr;
+  if (precomputed && typeof precomputed.text === 'string') {
+    return parseAadhaarOcrText(precomputed.text, {
+      ocrLines: precomputed.lines || [],
+      addressStripText: precomputed.addressStripText || '',
+      addressStripLines: precomputed.addressStripLines || [],
+      panStripText: precomputed.panStripText || '',
+      cropPreviewUrl: precomputed.cropPreviewUrl || options?.cropPreviewUrls?.[0] || '',
+      srcCardWidth: precomputed.srcCardWidth || options?.sourceWidths?.[0] || 0,
+    });
+  }
+
   currentProgressCb = onProgress || null;
-  const worker = await getWarmWorker(options?.ocrLang || 'eng');
+  const worker = options?.worker || await getWarmWorker(options?.ocrLang || 'eng');
 
   let combinedText = '';
   const allLines = [];
@@ -1760,23 +1884,7 @@ export async function extractAadhaarViaOcr(canvases, onProgress, shouldAbort, op
   const skipBoundaryDetector = Boolean(options?.alreadyPrepared);
 
   const collectLines = (data, imgW, targetArr) => {
-    if (!Array.isArray(data?.blocks)) return;
-    for (const blk of data.blocks) {
-      for (const para of blk.paragraphs || []) {
-        for (const ln of para.lines || []) {
-          targetArr.push({
-            text: (ln.text || '').trim(),
-            confidence: typeof ln.confidence === 'number' ? ln.confidence : 0,
-            imgWidth: imgW,
-            words: (ln.words || []).map((w) => ({
-              text: (w.text || '').trim(),
-              confidence: typeof w.confidence === 'number' ? w.confidence : 0,
-              bbox: w.bbox || null,
-            })),
-          });
-        }
-      }
-    }
+    collectOcrLinesFromData(data, imgW, 0, targetArr);
   };
 
   for (let cIdx = 0; cIdx < canvases.length; cIdx++) {
