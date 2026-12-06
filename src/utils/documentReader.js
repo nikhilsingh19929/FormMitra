@@ -262,6 +262,7 @@ export async function routeWithConfidenceGate({
   aiEnabled = false,
   canvases = [],
   readUnified = null,
+  readIdVision = null,
   signal = null,
   onClassified = null,
 } = {}) {
@@ -274,7 +275,44 @@ export async function routeWithConfidenceGate({
   checkAbort(signal);
   onClassified?.(classification);
 
-  if (!classification.needsAi || !aiEnabled || !readUnified || !canvases?.length) {
+  if (!classification.needsAi || !aiEnabled || (!readUnified && !readIdVision) || !canvases?.length) {
+    return { classification, unified: null, usedAi: false, readerNotice: '' };
+  }
+
+  // Keep IDs off Gemini / high-tier Note providers when a fast ID reader is provided.
+  if (classification.family === 'id' && readIdVision) {
+    try {
+      const doc = await readIdVision(canvases);
+      checkAbort(signal);
+      const docKind = ['aadhaar', 'pan', 'passport'].includes(doc?.docType) ? doc.docType : (classification.kind || 'other_id');
+      classification = {
+        ...classification,
+        kind: docKind,
+        family: 'id',
+        needsAi: false,
+        evidence: Array.from(new Set([...(classification.evidence || []), 'ai_id_fast'])),
+      };
+      if (classificationCache && cacheKey) classificationCache.set(cacheKey, classification);
+      onClassified?.(classification);
+      return {
+        classification,
+        unified: { kind: docKind, family: 'id', provider: doc?.provider || '', document: doc, note: null },
+        usedAi: true,
+        readerNotice: '',
+      };
+    } catch (error) {
+      checkAbort(signal);
+      if (error?.name === 'AbortError') throw error;
+      return {
+        classification,
+        unified: null,
+        usedAi: false,
+        readerNotice: error?.message || 'AI reader unavailable',
+      };
+    }
+  }
+
+  if (!readUnified) {
     return { classification, unified: null, usedAi: false, readerNotice: '' };
   }
 

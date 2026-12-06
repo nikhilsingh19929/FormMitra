@@ -61,10 +61,10 @@ test('per-IP hourly limit and tolerant JSON parsing', async () => {
   assert.throws(() => parseModelJson('{"rows":[]}'));
 });
 
-test('document endpoint validates images, rotates, and returns the document JSON directly', async () => {
+test('document endpoint validates images, rotates fast providers only, and returns the document JSON directly', async () => {
   resetRotationState();
   const doc = JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' });
-  const ok = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: doc }] } }] }) });
+  const ok = async () => ({ ok: true, json: async () => ({ choices: [{ message: { content: doc } }] }) });
   const img = 'data:image/jpeg;base64,AAAA';
   const base = { method: 'POST', origin: 'https://app.example', ip: '2.2.2.2' };
   assert.equal((await handleReadDocument({ ...base, body: { images: [] } }, ENV, ok)).status, 400);
@@ -73,29 +73,33 @@ test('document endpoint validates images, rotates, and returns the document JSON
   const r = await handleReadDocument({ ...base, body: { images: [img, img] } }, ENV, ok);
   assert.equal(r.status, 200);
   assert.equal(r.json.docType, 'pan');
+  assert.equal(r.json.provider, 'groq');
 });
 
-test('default is failover from the first key, with Gemini left at its normal thinking level', async () => {
+test('default is failover from the first key, with Gemini left at its normal thinking level (and IDs never call Gemini)', async () => {
   resetRotationState();
   const sent = [];
-  const fetchImpl = async (url, opt) => { sent.push({ key: opt.headers['x-goog-api-key'], body: JSON.parse(opt.body) }); return geminiOk; };
+  const fetchImpl = async (url, opt) => {
+    sent.push({ url, key: opt.headers['x-goog-api-key'], body: JSON.parse(opt.body) });
+    return url.includes('generativelanguage') ? geminiOk : { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
+  };
   await handleReadNote(req(), ENV, fetchImpl);
   await handleReadNote(req(), ENV, fetchImpl);
   assert.deepEqual(sent.map((s) => s.key), ['g1', 'g1']);
   assert.equal(sent[0].body.generationConfig.thinkingConfig, undefined);
-  await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.3', body: { images: ['data:image/jpeg;base64,AAAA'] } }, ENV, fetchImpl);
-  assert.equal(sent[2].body.generationConfig.thinkingConfig, undefined);
+  await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.3', body: { images: ['data:image/jpeg;base64,AAAA'] } }, { ...ENV, OPENAI_API_KEYS: 'o1', OPENROUTER_API_KEYS: 'or1' }, fetchImpl);
+  assert.equal(sent[2].url.includes('generativelanguage') || sent[2].url.includes('api.openai.com') || sent[2].url.includes('openrouter.ai'), false);
 });
 
 test('each failed attempt is logged with provider and error, without the key', async (t) => {
   resetRotationState();
   const lines = [];
   t.mock.method(console, 'warn', (m) => lines.push(m));
-  const env = { ...ENV, GEMINI_API_KEYS: 'secretkey123' };
+  const env = { ...ENV, GROQ_API_KEYS: 'secretkey123', SAMBANOVA_API_KEYS: 's1', AI_PROVIDER_ORDER: 'groq,sambanova' };
   const docChatOk = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
-  const fetchImpl = async (url) => (url.includes('groq') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
-  assert.equal((await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.4', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl)).json.provider, 'groq');
-  assert.match(lines[0], /gemini#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
+  const fetchImpl = async (url) => (url.includes('sambanova') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota for secretkey123' });
+  assert.equal((await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.4', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl)).json.provider, 'sambanova');
+  assert.match(lines[0], /groq#1 .* failed after \d+ms: HTTP 429 quota for \[key\]/);
 });
 
 test('a retired model name falls through to the next model of the SAME key instead of killing the provider', async () => {
@@ -114,14 +118,14 @@ test('a retired model name falls through to the next model of the SAME key inste
 test('hedging: a slow first provider is raced by the next one and the faster answer wins on document reader', async () => {
   resetRotationState();
   const docReply = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
-  const env = { ...ENV, AI_PROVIDER_ORDER: 'gemini,openai', OPENAI_API_KEYS: 'o1', AI_HEDGE_MS: '20' };
+  const env = { ...ENV, AI_PROVIDER_ORDER: 'groq,sambanova', SAMBANOVA_API_KEYS: 's1', AI_HEDGE_MS: '20' };
   const fetchImpl = (url, opt) =>
-    url.includes('openai')
+    url.includes('sambanova')
       ? Promise.resolve(docReply)
       : new Promise((resolve, reject) => opt.signal.addEventListener('abort', () => reject(new Error('aborted'))));
   const r = await handleReadDocument({ method: 'POST', origin: 'https://app.example', ip: '3.3.3.5', body: { images: ['data:image/jpeg;base64,AAAA'] } }, env, fetchImpl);
   assert.equal(r.status, 200);
-  assert.equal(r.json.provider, 'openai');
+  assert.equal(r.json.provider, 'sambanova');
 });
 
 test('Notes and unified endpoints use Gemini exclusively and NEVER call groq or other providers', async () => {
@@ -217,20 +221,18 @@ test('P1-3 & P2-5: parseDocumentJson normalizes identityConflict and rejects emp
   }));
   assert.equal(conflictDoc.identityConflict, true);
 
-  // Empty-field provider reply fails over to next provider cleanly
+  // Empty-field provider reply fails over to next fast provider cleanly (without calling Gemini)
   let tries = 0;
   const fetchImpl = async (url) => {
     tries++;
-    const txt = url.includes('gemini')
+    const txt = url.includes('groq')
       ? JSON.stringify({ docType: 'aadhaar' })
       : JSON.stringify({ docType: 'aadhaar', name: 'VALID PERSON', aadhaarNumber: '216239391515' });
-    return url.includes('groq')
-      ? { ok: true, json: async () => ({ choices: [{ message: { content: txt } }] }) }
-      : { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: txt }] } }] }) };
+    return { ok: true, json: async () => ({ choices: [{ message: { content: txt } }] }) };
   };
   const res = await handleReadDocument(
     { method: 'POST', origin: 'https://app.example', ip: '9.9.9.9', body: { images: ['data:image/jpeg;base64,AAAA'] } },
-    { ...ENV, GEMINI_API_KEYS: 'g1', CLOUDFLARE_API_TOKENS: '' },
+    { ...ENV, AI_PROVIDER_ORDER: 'groq,sambanova', SAMBANOVA_API_KEYS: 's1', CLOUDFLARE_API_TOKENS: '' },
     fetchImpl
   );
   assert.equal(res.status, 200);
@@ -243,11 +245,11 @@ test('P2-4: readDocumentWithRotation bounds total time with aligned deadline and
   const seenPrompts = [];
   const fetchImpl = async (url, opt) => {
     const body = JSON.parse(opt.body);
-    seenPrompts.push(body?.contents?.[0]?.parts?.[0]?.text || '');
+    seenPrompts.push(body?.messages?.[0]?.content?.[0]?.text || '');
     return {
       ok: true,
       json: async () => ({
-        candidates: [{ content: { parts: [{ text: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F', identityConflict: false }) }] } }],
+        choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F', identityConflict: false }) } }],
       }),
     };
   };
@@ -305,26 +307,22 @@ test('Unified mode (mode=auto): classifies and extracts in ONE call, validates k
   assert.equal(r.json.note.rows[0].item, 'Kitchen');
 });
 
-test('404 dead model across multiple Gemini keys does not burn AI_MAX_ATTEMPTS and still reaches fallback provider', async () => {
+test('404 dead model across multiple keys does not burn AI_MAX_ATTEMPTS and still reaches fallback provider', async () => {
   resetRotationState();
   const urls = [];
   const docChatOk = { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' }) } }] }) };
   const fetchImpl = async (url) => {
     urls.push(url);
-    if (url.includes('generativelanguage')) {
-      return url.includes('gemini-3.8-flash')
-        ? { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' }
-        : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
-    }
+    if (url.includes('groq')) return { ok: false, status: 404, headers: new Headers(), text: async () => 'model not found' };
     return docChatOk;
   };
   const r = await handleReadDocument(
     { method: 'POST', origin: 'https://app.example', ip: '8.8.8.9', body: { images: ['data:image/jpeg;base64,AAAA'] } },
-    { ...ENV, AI_MAX_ATTEMPTS: '3', AI_PROVIDER_ORDER: 'gemini,groq', CLOUDFLARE_API_TOKENS: '' },
+    { ...ENV, AI_MAX_ATTEMPTS: '2', GROQ_API_KEYS: 'q1,q2', SAMBANOVA_API_KEYS: 's1', AI_PROVIDER_ORDER: 'groq,sambanova', CLOUDFLARE_API_TOKENS: '' },
     fetchImpl
   );
   assert.equal(r.status, 200);
-  assert.equal(r.json.provider, 'groq');
-  // Second Gemini key should skip cached 404 model name gemini-3.8-flash cleanly and reach groq within AI_MAX_ATTEMPTS=3
-  assert.equal(urls.filter((u) => u.includes('gemini-3.8-flash')).length, 1);
+  assert.equal(r.json.provider, 'sambanova');
+  // Second Groq key skips cached 404 model name cleanly and reaches sambanova within AI_MAX_ATTEMPTS=2
+  assert.equal(urls.filter((u) => u.includes('groq')).length, 1);
 });

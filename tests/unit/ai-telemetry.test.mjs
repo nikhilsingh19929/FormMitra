@@ -7,7 +7,8 @@ const ENV = {
   FORMMITRA_APP_ORIGIN: 'https://app.example',
   GEMINI_API_KEYS: 'secretgeminikey',
   GROQ_API_KEYS: 'secretgroqkey',
-  AI_PROVIDER_ORDER: 'gemini,groq',
+  SAMBANOVA_API_KEYS: 'secretsambanovakey',
+  AI_PROVIDER_ORDER: 'groq,sambanova',
 };
 const good = JSON.stringify({ rows: [{ sr: 1, item: 'x', rateMin: 5 }] });
 const goodDoc = JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F' });
@@ -45,22 +46,22 @@ test('router emits per-attempt and per-request records without leaking keys, and
   const lines = [];
   t.mock.method(console, 'log', (m) => lines.push(m));
   t.mock.method(console, 'warn', (m) => lines.push(m));
-  const fetchImpl = async (url) => (url.includes('groq') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' });
-  const r = await handleReadDocument(docReq(), { ...ENV, GEMINI_MODEL: 'gemini-3.8-flash', AI_TELEMETRY: '1' }, fetchImpl);
+  const fetchImpl = async (url) => (url.includes('sambanova') ? docChatOk : { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' });
+  const r = await handleReadDocument(docReq(), { ...ENV, AI_TELEMETRY: '1' }, fetchImpl);
   assert.equal(r.status, 200);
-  assert.equal(r.json.provider, 'groq');
+  assert.equal(r.json.provider, 'sambanova');
 
   const recs = telemetryLines(lines);
   const attempts = recs.filter((x) => x.type === 'attempt');
-  assert.deepEqual(attempts.map((a) => [a.provider, a.ok]), [['gemini', false], ['gemini', false], ['groq', true]]);
+  assert.deepEqual(attempts.map((a) => [a.provider, a.ok]), [['groq', false], ['sambanova', true]]);
   assert.equal(attempts[0].status, 429);
-  assert.equal(attempts[0].keyId, 'gemini#1');
+  assert.equal(attempts[0].keyId, 'groq#1');
   const request = recs.find((x) => x.type === 'request');
   assert.equal(request.ok, true);
-  assert.equal(request.provider, 'groq');
-  assert.equal(request.attemptsLaunched, 3);
+  assert.equal(request.provider, 'sambanova');
+  assert.equal(request.attemptsLaunched, 2);
   const all = lines.map(String).join('\n');
-  assert.ok(!all.includes('secretgeminikey') && !all.includes('secretgroqkey'));
+  assert.ok(!all.includes('secretgeminikey') && !all.includes('secretgroqkey') && !all.includes('secretsambanovakey'));
 });
 
 test('failed request is recorded as ok:false', async (t) => {
@@ -69,7 +70,7 @@ test('failed request is recorded as ok:false', async (t) => {
   t.mock.method(console, 'log', (m) => lines.push(m));
   t.mock.method(console, 'warn', () => {});
   const fetchImpl = async () => ({ ok: false, status: 500, headers: new Headers(), text: async () => 'down' });
-  const r = await handleReadNote(req(), { ...ENV, AI_TELEMETRY: '1' }, fetchImpl);
+  const r = await handleReadNote(req(), { ...ENV, AI_PROVIDER_ORDER: 'gemini', AI_TELEMETRY: '1' }, fetchImpl);
   assert.equal(r.status, 503);
   const request = telemetryLines(lines).find((x) => x.type === 'request');
   assert.equal(request.ok, false);
@@ -80,7 +81,7 @@ test('with telemetry off the router output and logs are exactly as before (no te
   resetRotationState();
   const lines = [];
   t.mock.method(console, 'log', (m) => lines.push(m));
-  const r = await handleReadNote(req(), ENV, async () => geminiOk);
+  const r = await handleReadNote(req(), { ...ENV, AI_PROVIDER_ORDER: 'gemini' }, async () => geminiOk);
   assert.equal(r.status, 200);
   assert.equal(r.json.provider, 'gemini');
   assert.equal(telemetryLines(lines).length, 0);

@@ -97,8 +97,10 @@ const ENV_KEYS = {
 };
 
 const DEFAULT_ORDER = 'gemini,openrouter,openai,nvidia,groq,sambanova,cloudflare';
-// Notes -> Excel / Word and unified auto-route MUST use Gemini exclusively (never Groq or weaker providers).
+// Notes -> Excel / Word and unified auto-route MUST use Gemini exclusively (higher-accuracy vision).
 const NOTES_ALLOWED_PROVIDERS = new Set(['gemini']);
+// IDs & other non-note tasks MUST NOT call Gemini or expensive higher-tier providers; use fast/efficient providers only.
+const FAST_DOCUMENT_PROVIDERS = new Set(['groq', 'sambanova', 'cloudflare']);
 const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
 
 export function resetRotationState() {
@@ -606,12 +608,12 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {
   return runWithRotation({
     name: 'document',
+    allowedProviders: FAST_DOCUMENT_PROVIDERS,
     prompt: DOC_PROMPT,
     images,
     parse: parseDocumentJson,
     hedgeMs: 8_000,
     timeoutMs: 16_000,
-    geminiTimeoutMs: 26_000,
     deadlineMs: 42_000,
   }, env, fetchImpl);
 }

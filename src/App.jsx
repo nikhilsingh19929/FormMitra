@@ -1506,6 +1506,20 @@ export default function App() {
             if (persistedUnified) {
               unifiedCacheRef.current.set(entry.id, persistedUnified);
             }
+            const readIdFastCached = (pg) => {
+              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+              return readVisionDocument(pg.slice(0, 4), {
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                token: '',
+                maxDim: 1600,
+                quality: 0.85,
+                timeoutMs: 26_000,
+                forceFresh,
+                signal: controller.signal,
+                cache: readerCacheRef.current,
+                cacheKey: entry.id,
+              });
+            };
             const readUnifiedCached = async (pg) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readUnifiedVisionDocument(pg, {
@@ -1573,6 +1587,7 @@ export default function App() {
                   }
                 },
                 readUnified: readUnifiedCached,
+                readIdVision: readIdFastCached,
               });
               entryClassifications.push({ id: entry.id, ...gate.classification });
               if (gate.unified?.family === 'id' && gate.unified?.document) {
@@ -1588,7 +1603,7 @@ export default function App() {
               }
             } else if (
               isFlagOn('FM_PERF_V2') &&
-              (activeTool === 'note_excel' || latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
+              (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
             ) {
               // Skip slow mobile pre-AI Tesseract loop: invoke Gemini unified AI directly and report honest failure if unavailable.
               let unifiedHandwritten = null;
@@ -1688,6 +1703,7 @@ export default function App() {
                   }
                 },
                 readUnified: readUnifiedCached,
+                readIdVision: readIdFastCached,
               });
               entryClassifications.push({ id: entry.id, ...gate.classification });
               if (gate.unified?.family === 'id' && gate.unified?.document) {

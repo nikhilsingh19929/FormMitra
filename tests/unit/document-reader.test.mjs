@@ -271,6 +271,23 @@ test('AI gate: 0 fetch for local accepts, 1 combined fetch for ambiguous, invali
   assert.equal(failOut.usedAi, false);
   assert.equal(failOut.unified, null);
   assert.match(failOut.readerNotice, /AI busy/);
+
+  // 5. Low-confidence ID routes to readIdVision (fast ID providers) instead of readUnified (Gemini Notes)
+  let fastIdCalled = 0;
+  const idGate = await routeWithConfidenceGate({
+    classifyInput: { text: 'Government of India Aadhaar VID: XXXX XXXX 9012 DOB 01/01/1990 Male', ocrConfidence: 50 },
+    aiEnabled: true,
+    canvases: [fakeCanvas],
+    readUnified: () => assert.fail('ID must not call readUnified/Gemini'),
+    readIdVision: async () => {
+      fastIdCalled += 1;
+      return { docType: 'pan', name: 'FAST ID', panNumber: 'ABCDE1234F', provider: 'groq' };
+    },
+  });
+  assert.equal(fastIdCalled, 1);
+  assert.equal(idGate.usedAi, true);
+  assert.equal(idGate.unified.family, 'id');
+  assert.equal(idGate.unified.document.name, 'FAST ID');
 });
 
 test('Mixed batch per-file classification and cancellation on removal', async () => {

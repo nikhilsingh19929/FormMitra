@@ -34,12 +34,14 @@ export function buildProviderPoolV2(env = process.env, opts = {}) {
   const noteOnlyGemini = mode === 'note' || mode === 'auto';
   const defaultOrder = noteOnlyGemini
     ? 'gemini'
-    : 'gemini,openrouter,openai,groq,sambanova,nvidia,cloudflare';
-  const geminiOnlyAllow = new Set(['gemini']);
+    : 'groq,sambanova,cloudflare';
+  const allowedSet = noteOnlyGemini
+    ? new Set(['gemini'])
+    : new Set(['groq', 'sambanova', 'cloudflare']);
   const order = String(env.AI_PROVIDER_ORDER || defaultOrder)
     .split(',')
     .map((s) => s.trim().toLowerCase())
-    .filter((p) => (p in PROVIDER_CAPABILITIES) && (!noteOnlyGemini || geminiOnlyAllow.has(p)));
+    .filter((p) => (p in PROVIDER_CAPABILITIES) && allowedSet.has(p));
 
   const requireStructured = Boolean(opts.requireStructured);
   const pool = [];
