@@ -192,8 +192,10 @@ export default function App() {
   const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
   const [converterMode, setConverterMode] = useState('excel');
   const [recoverySnapshot, setRecoverySnapshot] = useState(null);
-  const [swWaitingWorker, setSwWaitingWorker] = useState(null);
   const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
+  const swPendingReloadRef = useRef(false);
+  const swReloadedRef = useRef(false);
+  const latestWsPayloadRef = useRef(null);
   const isHydratedRef = useRef(false);
   const [examPreset, setExamPreset] = useState(() => readPref('fm_exam', 'ssc'));
   const [customSpec, setCustomSpec] = useState(() =>
@@ -325,27 +327,74 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // Service worker registration & safe update detection + reader endpoint probe (web/PWA only)
+  // Service worker registration & silent automatic update + cache cleanup (web/PWA only)
+  const jobActiveRef = useRef(false);
   useEffect(() => {
     if (isExtension || typeof navigator === 'undefined') return undefined;
-    if ('serviceWorker' in navigator && import.meta.env.PROD) {
-      navigator.serviceWorker
-        .register('/sw.js')
-        .then((reg) => {
-          if (reg.waiting) setSwWaitingWorker(reg.waiting);
-          reg.addEventListener('updatefound', () => {
-            const nextSw = reg.installing;
-            if (!nextSw) return;
-            nextSw.addEventListener('statechange', () => {
-              if (nextSw.state === 'installed' && navigator.serviceWorker.controller) {
-                setSwWaitingWorker(nextSw);
-              }
-            });
+    if (!('serviceWorker' in navigator) || !import.meta.env.PROD) return undefined;
+
+    const triggerSafeReload = async () => {
+      if (swReloadedRef.current) return;
+      if (jobActiveRef.current) {
+        swPendingReloadRef.current = true;
+        return;
+      }
+      swReloadedRef.current = true;
+      try {
+        if (latestWsPayloadRef.current && !clearingCustomerRef.current) {
+          await saveWorkspaceSnapshot(latestWsPayloadRef.current);
+        }
+      } catch {
+        // Non-fatal
+      }
+      window.location.reload();
+    };
+
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    const onControllerChange = () => {
+      if (hadController) triggerSafeReload();
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', onControllerChange);
+
+    let regRef = null;
+    let updateTimer = null;
+    const checkUpdate = () => {
+      regRef?.update?.().catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') checkUpdate();
+    };
+
+    navigator.serviceWorker
+      .register('/sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        regRef = reg;
+        const activateWaiting = (worker) => {
+          if (worker) worker.postMessage({ type: 'SKIP_WAITING' });
+        };
+        if (reg.waiting) activateWaiting(reg.waiting);
+        reg.addEventListener('updatefound', () => {
+          const nextSw = reg.installing;
+          if (!nextSw) return;
+          nextSw.addEventListener('statechange', () => {
+            if (nextSw.state === 'installed' && navigator.serviceWorker.controller) {
+              activateWaiting(nextSw);
+            }
           });
-        })
-        .catch(() => {});
-    }
-    return undefined;
+        });
+        checkUpdate();
+        updateTimer = window.setInterval(checkUpdate, 10 * 60 * 1000);
+        document.addEventListener('visibilitychange', onVisibility);
+        window.addEventListener('focus', checkUpdate);
+      })
+      .catch(() => {});
+
+    return () => {
+      navigator.serviceWorker.removeEventListener('controllerchange', onControllerChange);
+      if (updateTimer) window.clearInterval(updateTimer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', checkUpdate);
+    };
   }, [isExtension]);
 
   useEffect(() => {
@@ -469,37 +518,48 @@ export default function App() {
 
   // Persist workspace ONLY after startup restoration finishes (Restore-Before-Write guarantee)
   useEffect(() => {
+    jobActiveRef.current = job.active;
+    if (!job.active && swPendingReloadRef.current && !swReloadedRef.current) {
+      swPendingReloadRef.current = false;
+      swReloadedRef.current = true;
+      window.location.reload();
+      return undefined;
+    }
     if (!isHydratedRef.current || job.active || recoverySnapshot) return undefined;
+    const hasWork = Boolean(
+      customerFiles.length ||
+        aadhaarState?.data ||
+        whatsAppText.trim() ||
+        Object.keys(noteEditsByDocKey || {}).length
+    );
+    const snapshot = hasWork
+      ? {
+          workspaceId,
+          customerLabel: aadhaarState?.data?.name || customerFiles[0]?.name || 'Customer',
+          activeTool,
+          layout: isFullTabScanner ? 'fulltab' : 'panel',
+          activeBatchId,
+          selectedFileIds,
+          croppedFileIds,
+          aadhaarState,
+          perEntryDocs,
+          roleAssignments,
+          whatsAppText,
+          noteEditsByDocKey,
+          converterMode,
+          files: customerFiles,
+          croppedEntries: Array.from(croppedFilesRef.current.entries()),
+          rectifiedEntries: Array.from(rectifiedFilesRef.current.entries()),
+        }
+      : null;
+    latestWsPayloadRef.current = snapshot;
     const timer = setTimeout(() => {
       if (clearingCustomerRef.current) return;
-      const hasWork = Boolean(
-        customerFiles.length ||
-          aadhaarState?.data ||
-          whatsAppText.trim() ||
-          Object.keys(noteEditsByDocKey || {}).length
-      );
-      if (!hasWork) {
+      if (!snapshot) {
         clearWorkspaceSnapshot();
         return;
       }
-      saveWorkspaceSnapshot({
-        workspaceId,
-        customerLabel: aadhaarState?.data?.name || customerFiles[0]?.name || 'Customer',
-        activeTool,
-        layout: isFullTabScanner ? 'fulltab' : 'panel',
-        activeBatchId,
-        selectedFileIds,
-        croppedFileIds,
-        aadhaarState,
-        perEntryDocs,
-        roleAssignments,
-        whatsAppText,
-        noteEditsByDocKey,
-        converterMode,
-        files: customerFiles,
-        croppedEntries: Array.from(croppedFilesRef.current.entries()),
-        rectifiedEntries: Array.from(rectifiedFilesRef.current.entries()),
-      });
+      saveWorkspaceSnapshot(snapshot);
     }, 280);
     return () => clearTimeout(timer);
   }, [
@@ -1438,7 +1498,7 @@ export default function App() {
 
             const classCacheKey = entry.contentHash || entry.id;
             const unifiedPersistKey = isFlagOn('FM_CACHE_V2')
-              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto' })
+              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 3 })
               : null;
             const persistedUnified = unifiedPersistKey && !forceFresh
               ? await getCachedOcrResult(unifiedPersistKey).catch(() => null)
@@ -1451,8 +1511,8 @@ export default function App() {
               const out = await readUnifiedVisionDocument(pg, {
                 endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
-                maxDim: 1600,
-                quality: 0.85,
+                maxDim: 1800,
+                quality: 0.88,
                 timeoutMs: 48_000,
                 retryTransient: true,
                 forceFresh,
@@ -2133,25 +2193,6 @@ export default function App() {
       />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
-        {/* Safe Service-Worker Update Prompt (Never discards unsaved work!) */}
-        {swWaitingWorker && (
-          <div className="bg-[#ECFDF5] border border-[#6EE7B7] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-bold text-[#065F46]">{t.swUpdateReady}</span>
-            <button
-              type="button"
-              disabled={job.active}
-              onClick={() => {
-                swWaitingWorker.postMessage({ type: 'SKIP_WAITING' });
-                setSwWaitingWorker(null);
-                window.location.reload();
-              }}
-              className="px-3 py-1 rounded-full bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white font-extrabold cursor-pointer"
-            >
-              {t.swUpdateApply}
-            </button>
-          </div>
-        )}
-
         {/* Crash / Interrupted Session Recovery Prompt */}
         {recoverySnapshot && (
           <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">

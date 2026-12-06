@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localizeNote, hasUntranslated, computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper } from '../../src/utils/noteMeta.js';
+import { localizeNote, hasUntranslated, computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper, cleanUnit } from '../../src/utils/noteMeta.js';
 
 test('page headers and footers merge: first title/date/phone, last grand total', () => {
   const merged = mergePageMeta([
@@ -51,4 +51,10 @@ test('English download uses the English text and file name; Hindi stays as writt
   assert.equal(hasUntranslated(en), false);
   assert.equal(localizeNote(note, 'hi').rows[0].item, 'मेन डोर');
   assert.equal(hasUntranslated(localizeNote({ rows: [{ item: 'जाली डोर' }] }, 'en')), true);
+  assert.equal(noteFileName({ title: 'लेबर कोटेशन', date: '08/04/2026' }, 'xlsx', 'Table', 5, 'en'), 'FormMitra-Table-08-04-2026.xlsx');
+  assert.equal(noteFileName({ title: 'लेबर कोटेशन', titleEn: 'Infinity Fincorp Nanded', date: '2-12-2026' }, 'xlsx', 'Table', 5, 'en'), 'Infinity-Fincorp-Nanded-2-12-2026.xlsx');
+  assert.equal(cleanUnit('4'), '');
+  assert.equal(cleanUnit('नग'), 'नग');
+  const letterEn = localizeNote({ docBlocks: [{ id: 'p1-ai-text-0', type: 'paragraph', text: 'मैं अनापत्ति देता हूँ', textEn: 'I give no objection' }] }, 'en');
+  assert.equal(letterEn.docBlocks[0].text, 'I give no objection');
 });

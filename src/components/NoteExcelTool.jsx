@@ -78,9 +78,8 @@ export default function NoteExcelTool({
   const [pagePreviews, setPagePreviews] = useState({});
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
-  // The note's language follows the app's EN / हिंदी switch, and can still be changed here for one note.
-  const [downloadLang, setDownloadLang] = useState(lang === 'hi' ? 'hi' : 'en');
-  useEffect(() => setDownloadLang(lang === 'hi' ? 'hi' : 'en'), [lang]);
+  // Default conversion and downloads to English unless the user explicitly switches to Hindi.
+  const [downloadLang, setDownloadLang] = useState('en');
   const ui = (en, hi) => (lang === 'hi' ? hi : en);
 
   const [wordText, setWordText] = useState('');
@@ -151,7 +150,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v11', // v11: Gemini-exclusive notes + honest error surfacing (invalidate old fallback cache)
+        kind: 'doc-structured-v12', // v12: unified English (*En) translations + clean unit sanitization
       }),
     };
   };
@@ -305,15 +304,15 @@ export default function NoteExcelTool({
       if (kind === 'xlsx') {
         setBusyMsg('Building Excel (.xlsx)…');
         const { blob } = await exportTableToXlsx(payload);
-        downloadBlob(blob, noteFileName(note.header, 'xlsx'));
+        downloadBlob(blob, noteFileName(note.header, 'xlsx', 'Table', Date.now(), downloadLang));
       } else if (kind === 'docx') {
         setBusyMsg('Building editable Word (.docx)…');
         const { blob } = await exportTableToDocx(payload);
-        downloadBlob(blob, noteFileName(note.header, 'docx', activeMode === 'word' ? 'Document' : 'Table'));
+        downloadBlob(blob, noteFileName(note.header, 'docx', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       } else if (kind === 'pdf') {
         setBusyMsg('Embedding Devanagari font & building PDF…');
         const { blob } = await exportTableToPdf(payload);
-        downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table'));
+        downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       }
     } catch (err) {
       setErrorMsg(err?.message || `Failed to export ${kind.toUpperCase()}`);
@@ -567,7 +566,7 @@ export default function NoteExcelTool({
                       <thead className="sticky top-0 bg-[#E2E8F0] text-[10px] uppercase text-[#334155]">
                         <tr>
                           {REVIEW_COLUMNS.map(([key, label, width]) => (
-                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{key === 'sr' ? '#' : labelsFor(lang)[key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key] || label}</th>
+                            <th key={key} className={`${width} border border-[#CBD5E1] px-1 py-1 text-left font-extrabold`}>{key === 'sr' ? '#' : labelsFor(downloadLang)[key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key] || label}</th>
                           ))}
                           <th className="w-8 border border-[#CBD5E1]" aria-label="Remove" />
                         </tr>
@@ -615,7 +614,7 @@ export default function NoteExcelTool({
 
                   {totals && (
                     <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] px-3 py-2 text-xs font-extrabold text-[#065F46]">
-                      {totalLine(rows, parsedFooter, lang)}
+                      {totalLine(rows, parsedFooter, downloadLang)}
                       {totals.kind === 'rates' && ui(' (rates added up, not a bill amount)', ' (केवल दरें जोड़ी गई हैं, बिल राशि नहीं)')}
                     </div>
                   )}

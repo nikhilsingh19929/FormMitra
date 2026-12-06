@@ -142,16 +142,26 @@ export function noteDetailsLine(header = {}, footer = {}, lang = 'en') {
 }
 
 /** Download name from the note's title and date; falls back to a timestamp when both are empty. */
-export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now()) {
+export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now(), lang = '') {
   const clean = (v) => text(v).replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
-  const title = Array.from(clean(header.title)).slice(0, 60).join('').replace(/-+$/, '');
+  const rawTitle = lang === 'en' ? (text(header.titleEn) || text(header.title)) : text(header.title);
+  // If English download was requested and no English/ASCII title exists, never emit a Devanagari filename.
+  const safeTitle = lang === 'en' && /[ऀ-ॿ]/.test(rawTitle) && !/[A-Za-z]/.test(rawTitle) ? '' : rawTitle;
+  const title = Array.from(clean(safeTitle)).slice(0, 60).join('').replace(/-+$/, '');
   const base = [title, clean(header.date)].filter(Boolean).join('-');
   if (!base) return `FormMitra-${kind}-${now}.${ext}`;
   return `${title ? base : `FormMitra-${kind}-${base}`}.${ext}`;
 }
 
 const HEADING_KEYS = ['invocation', 'title', 'subtitle'];
-const UNIT_EN = { 'नग': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR' };
+const UNIT_EN = { 'नग': 'NOS', 'नग.': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR' };
+
+/** Keeps unit strictly a unit code (never a bare quantity number like "4"). */
+export function cleanUnit(val) {
+  const u = text(val);
+  if (!u || /^\d+(?:\.\d+)?$/.test(u)) return '';
+  return u;
+}
 
 /** The AI's English versions (`titleEn`, ...), only where it gave one. */
 export function englishFields(source = {}) {
@@ -173,12 +183,20 @@ export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
   const outHeader = { ...header };
   if (en) for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
   const outRows = en
-    ? rows.map((r) => ({ ...r, item: pick(r, 'item'), section: pick(r, 'section'), unit: UNIT_EN[text(r.unit)] || r.unit }))
+    ? rows.map((r) => {
+        const u = cleanUnit(r.unit);
+        return { ...r, item: pick(r, 'item'), section: pick(r, 'section'), unit: UNIT_EN[u] || u };
+      })
     : rows;
   // The AI reader's Word table is rebuilt from the rows so edits, sections and sub-totals always show.
   const outBlocks = docBlocks.map((b) => {
-    if (!String(b.id || '').endsWith('-ai-table')) return b;
-    return { ...b, rows: aiTableRows(outRows.filter((r) => (r.pageNum || 1) === (b.pageNum || 1)), lang) };
+    if (String(b.id || '').endsWith('-ai-table')) {
+      return { ...b, rows: aiTableRows(outRows.filter((r) => (r.pageNum || 1) === (b.pageNum || 1)), lang) };
+    }
+    if (en && b.type === 'paragraph' && text(b.textEn)) {
+      return { ...b, text: text(b.textEn) };
+    }
+    return b;
   });
   return { header: outHeader, rows: outRows, docBlocks: outBlocks };
 }

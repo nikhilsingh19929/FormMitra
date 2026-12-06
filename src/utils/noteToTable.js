@@ -8,7 +8,7 @@
 import { prepareDocumentAsync } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { cleanDate, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
+import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
@@ -649,7 +649,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
   const parsed = reply.data;
   const lastIdx = list.length - 1;
   const paragraphs = (Array.isArray(parsed.paragraphs) ? parsed.paragraphs : [])
-    .map((x) => ({ pageIdx: Math.min(lastIdx, Math.max(0, (Number(x?.page) || 1) - 1)), text: String(x?.text ?? x ?? '').trim() }))
+    .map((x) => ({ pageIdx: Math.min(lastIdx, Math.max(0, (Number(x?.page) || 1) - 1)), text: String(x?.text ?? x ?? '').trim(), ...(String(x?.textEn || '').trim() ? { textEn: String(x.textEn).trim() } : {}) }))
     .filter((x) => x.text);
   // A letter (NOC, application...) is plain text. Any rows the model still invented for it are dropped.
   const isLetter = parsed.kind === 'letter' || (paragraphs.length > 0 && !(parsed.rows || []).length);
@@ -681,7 +681,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
         section: String(r.section || '').trim(),
         ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
         measure,
-        unit: String(r.unit || '').trim(),
+        unit: cleanUnit(r.unit),
         qty,
         rateMin,
         rateMax,
@@ -834,7 +834,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
   const targetPage = opts?.targetPdfPage != null ? Number(opts.targetPdfPage) : null;
   const rowsAll = Array.isArray(aiRes?.rows) ? aiRes.rows : [];
   const paragraphsAll = (Array.isArray(aiRes?.paragraphs) ? aiRes.paragraphs : [])
-    .map((x) => ({ pageIdx: 0, page: Number(x?.page) || 1, text: String(x?.text ?? x ?? '').trim() }))
+    .map((x) => ({ pageIdx: 0, page: Number(x?.page) || 1, text: String(x?.text ?? x ?? '').trim(), ...(String(x?.textEn || '').trim() ? { textEn: String(x.textEn).trim() } : {}) }))
     .filter((x) => x.text);
 
   const rowsRaw = perfV2 && targetPage != null
@@ -864,7 +864,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
         section: String(r.section || '').trim(),
         ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
         measure,
-        unit: String(r.unit || '').trim(),
+        unit: cleanUnit(r.unit),
         qty,
         rateMin,
         rateMax,
@@ -879,7 +879,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
   );
 
   const docBlocks = isLetter
-    ? paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
+    ? paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, ...(x.textEn ? { textEn: x.textEn } : {}), pageNum }))
     : [{ id: `p${pageNum}-ai-table`, type: 'table', pageNum, rows: aiTableRows(rowsWithCrops, 'en') }];
 
   const header = splitInvocation({
@@ -963,7 +963,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
         bbox: null,
       })));
       const docBlocks = aiRes.kind === 'letter'
-        ? aiRes.paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum }))
+        ? aiRes.paragraphs.map((x, i) => ({ id: `p${pageNum}-ai-text-${i}`, type: 'paragraph', text: x.text, ...(x.textEn ? { textEn: x.textEn } : {}), pageNum }))
         : [
             {
               id: `p${pageNum}-ai-table`,
@@ -1391,7 +1391,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       allRows.push(...pageRows);
       const pageText = (batch.paragraphs || []).filter((x) => x.pageIdx === pageIdx);
       if (pageText.length) {
-        pageText.forEach((x, i) => allBlocks.push({ id: `p${globalPage}-ai-text-${i}`, type: 'paragraph', text: x.text, pageNum: globalPage }));
+        pageText.forEach((x, i) => allBlocks.push({ id: `p${globalPage}-ai-text-${i}`, type: 'paragraph', text: x.text, ...(x.textEn ? { textEn: x.textEn } : {}), pageNum: globalPage }));
       } else {
         allBlocks.push({ id: `p${globalPage}-ai-table`, type: 'table', pageNum: globalPage, rows: aiTableRows(pageRows, 'en') });
       }

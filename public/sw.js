@@ -41,9 +41,8 @@ self.addEventListener('install', (event) => {
     Promise.all([
       caches.open(CACHE_NAME).then(cache => cache.addAll(['/', '/index.html', '/manifest.webmanifest'])),
       warmAssets(),
-    ])
+    ]).then(() => (typeof self.skipWaiting === 'function' ? self.skipWaiting() : undefined))
   );
-  // Wait for user confirmation via SKIP_WAITING message so active work is never interrupted mid-session
 });
 
 self.addEventListener('message', (event) => {
