@@ -2170,10 +2170,39 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
   const docs = applicantDocs.length > 0 ? applicantDocs : allDocs;
 
   if (docs.length === 1 && !Object.keys(familyFacts).length && !Object.keys(textHints || {}).length) {
-    return { ...docs[0], identityConflict: false, conflictReasons: [] };
+    const singleConflict = Boolean(docs[0].identityConflict);
+    const singleReasons = singleConflict
+      ? (docs[0].conflictReasons?.length
+          ? [...docs[0].conflictReasons]
+          : docs[0].readerIssues?.length
+            ? [...docs[0].readerIssues]
+            : ['Conflicting details detected in document'])
+      : [];
+    const singleFieldStatus = { ...(docs[0].fieldStatus || {}) };
+    if (singleConflict) {
+      for (const k of Object.keys(singleFieldStatus)) {
+        if (singleFieldStatus[k] === 'verified') singleFieldStatus[k] = 'check';
+      }
+    }
+    return {
+      ...docs[0],
+      ...(singleConflict ? { lowQualityWarning: true, fieldStatus: singleFieldStatus } : {}),
+      identityConflict: singleConflict,
+      conflictReasons: singleReasons,
+    };
   }
 
   const conflict = detectIdentityConflict(docs);
+  const docLevelConflicts = docs.filter((d) => Boolean(d.identityConflict));
+  const hasConflict = conflict.identityConflict || docLevelConflicts.length > 0;
+  const mergedConflictReasons = Array.from(
+    new Set([
+      ...conflict.conflictReasons,
+      ...docLevelConflicts.flatMap((d) =>
+        d.conflictReasons?.length ? d.conflictReasons : d.readerIssues || []
+      ),
+    ])
+  );
 
   const docTypePriority = ['passport', 'pan', 'aadhaar', 'birth_certificate', 'passing_certificate'];
   let docType = 'unknown';
@@ -2258,8 +2287,10 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
     ocrLines: docs.flatMap((d) => d.ocrLines || []),
     cropPreviewUrl: docs.find((d) => d.name && d.cropPreviewUrl)?.cropPreviewUrl || docs.find((d) => d.cropPreviewUrl)?.cropPreviewUrl || '',
     mrzVerified: docs.some((d) => Boolean(d.mrzVerified)),
-    identityConflict: conflict.identityConflict,
-    conflictReasons: conflict.conflictReasons,
+    identityConflict: hasConflict,
+    conflictReasons: hasConflict
+      ? (mergedConflictReasons.length ? mergedConflictReasons : ['Conflicting details detected in document'])
+      : [],
     srcCardWidth: docs.reduce((m, d) => (d.srcCardWidth > 0 ? Math.min(m, d.srcCardWidth) : m), Infinity),
     avgConfidence: null,
     lowQualityWarning: false,
@@ -2325,6 +2356,13 @@ export function mergeDocumentExtractions(rawDocs = [], options = {}) {
       if (merged.fieldStatus[k] === 'verified') merged.fieldStatus[k] = 'check';
     }
   }
+
+  const readerIssues = Array.from(new Set(docs.flatMap((d) => d.readerIssues || []).filter(Boolean))).slice(0, 6);
+  const readerNotices = Array.from(new Set(docs.map((d) => d.readerNotice).filter(Boolean)));
+  const uncertainFields = Array.from(new Set(docs.flatMap((d) => d.uncertainFields || []).filter(Boolean)));
+  if (readerIssues.length) merged.readerIssues = readerIssues;
+  if (readerNotices.length) merged.readerNotice = readerNotices.join(' · ');
+  if (uncertainFields.length) merged.uncertainFields = uncertainFields;
 
   // Merge household role-derived facts (e.g. Father's Aadhaar explicitly marked role='father')
   if (familyFacts.fatherName && !merged.fatherName) {

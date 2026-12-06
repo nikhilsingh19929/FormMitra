@@ -836,20 +836,31 @@ export default function App() {
     const liveTray = customerFilesRef.current;
     const target = liveTray.find((f) => f.id === id);
     if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    visionAbortRef.current?.abort();
+    jobIdRef.current += 1;
     localFileCacheRef.current.delete(id);
+    readerCacheRef.current.delete(id);
     croppedFilesRef.current.delete(id);
     rectifiedFilesRef.current.delete(id);
     setCroppedFileIds((prev) => prev.filter((cid) => cid !== id));
-    readerCacheRef.current.clear();
     const remaining = liveTray.filter((f) => f.id !== id);
     customerFilesRef.current = remaining;
     setCustomerFiles(remaining);
     setSelectedFileIds((prev) => prev.filter((sid) => sid !== id));
     if (remaining.length === 0) {
+      setJob({ active: false, stage: '', progress: 0, error: '' });
+      setPwdPrompt(null);
+      setRouteNotice(null);
+      setPerEntryDocs([]);
       setAadhaarState({ data: null, coRole: '', fillStatus: '', canUndo: false });
       setNoteEditsByDocKey({});
-    } else if (activeTool === 'aadhaar') {
-      runAadhaarPipeline(remaining);
+    } else {
+      setPwdPrompt((prev) => (prev?.fileId === id ? null : prev));
+      if (activeTool === 'aadhaar') {
+        runAadhaarPipeline(remaining);
+      } else {
+        setJob({ active: false, stage: '', progress: 0, error: '' });
+      }
     }
   };
 
@@ -1230,19 +1241,56 @@ export default function App() {
         return { needsPassword: false, canvases: list, digitalText };
       };
 
-      const runLocalRead = (pages, ocrOpts = {}) =>
+      const readEntryPages = (pages, { cacheKey = null, ocrOpts = {} } = {}) =>
         readDocument(pages, {
-          aiEnabled: false,
+          aiEnabled: readingMode,
           signal: controller.signal,
           readQr: async (pg) => {
             const qr = await extractAadhaarFromCanvases(pg);
-            return qr ? { ...qr, docType: 'aadhaar', format: t.qrReadLabel } : null;
+            if (qr) {
+              latestQrData = qr;
+              return { ...qr, docType: 'aadhaar', format: t.qrReadLabel };
+            }
+            const gqr = await extractGenericQrFromCanvases(pg);
+            if (gqr) latestGenericQr = gqr;
+            return null;
           },
-          readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
-            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-          }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng', ...ocrOpts }),
-          onStage: stage => {
-            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
+          readVision: async (pg) => {
+            try {
+              const res = await readVisionDocument(pg.slice(0, 4), {
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                token: '',
+                maxDim: 1600,
+                quality: 0.85,
+                timeoutMs: 26_000,
+                forceFresh,
+                signal: controller.signal,
+                cache: readerCacheRef.current,
+                cacheKey,
+              });
+              setReaderStatus('available');
+              return res;
+            } catch (err) {
+              if (err?.name !== 'AbortError') setReaderStatus('unavailable');
+              throw err;
+            }
+          },
+          readLocal: (pg) =>
+            extractAadhaarViaOcr(
+              pg,
+              (pct) => {
+                if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct }));
+              },
+              () => jobIdRef.current !== myJobId,
+              { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng', ...ocrOpts }
+            ),
+          onStage: (stage) => {
+            if (jobIdRef.current === myJobId) {
+              setJob((j) => ({
+                ...j,
+                stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning,
+              }));
+            }
           },
         });
 
@@ -1258,10 +1306,36 @@ export default function App() {
       let latestGenericQr = null;
       let latestPerEntryDocs = [];
 
-      if (!readingMode && !preCroppedCanvases) {
+      if (preCroppedCanvases) {
+        const canvases = [...preCroppedCanvases];
+        if (canvases[0] && tray[0]) {
+          const fc = canvases[0];
+          latestOriginalMeta = captureOriginalMetadata(tray[0], fc.width, fc.height);
+          const fcRgba = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height).data;
+          latestInputQuality = assessInputQuality(fcRgba, fc.width, fc.height, { isPdf: tray[0].isPdf });
+          latestClassification = classifyDocumentAndDefects(fcRgba, fc.width, fc.height, latestInputQuality, {
+            isDigitalPdf: false,
+            kind: 'id-card',
+          });
+          latestVersions = {
+            originalUrl: canvasToCompactUrl(fc, 960),
+            colourUrl: '',
+            grayscaleUrl: '',
+            textUrl: '',
+          };
+        }
+        extracted = await readEntryPages(canvases, { cacheKey: null });
+        canvases.forEach((c) => {
+          c.width = 0;
+          c.height = 0;
+        });
+        latestPerEntryDocs = extracted ? [extracted] : [];
+        setPerEntryDocs(latestPerEntryDocs);
+      } else {
         if (forceFresh) {
           tray.forEach((entry) => {
             localFileCacheRef.current.delete(entry.id);
+            readerCacheRef.current.delete(entry.id);
             croppedFilesRef.current.delete(entry.id);
           });
           setCroppedFileIds([]);
@@ -1270,18 +1344,23 @@ export default function App() {
         for (const entry of tray) {
           if (jobIdRef.current !== myJobId) return;
           if (singleCropOverride && entry.id === singleCropOverride.fileId) {
-            const docRes = await runLocalRead([singleCropOverride.canvas]);
+            let docRes = await readEntryPages([singleCropOverride.canvas], { cacheKey: null });
             singleCropOverride.canvas.width = 0;
             singleCropOverride.canvas.height = 0;
             if (jobIdRef.current !== myJobId) return;
-            if (docRes) localFileCacheRef.current.set(entry.id, docRes);
-            entryDocsList.push(docRes);
+            if (docRes) {
+              docRes = { ...docRes, entryId: entry.id, entryName: entry.name };
+              if (!readingMode) localFileCacheRef.current.set(entry.id, docRes);
+              entryDocsList.push(docRes);
+            }
             continue;
           }
-          const cachedDoc = localFileCacheRef.current.get(entry.id);
-          if (cachedDoc) {
-            entryDocsList.push(cachedDoc);
-            continue;
+          if (!readingMode) {
+            const cachedDoc = localFileCacheRef.current.get(entry.id);
+            if (cachedDoc) {
+              entryDocsList.push(cachedDoc);
+              continue;
+            }
           }
           const rawCanvases = await decodeEntryCanvases(entry);
           if (jobIdRef.current !== myJobId) {
@@ -1306,136 +1385,133 @@ export default function App() {
             });
           }
 
-          // B -> T: Digital PDF Text & QR Extraction (Shortest Reliable Path)
           let docRes = null;
-          if (rawCanvases.digitalText && rawCanvases.digitalText.length >= 60) {
-            latestDigitalText = rawCanvases.digitalText;
-            const vectorParsed = parseAadhaarOcrText(rawCanvases.digitalText, {});
-            if (vectorParsed && vectorParsed.docType !== 'unknown' && (vectorParsed.name || vectorParsed.dob || vectorParsed.panNumber || vectorParsed.aadhaarNumber)) {
-              const qrRes = await extractAadhaarFromCanvases(rawCanvases.canvases);
-              const genericQr = qrRes ? null : await extractGenericQrFromCanvases(rawCanvases.canvases);
-              latestQrData = qrRes;
-              latestGenericQr = genericQr;
-              docRes = qrRes
-                ? { ...vectorParsed, ...qrRes, docType: 'aadhaar', format: t.qrReadLabel }
-                : { ...vectorParsed, format: 'Digital PDF Text' };
-              if (!latestVersions && rawCanvases.canvases[0]) {
-                const origUrl = canvasToCompactUrl(rawCanvases.canvases[0], 960);
-                latestVersions = { originalUrl: origUrl, colourUrl: origUrl, grayscaleUrl: '', textUrl: '' };
-              }
-              rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+          if (readingMode) {
+            if (rawCanvases.digitalText) latestDigitalText = rawCanvases.digitalText;
+            if (!latestVersions && rawCanvases.canvases[0]) {
+              latestVersions = {
+                originalUrl: canvasToCompactUrl(rawCanvases.canvases[0], 960),
+                colourUrl: '',
+                grayscaleUrl: '',
+                textUrl: '',
+              };
             }
-          }
-
-          if (!docRes) {
-            // E -> F -> G -> H(I,J,K,L,M) -> N -> O -> P -> Q/R retry loop
-            const ocrPages = [];
-            const qrPages = [];
-            const sourceWidths = [];
-            const cropPreviewUrls = [];
-            let allPreparedCleanly = true;
-
-            for (const rc of rawCanvases.canvases) {
-              const origPreviewUrl = !latestVersions ? canvasToCompactUrl(rc, 960) : '';
-              const prep = await prepareDocumentAsync(rc, 'id-card', { scanMode: 'original' });
-              const rectCanvas = prep.rectifiedCanvas || prep.canvas;
-
-              // G: Curved Page Dewarping (for uncropped full document pages only; rigid ID cards stay un-dewarped)
-              const dewarpedRes = !prep.wasCropped && latestClassification?.docCategory === 'document-page'
-                ? dewarpCurvedPageCanvas(rectCanvas)
-                : { canvas: rectCanvas, wasDewarped: false, maxCurvePx: 0 };
-              const geomCanvas = dewarpedRes.canvas || rectCanvas;
-
-              // H -> N -> O -> P -> Q/R bounded restoration + quality gate
-              const loopRes = runRestorationAndQualityLoopCanvas(
-                geomCanvas,
-                latestClassification?.defects || [],
-                { maxRetries: 2 }
-              );
-              const visCanvas = loopRes?.colourCanvas || geomCanvas;
-
-              if (!latestVersions && loopRes) {
-                latestRestoration = {
-                  appliedModules: loopRes.appliedModules,
-                  dewarped: dewarpedRes.wasDewarped,
-                  attemptCount: loopRes.attemptCount,
-                  retried: loopRes.retried,
-                  retryHistory: loopRes.retryHistory,
-                };
-                latestVisualQuality = loopRes.assessment;
-                latestVersions = {
-                  originalUrl: origPreviewUrl,
-                  colourUrl: canvasToCompactUrl(loopRes.colourCanvas, 960),
-                  grayscaleUrl: canvasToCompactUrl(loopRes.grayscaleCanvas, 960),
-                  textUrl: canvasToCompactUrl(loopRes.textCanvas, 960, 'image/png'),
-                };
-              }
-              if (loopRes?.grayscaleCanvas && loopRes.grayscaleCanvas !== visCanvas) {
-                loopRes.grayscaleCanvas.width = 0;
-                loopRes.grayscaleCanvas.height = 0;
-              }
-              if (loopRes?.textCanvas && loopRes.textCanvas !== visCanvas) {
-                loopRes.textCanvas.width = 0;
-                loopRes.textCanvas.height = 0;
-              }
-              if (dewarpedRes.wasDewarped && geomCanvas !== rectCanvas) {
-                geomCanvas.width = 0;
-                geomCanvas.height = 0;
-              }
-
-              qrPages.push(rectCanvas);
-              ocrPages.push(rectCanvas);
-              sourceWidths.push(prep.sourceWidth || rc.width);
-              if (!prep.wasCropped) allPreparedCleanly = false;
-
-              cropPreviewUrls.push(canvasToCompactUrl(visCanvas, 640, 'image/jpeg', 0.85));
-
-              if (prep.wasCropped && rectCanvas !== rc) {
-                rc.width = 0;
-                rc.height = 0;
-                if (!croppedFilesRef.current.has(entry.id)) {
-                  const blob = await new Promise((resolve) => visCanvas.toBlob(resolve, 'image/jpeg', 0.94));
-                  if (blob) {
-                    croppedFilesRef.current.set(entry.id, new File([blob], `prepared-${entry.id}.jpg`, { type: 'image/jpeg' }));
-                  }
-                }
-                if (!rectifiedFilesRef.current.has(entry.id)) {
-                  const rectBlob = await new Promise((resolve) => rectCanvas.toBlob(resolve, 'image/jpeg', 0.94));
-                  if (rectBlob) {
-                    rectifiedFilesRef.current.set(entry.id, new File([rectBlob], `rectified-${entry.id}.jpg`, { type: 'image/jpeg' }));
-                  }
-                }
-              }
-            }
-
-            // T (QR) + S (OCR / Handwriting)
-            docRes = await readDocument(ocrPages, {
-              aiEnabled: false,
-              signal: controller.signal,
-              readQr: async () => {
-                const qr = await extractAadhaarFromCanvases(qrPages);
-                if (qr) {
-                  latestQrData = qr;
-                  return { ...qr, docType: 'aadhaar', format: t.qrReadLabel };
-                }
-                const gqr = await extractGenericQrFromCanvases(qrPages);
-                if (gqr) latestGenericQr = gqr;
-                return null;
-              },
-              readLocal: (pg) => extractAadhaarViaOcr(pg, (pct) => {
-                if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-              }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng', sourceWidths, cropPreviewUrls, alreadyPrepared: allPreparedCleanly }),
-              onStage: stage => {
-                if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
-              },
+            docRes = await readEntryPages(rawCanvases.canvases, { cacheKey: entry.id });
+            rawCanvases.canvases.forEach((c) => {
+              c.width = 0;
+              c.height = 0;
             });
-            qrPages.forEach((c) => { c.width = 0; c.height = 0; });
-            ocrPages.forEach((c) => { c.width = 0; c.height = 0; });
+          } else {
+            // B -> T: Digital PDF Text & QR Extraction (Shortest Reliable Path)
+            if (rawCanvases.digitalText && rawCanvases.digitalText.length >= 60) {
+              latestDigitalText = rawCanvases.digitalText;
+              const vectorParsed = parseAadhaarOcrText(rawCanvases.digitalText, {});
+              if (vectorParsed && vectorParsed.docType !== 'unknown' && (vectorParsed.name || vectorParsed.dob || vectorParsed.panNumber || vectorParsed.aadhaarNumber)) {
+                const qrRes = await extractAadhaarFromCanvases(rawCanvases.canvases);
+                const genericQr = qrRes ? null : await extractGenericQrFromCanvases(rawCanvases.canvases);
+                latestQrData = qrRes;
+                latestGenericQr = genericQr;
+                docRes = qrRes
+                  ? { ...vectorParsed, ...qrRes, docType: 'aadhaar', format: t.qrReadLabel }
+                  : { ...vectorParsed, format: 'Digital PDF Text' };
+                if (!latestVersions && rawCanvases.canvases[0]) {
+                  const origUrl = canvasToCompactUrl(rawCanvases.canvases[0], 960);
+                  latestVersions = { originalUrl: origUrl, colourUrl: origUrl, grayscaleUrl: '', textUrl: '' };
+                }
+                rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+              }
+            }
+
+            if (!docRes) {
+              // E -> F -> G -> H(I,J,K,L,M) -> N -> O -> P -> Q/R retry loop
+              const ocrPages = [];
+              const sourceWidths = [];
+              const cropPreviewUrls = [];
+              let allPreparedCleanly = true;
+
+              for (const rc of rawCanvases.canvases) {
+                const origPreviewUrl = !latestVersions ? canvasToCompactUrl(rc, 960) : '';
+                const prep = await prepareDocumentAsync(rc, 'id-card', { scanMode: 'original' });
+                const rectCanvas = prep.rectifiedCanvas || prep.canvas;
+
+                // G: Curved Page Dewarping (for uncropped full document pages only; rigid ID cards stay un-dewarped)
+                const dewarpedRes = !prep.wasCropped && latestClassification?.docCategory === 'document-page'
+                  ? dewarpCurvedPageCanvas(rectCanvas)
+                  : { canvas: rectCanvas, wasDewarped: false, maxCurvePx: 0 };
+                const geomCanvas = dewarpedRes.canvas || rectCanvas;
+
+                // H -> N -> O -> P -> Q/R bounded restoration + quality gate
+                const loopRes = runRestorationAndQualityLoopCanvas(
+                  geomCanvas,
+                  latestClassification?.defects || [],
+                  { maxRetries: 2 }
+                );
+                const visCanvas = loopRes?.colourCanvas || geomCanvas;
+
+                if (!latestVersions && loopRes) {
+                  latestRestoration = {
+                    appliedModules: loopRes.appliedModules,
+                    dewarped: dewarpedRes.wasDewarped,
+                    attemptCount: loopRes.attemptCount,
+                    retried: loopRes.retried,
+                    retryHistory: loopRes.retryHistory,
+                  };
+                  latestVisualQuality = loopRes.assessment;
+                  latestVersions = {
+                    originalUrl: origPreviewUrl,
+                    colourUrl: canvasToCompactUrl(loopRes.colourCanvas, 960),
+                    grayscaleUrl: canvasToCompactUrl(loopRes.grayscaleCanvas, 960),
+                    textUrl: canvasToCompactUrl(loopRes.textCanvas, 960, 'image/png'),
+                  };
+                }
+                if (loopRes?.grayscaleCanvas && loopRes.grayscaleCanvas !== visCanvas) {
+                  loopRes.grayscaleCanvas.width = 0;
+                  loopRes.grayscaleCanvas.height = 0;
+                }
+                if (loopRes?.textCanvas && loopRes.textCanvas !== visCanvas) {
+                  loopRes.textCanvas.width = 0;
+                  loopRes.textCanvas.height = 0;
+                }
+                if (dewarpedRes.wasDewarped && geomCanvas !== rectCanvas) {
+                  geomCanvas.width = 0;
+                  geomCanvas.height = 0;
+                }
+
+                ocrPages.push(rectCanvas);
+                sourceWidths.push(prep.sourceWidth || rc.width);
+                if (!prep.wasCropped) allPreparedCleanly = false;
+
+                cropPreviewUrls.push(canvasToCompactUrl(visCanvas, 640, 'image/jpeg', 0.85));
+
+                if (prep.wasCropped && rectCanvas !== rc) {
+                  rc.width = 0;
+                  rc.height = 0;
+                  if (!croppedFilesRef.current.has(entry.id)) {
+                    const blob = await new Promise((resolve) => visCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+                    if (blob) {
+                      croppedFilesRef.current.set(entry.id, new File([blob], `prepared-${entry.id}.jpg`, { type: 'image/jpeg' }));
+                    }
+                  }
+                  if (!rectifiedFilesRef.current.has(entry.id)) {
+                    const rectBlob = await new Promise((resolve) => rectCanvas.toBlob(resolve, 'image/jpeg', 0.94));
+                    if (rectBlob) {
+                      rectifiedFilesRef.current.set(entry.id, new File([rectBlob], `rectified-${entry.id}.jpg`, { type: 'image/jpeg' }));
+                    }
+                  }
+                }
+              }
+
+              // T (QR) + S (OCR / Handwriting)
+              docRes = await readEntryPages(ocrPages, {
+                ocrOpts: { sourceWidths, cropPreviewUrls, alreadyPrepared: allPreparedCleanly },
+              });
+              ocrPages.forEach((c) => { c.width = 0; c.height = 0; });
+            }
           }
           if (jobIdRef.current !== myJobId) return;
           if (docRes) {
             docRes = { ...docRes, entryId: entry.id, entryName: entry.name };
-            localFileCacheRef.current.set(entry.id, docRes);
+            if (!readingMode) localFileCacheRef.current.set(entry.id, docRes);
             entryDocsList.push(docRes);
           }
         }
@@ -1444,82 +1520,6 @@ export default function App() {
         extracted = mergeDocumentExtractions(entryDocsList, {
           roleAssignments,
           textHints: parseWhatsAppTextPacket(whatsAppText),
-        });
-      } else {
-        const canvases = preCroppedCanvases ? [...preCroppedCanvases] : [];
-        if (!preCroppedCanvases) {
-          for (const entry of tray) {
-            if (jobIdRef.current !== myJobId) return;
-            if (singleCropOverride && entry.id === singleCropOverride.fileId) {
-              canvases.push(singleCropOverride.canvas);
-              continue;
-            }
-            const decoded = await decodeEntryCanvases(entry);
-            if (decoded.needsPassword) {
-              if (jobIdRef.current !== myJobId) return;
-              setJob({ active: false, stage: '', progress: 0, error: decoded.incorrect ? t.aadhaarWrongPass : '' });
-              setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: decoded.incorrect, retryAction: 'aadhaar' });
-              return;
-            }
-            if (decoded.digitalText) latestDigitalText = decoded.digitalText;
-            canvases.push(...decoded.canvases);
-          }
-        }
-        if (jobIdRef.current !== myJobId) {
-          canvases.forEach((c) => { c.width = 0; c.height = 0; });
-          return;
-        }
-        if (canvases[0] && tray[0]) {
-          const fc = canvases[0];
-          latestOriginalMeta = captureOriginalMetadata(tray[0], fc.width, fc.height);
-          const fcRgba = fc.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fc.width, fc.height).data;
-          latestInputQuality = assessInputQuality(fcRgba, fc.width, fc.height, { isPdf: tray[0].isPdf });
-          latestClassification = classifyDocumentAndDefects(fcRgba, fc.width, fc.height, latestInputQuality, {
-            isDigitalPdf: Boolean(latestDigitalText),
-            kind: 'id-card',
-          });
-          latestVersions = {
-            originalUrl: canvasToCompactUrl(fc, 960),
-            colourUrl: '',
-            grayscaleUrl: '',
-            textUrl: '',
-          };
-        }
-        extracted = await readDocument(canvases, {
-          aiEnabled: readingMode, signal: controller.signal,
-          readQr: async (pages) => {
-            const qr = await extractAadhaarFromCanvases(pages);
-            if (qr) {
-              latestQrData = qr;
-              return { ...qr, docType: 'aadhaar', format: t.qrReadLabel };
-            }
-            return null;
-          },
-          readLocal: (pages) => extractAadhaarViaOcr(pages, (pct) => {
-            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, progress: pct }));
-          }, () => jobIdRef.current !== myJobId, { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }),
-          readVision: async (pages) => {
-            try {
-              const res = await readVisionDocument(pages, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
-                token: '', maxDim: 1600, quality: 0.85,
-                signal: controller.signal, cache: readerCacheRef.current,
-                cacheKey: (preCroppedCanvases || singleCropOverride) ? null : tray.map(entry => entry.id).join('|'),
-              });
-              setReaderStatus('available');
-              return res;
-            } catch (err) {
-              if (err?.name !== 'AbortError') setReaderStatus('unavailable');
-              throw err;
-            }
-          },
-          onStage: stage => {
-            if (jobIdRef.current === myJobId) setJob(j => ({ ...j, stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning }));
-          },
-        });
-        canvases.forEach((c) => {
-          c.width = 0;
-          c.height = 0;
         });
       }
 
@@ -1688,7 +1688,14 @@ export default function App() {
 
   const handleTriggerFill = async (replaceExisting, reviewedData) => {
     const d = reviewedData || aadhaarState.data;
-    if (!d || d.identityConflict) return;
+    if (!d) return;
+    if (d.identityConflict) {
+      setAadhaarState((prev) => ({
+        ...prev,
+        fillStatus: `${t.conflictAlertTitle} — ${t.conflictAlertSub}`,
+      }));
+      return;
+    }
     if (!isExtension) {
       setExtNotice(true);
       return;
@@ -1707,6 +1714,7 @@ export default function App() {
     const safeFather = pickSafe('fatherName', d.fatherName) || (aadhaarState.coRole === 'father' ? pickSafe('careOf', d.careOf) : '');
     const payload = {
       ...d,
+      aadhaarNumber: pickSafe('aadhaarNumber', d.aadhaarNumber),
       name: pickSafe('name', d.name),
       givenName: pickSafe('givenName', d.givenName),
       middleName: pickSafe('middleName', d.middleName),
@@ -2259,7 +2267,7 @@ export default function App() {
           const ocrCanvas = meta?.rectifiedCanvas || flatCanvas;
           if (targetId) {
             setCroppedFileIds((prev) => (prev.includes(targetId) ? prev : [...prev, targetId]));
-            readerCacheRef.current.clear();
+            readerCacheRef.current.delete(targetId);
             localFileCacheRef.current.delete(targetId);
             const blob = await new Promise((resolve) => flatCanvas.toBlob(resolve, 'image/jpeg', 0.94));
             if (blob) {

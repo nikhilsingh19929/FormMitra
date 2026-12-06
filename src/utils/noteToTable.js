@@ -14,6 +14,14 @@ import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
 
+function isRowMathInvalid(qty, rateMin, rateMax, amount) {
+  if (qty == null || rateMin == null || amount == null) return false;
+  if (rateMax != null && rateMax > rateMin) {
+    return amount < qty * rateMin - 1.5 || amount > qty * rateMax + 1.5;
+  }
+  return Math.abs(qty * rateMin - amount) > 1.5;
+}
+
 /**
  * Parses a single quotation / bill row line (or positioned column cells)
  * into `{ sr, item, unit, qty, rateMin, rateMax, amount, flag, flagReason }`.
@@ -74,20 +82,25 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
     let rateMin = null;
     let rateMax = null;
     let amount = null;
+    let extraNumeric = false;
 
-    if (numCols.length === 1 && numCols[0].kind === 'range') {
-      rateMin = numCols[0].rateMin;
-      rateMax = numCols[0].rateMax;
-    } else if (numCols.length === 2 && numCols[1].kind === 'range' && numCols[0].kind === 'num') {
-      qty = numCols[0].val;
-      rateMin = numCols[1].rateMin;
-      rateMax = numCols[1].rateMax;
+    const rangeIdx = numCols.findIndex((c) => c.kind === 'range');
+    if (rangeIdx >= 0) {
+      rateMin = numCols[rangeIdx].rateMin;
+      rateMax = numCols[rangeIdx].rateMax;
+      const extraRanges = numCols.filter((c, i) => i !== rangeIdx && c.kind === 'range');
+      const beforeNums = numCols.slice(0, rangeIdx).filter((c) => c.kind === 'num').map((c) => c.val);
+      const afterNums = numCols.slice(rangeIdx + 1).filter((c) => c.kind === 'num').map((c) => c.val);
+      if (beforeNums.length > 0) qty = beforeNums[beforeNums.length - 1];
+      if (afterNums.length > 0) amount = afterNums[afterNums.length - 1];
+      if (extraRanges.length > 0 || beforeNums.length > 1 || afterNums.length > 1) extraNumeric = true;
     } else {
       const nums = numCols.filter((c) => c.kind === 'num').map((c) => c.val);
       if (nums.length >= 3) {
         qty = nums[nums.length - 3];
         rateMin = nums[nums.length - 2];
         amount = nums[nums.length - 1];
+        if (nums.length > 3) extraNumeric = true;
       } else if (nums.length === 2) {
         if (numCols[1].xCenter >= 0.72 && numCols[0].xCenter < 0.72) {
           rateMin = nums[0];
@@ -105,7 +118,8 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
     if (!item || item.length < 2) reasons.push('Missing item name');
     if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
     if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
-    if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > 1.5) {
+    if (extraNumeric) reasons.push('Unassigned numeric column');
+    if (isRowMathInvalid(qty, rateMin, rateMax, amount)) {
       reasons.push('Qty x Rate != Amount');
     }
 
@@ -141,10 +155,27 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
   let rateMax = null;
   let qty = null;
   let amount = null;
+  let extraNumeric = false;
 
   if (rangeMatch) {
     rateMin = Number(rangeMatch[1]);
     rateMax = Number(rangeMatch[2]);
+    const beforeRange = body.slice(0, rangeMatch.index);
+    const afterRange = body.slice(rangeMatch.index + rangeMatch[0].length);
+    const hasUnitBeforeRange = Boolean(unitMatch && unitMatch.index < rangeMatch.index);
+    const qtyPoolText = hasUnitBeforeRange
+      ? body.slice(unitMatch.index + unitMatch[0].length, rangeMatch.index)
+      : beforeRange;
+    const beforeNums = hasUnitBeforeRange
+      ? Array.from(qtyPoolText.matchAll(/\b(\d{1,7}(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]))
+      : (() => {
+          const trail = qtyPoolText.match(/\b(\d{1,7}(?:\.\d{1,2})?)\s*$/);
+          return trail ? [Number(trail[1])] : [];
+        })();
+    const afterNums = Array.from(afterRange.matchAll(/\b(\d{1,7}(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]));
+    if (beforeNums.length > 0) qty = beforeNums[beforeNums.length - 1];
+    if (afterNums.length > 0) amount = afterNums[afterNums.length - 1];
+    if (beforeNums.length > 1 || afterNums.length > 1) extraNumeric = true;
   } else {
     const numMatches = Array.from(body.matchAll(/\b(\d{1,7}(?:\.\d{1,2})?)\b/g)).map((m) => Number(m[1]));
     if (numMatches.length >= 3) {
@@ -159,11 +190,15 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
     }
   }
 
-  let item = body;
-  if (unitMatch) item = item.replace(unitMatch[0], ' ');
+  let item;
   if (rangeMatch) {
-    item = item.replace(rangeMatch[0], ' ');
+    let beforePart = body.slice(0, rangeMatch.index);
+    if (unitMatch && unitMatch.index < rangeMatch.index) beforePart = beforePart.replace(unitMatch[0], ' ');
+    if (qty != null) beforePart = beforePart.replace(/\b\d{1,7}(?:\.\d{1,2})?\s*$/, ' ');
+    item = beforePart;
   } else {
+    item = body;
+    if (unitMatch) item = item.replace(unitMatch[0], ' ');
     item = item.replace(/(?:\s+\d{1,7}(?:\.\d{1,2})?){1,3}\s*$/g, '');
   }
   item = item.replace(/[-–]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -172,7 +207,8 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
   if (!item || item.length < 2) reasons.push('Missing item name');
   if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
   if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
-  if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > 1.5) {
+  if (extraNumeric) reasons.push('Unassigned numeric column');
+  if (isRowMathInvalid(qty, rateMin, rateMax, amount)) {
     reasons.push('Qty x Rate != Amount');
   }
 
@@ -699,6 +735,37 @@ function linesToTableAndBlocks(positionedLines, pageNum, pageWidth, pageHeight) 
   return { rows, docBlocks, rawLines };
 }
 
+export function shouldRejectAiFallbackLocalRead({ rows = [], docBlocks = [], rawLines = [] } = {}) {
+  const safeRows = Array.isArray(rows) ? rows : [];
+  const safeBlocks = Array.isArray(docBlocks) ? docBlocks : [];
+  const safeLines = Array.isArray(rawLines) ? rawLines : [];
+
+  const hasUsableTable =
+    safeRows.length >= 3 &&
+    safeRows.filter((r) => r?.flag).length / safeRows.length <= 0.5;
+  if (hasUsableTable) return false;
+
+  const textBlocks = safeBlocks.filter(
+    (b) => b && (b.type === 'paragraph' || b.type === 'heading' || b.type === 'list_item') && String(b.text || '').trim().length > 0
+  );
+  const blockText = textBlocks.map((b) => String(b.text || '')).join(' ');
+  const fallbackLineText = textBlocks.length === 0 ? safeLines.join(' ') : '';
+  const meaningfulChars = ((blockText || fallbackLineText).match(/[A-Za-z0-9\u0900-\u097F]/g) || []).length;
+  const hasReadableLetterText = safeRows.length === 0 && (textBlocks.length >= 1 || safeLines.length >= 1) && meaningfulChars >= 20;
+
+  return !hasReadableLetterText;
+}
+
+export function appendPageExtractionResult(acc, res) {
+  if (!res) return acc;
+  if (res.usedAi) acc.usedAiAny = true;
+  acc.allRows.push(...(res.rows || []));
+  acc.allBlocks.push(...(res.docBlocks || []));
+  acc.pageMetas.push({ header: res.header, footer: res.footer });
+  acc.sectionTotals.push(...(res.sectionTotals || []));
+  return acc;
+}
+
 /**
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
@@ -855,7 +922,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
 
   // The AI already had its turn. If it failed AND offline reading produced mostly garbage (typical for
   // handwriting), say so instead of silently showing wrong text.
-  if (canUseAi && aiNote && (rows.length < 3 || rows.filter((r) => r.flag).length / rows.length > 0.5)) {
+  if (canUseAi && aiNote && shouldRejectAiFallbackLocalRead({ rows, docBlocks, rawLines })) {
     releaseCanvas();
     throw new Error(`${aiNote} Offline reading cannot read this page, so nothing is shown. Press Re-Scan in a moment.`);
   }
@@ -973,15 +1040,18 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
 export async function extractStructuredDocumentFromFiles(fileEntries = [], options = {}) {
   const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null } = options;
 
-  const allRows = [];
-  const allBlocks = [];
-  const pageMetas = []; // one { header, footer } per page, in page order
+  const pageAcc = {
+    allRows: [],
+    allBlocks: [],
+    pageMetas: [], // one { header, footer } per page, in page order
+    sectionTotals: [],
+    usedAiAny: false,
+  };
+  const { allRows, allBlocks, pageMetas, sectionTotals } = pageAcc;
   const pageReports = [];
   const pagePreviews = {}; // pageNum (global 1..N) -> dataUrl
   let globalPage = 0;
-  let usedAiAny = false;
   let batchMetaPushed = false;
-  const sectionTotals = [];
 
   // Two or more photos are pages of one note: read them together so continuation pages keep their section.
   const imageEntries = (fileEntries || []).filter(
@@ -1064,10 +1134,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
             hiCanvas.width = 0;
             hiCanvas.height = 0;
             if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
-            if (res.usedAi) usedAiAny = true;
-            allRows.push(...(res.rows || []));
-            allBlocks.push(...(res.docBlocks || []));
-            pageMetas.push({ header: res.header, footer: res.footer });
+            appendPageExtractionResult(pageAcc, res);
             pageReports.push({
               fileName: entry.name,
               pageNum: globalPage,
@@ -1114,7 +1181,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         sectionTotals.push(...batch.sectionTotals);
         batchMetaPushed = true;
       }
-      usedAiAny = true;
+      pageAcc.usedAiAny = true;
       pageReports.push({
         fileName: entry.name,
         pageNum: globalPage,
@@ -1140,11 +1207,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       canvas.width = 0;
       canvas.height = 0;
       if (res.croppedPreviewUrl) pagePreviews[globalPage] = res.croppedPreviewUrl;
-      if (res.usedAi) usedAiAny = true;
-      allRows.push(...(res.rows || []));
-      allBlocks.push(...(res.docBlocks || []));
-      pageMetas.push({ header: res.header, footer: res.footer });
-      sectionTotals.push(...(res.sectionTotals || []));
+      appendPageExtractionResult(pageAcc, res);
       pageReports.push({
         fileName: entry.name,
         pageNum: globalPage,
@@ -1181,7 +1244,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     pagePreviews,
     sectionTotals,
     croppedPreviewUrl: pagePreviews[1] || '',
-    usedAi: usedAiAny,
+    usedAi: pageAcc.usedAiAny,
     kind: renumberedRows.length === 0 && allBlocks.some((b) => b.type === 'paragraph') ? 'letter' : 'table',
   };
 }

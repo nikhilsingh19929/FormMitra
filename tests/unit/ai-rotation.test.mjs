@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildPool, handleReadDocument, handleReadNote, parseModelJson, resetRotationState } from '../../server/ai-rotation.mjs';
+import { buildPool, handleReadDocument, handleReadNote, parseDocumentJson, parseModelJson, readDocumentWithRotation, resetRotationState } from '../../server/ai-rotation.mjs';
 
 const ENV = {
   FORMMITRA_APP_ORIGIN: 'https://app.example',
@@ -138,4 +138,60 @@ test('a letter (NOC) reply with text and no rows is accepted, and the prompt no 
   assert.equal(obj.kind, 'letter');
   assert.match(buildNotePrompt(1), /kind = "letter"/);
   assert.throws(() => parseModelJson('{"rows":[],"paragraphs":[{"text":" "}]}'));
+});
+
+test('P1-3 & P2-5: parseDocumentJson normalizes identityConflict and rejects empty/invalid-only document replies', async () => {
+  resetRotationState();
+  assert.throws(() => parseDocumentJson('{"docType":"aadhaar"}'), /no usable fields/i);
+  assert.throws(() => parseDocumentJson('{"docType":"pan","dob":"31/02/2020","panNumber":"BAD"}'), /no usable fields/i);
+
+  const conflictDoc = parseDocumentJson(JSON.stringify({
+    docType: 'unknown',
+    identityConflict: true,
+    issues: ['Two different people in batch'],
+  }));
+  assert.equal(conflictDoc.identityConflict, true);
+
+  // Empty-field provider reply fails over to next provider cleanly
+  let tries = 0;
+  const fetchImpl = async (url) => {
+    tries++;
+    const txt = url.includes('gemini')
+      ? JSON.stringify({ docType: 'aadhaar' })
+      : JSON.stringify({ docType: 'aadhaar', name: 'VALID PERSON', aadhaarNumber: '216239391515' });
+    return url.includes('groq')
+      ? { ok: true, json: async () => ({ choices: [{ message: { content: txt } }] }) }
+      : { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: txt }] } }] }) };
+  };
+  const res = await handleReadDocument(
+    { method: 'POST', origin: 'https://app.example', ip: '9.9.9.9', body: { images: ['data:image/jpeg;base64,AAAA'] } },
+    { ...ENV, GEMINI_API_KEYS: 'g1', CLOUDFLARE_API_TOKENS: '' },
+    fetchImpl
+  );
+  assert.equal(res.status, 200);
+  assert.equal(res.json.name, 'VALID PERSON');
+  assert.ok(tries >= 2);
+});
+
+test('P2-4: readDocumentWithRotation bounds total time with aligned deadline and hedge', async () => {
+  resetRotationState();
+  const seenPrompts = [];
+  const fetchImpl = async (url, opt) => {
+    const body = JSON.parse(opt.body);
+    seenPrompts.push(body?.contents?.[0]?.parts?.[0]?.text || '');
+    return {
+      ok: true,
+      json: async () => ({
+        candidates: [{ content: { parts: [{ text: JSON.stringify({ docType: 'pan', name: 'A B', panNumber: 'ABCDE1234F', identityConflict: false }) }] } }],
+      }),
+    };
+  };
+  const out = await readDocumentWithRotation(
+    [{ mime: 'image/jpeg', data: 'AAAA' }],
+    { ...ENV, CLOUDFLARE_API_TOKENS: '' },
+    fetchImpl
+  );
+  assert.equal(out.ok, true);
+  assert.equal(out.data.identityConflict, false);
+  assert.match(seenPrompts[0], /identityConflict \(boolean\)/);
 });

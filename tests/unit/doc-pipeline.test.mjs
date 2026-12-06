@@ -213,4 +213,11 @@ test('U, V, W, X, Z: layout/table parsing, evidence tracking, arithmetic & Verho
 
   const idCardNoTable = analyzeDocumentLayoutAndTables([], sampleText, { skipTables: true });
   assert.equal(idCardNoTable.tables.length, 0);
+
+  // P1-3: Single-entry vision identityConflict is preserved in crossChecks and confidence
+  const singleConflictChecks = crossCheckValuesAndTotals({
+    extracted: { docType: 'unknown', identityConflict: true, conflictReasons: ['Mixed cards in one scan'] },
+    perEntryDocs: [{ docType: 'unknown', identityConflict: true, conflictReasons: ['Mixed cards in one scan'] }],
+  });
+  assert.ok(singleConflictChecks.checks.some((c) => c.id === 'multi_doc_identity' && c.status === 'fail'));
 });

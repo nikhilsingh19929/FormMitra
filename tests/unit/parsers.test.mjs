@@ -770,3 +770,56 @@ test('parseAadhaarOcrText extracts Birth Certificate and Passing Certificate fie
   assert.equal(passing.passingYear, '2002');
   assert.equal(passing.percentage, '78.40%');
 });
+
+test('P1-1, P1-2, P1-3, P2-8, Audit: App.jsx wiring and single-doc identityConflict preservation', () => {
+  // Single-doc identityConflict must survive mergeDocumentExtractions (with and without textHints)
+  const singleConflict = mergeDocumentExtractions([
+    {
+      docType: 'unknown',
+      sourceType: 'vision',
+      name: 'PERSON A',
+      identityConflict: true,
+      conflictReasons: ['Two cards from different people'],
+      fieldStatus: { name: 'verified' },
+    },
+  ]);
+  assert.equal(singleConflict.identityConflict, true);
+  assert.deepEqual(singleConflict.conflictReasons, ['Two cards from different people']);
+  assert.equal(singleConflict.fieldStatus.name, 'check');
+
+  const singleConflictWithHints = mergeDocumentExtractions(
+    [
+      {
+        docType: 'unknown',
+        sourceType: 'vision',
+        name: 'PERSON A',
+        identityConflict: true,
+        conflictReasons: ['Conflicting IDs in single upload'],
+        fieldStatus: { name: 'check' },
+      },
+    ],
+    { textHints: { mobile: '9876543210' } }
+  );
+  assert.equal(singleConflictWithHints.identityConflict, true);
+  assert.equal(singleConflictWithHints.mobile, '9876543210');
+
+  const appCode = readFileSync(path.join(rootDir, 'src/App.jsx'), 'utf8');
+  // P1-1: handleRemoveFile cancels active extraction cleanly
+  const removeFn = appCode.slice(appCode.indexOf('const handleRemoveFile'), appCode.indexOf('const handleClearAll'));
+  assert.ok(removeFn.includes('visionAbortRef.current?.abort()'));
+  assert.ok(removeFn.includes('jobIdRef.current += 1'));
+  assert.ok(removeFn.includes('setPwdPrompt(null)'));
+  assert.ok(removeFn.includes('setRouteNotice(null)'));
+  assert.ok(removeFn.includes('setPerEntryDocs([])'));
+
+  // P1-2 & P2-4 & P2-8: unified per-entry loop passes forceFresh, timeoutMs, entryId cacheKey, and merges
+  assert.ok(appCode.includes('timeoutMs: 26_000'));
+  assert.ok(appCode.includes('forceFresh'));
+  assert.ok(appCode.includes('cacheKey: entry.id'));
+
+  // P1-3 & Audit: handleTriggerFill refuses conflict with visible fillStatus and guards aadhaarNumber
+  const fillFn = appCode.slice(appCode.indexOf('const handleTriggerFill'), appCode.indexOf('const handleUndoFill'));
+  assert.ok(fillFn.includes('if (d.identityConflict)'));
+  assert.ok(fillFn.includes('fillStatus:'));
+  assert.ok(fillFn.includes("aadhaarNumber: pickSafe('aadhaarNumber', d.aadhaarNumber)"));
+});

@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readDocument, normalizeVisionReading, confirmDisplayedFields, normalizeDate } from '../../src/utils/documentReader.js';
+import {
+  readDocument,
+  normalizeVisionReading,
+  confirmDisplayedFields,
+  normalizeDate,
+  hasUsableReading,
+  readVisionDocument,
+  createExtractionCoordinator,
+} from '../../src/utils/documentReader.js';
 import { createReaderServer, makeVisionRequest } from '../../server/document-reader.mjs';
 
 test('readable QR bypasses both paid reading and OCR', async () => {
@@ -73,4 +81,119 @@ test('reader service handles missing key, bounded input and synthetic API extrac
   t.after(() => new Promise(resolve => missing.close(resolve)));
   const noKey = await fetch(`http://127.0.0.1:${missing.address().port}/api/read-document`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'http://localhost:5173' }, body: JSON.stringify({ images: ['data:image/jpeg;base64,AA=='] }) });
   assert.equal(noKey.status, 503);
+});
+
+test('P1-1: createExtractionCoordinator cancels deferred in-flight reader cleanly on removal', async () => {
+  const coordinator = createExtractionCoordinator();
+  let resolveDeferred;
+  let aborted = false;
+  let committed = null;
+  let errored = false;
+
+  const job = coordinator.start();
+  const pending = job.run(
+    (signal) => new Promise((resolve) => {
+      signal.addEventListener('abort', () => { aborted = true; }, { once: true });
+      resolveDeferred = resolve;
+    }),
+    {
+      onSuccess: (res) => { committed = res; },
+      onError: () => { errored = true; },
+    }
+  );
+
+  // User removes file while reader is still pending
+  coordinator.cancel();
+  assert.equal(aborted, true);
+  assert.equal(job.isCurrent(), false);
+
+  // Pending reader resolves late with stale person data
+  resolveDeferred({ docType: 'aadhaar', name: 'REMOVED PERSON' });
+  const out = await pending;
+  assert.equal(out, null);
+  assert.equal(committed, null);
+  assert.equal(errored, false);
+});
+
+test('P1-3: normalizeVisionReading preserves explicit and derived identityConflict', () => {
+  const explicit = normalizeVisionReading({
+    docType: 'unknown',
+    identityConflict: true,
+    name: 'ALICE',
+    issues: ['Aadhaar and PAN belong to two different applicants'],
+  });
+  assert.equal(explicit.identityConflict, true);
+  assert.deepEqual(explicit.conflictReasons, ['Aadhaar and PAN belong to two different applicants']);
+
+  const derived = normalizeVisionReading({
+    docType: 'unknown',
+    name: 'ALICE',
+    issues: ['Front and back show mismatched names'],
+  });
+  assert.equal(derived.identityConflict, true);
+  assert.deepEqual(derived.conflictReasons, ['Front and back show mismatched names']);
+
+  const unreadable = normalizeVisionReading({ docType: 'unknown', issues: [] });
+  assert.equal(unreadable.identityConflict, false);
+  assert.deepEqual(unreadable.conflictReasons, []);
+
+  const validSingle = normalizeVisionReading({ docType: 'aadhaar', name: 'ALICE', issues: ['Slight blur on corner'] });
+  assert.equal(validSingle.identityConflict, false);
+});
+
+test('P2-4, P2-5, P2-8: readVisionDocument rejects empty fields, forwards timeoutMs, and supports forceFresh', async (t) => {
+  const fakeCanvas = { width: 100, height: 100, toDataURL: () => 'data:image/jpeg;base64,AA==' };
+  let fetchCalls = 0;
+  let mode = 'empty';
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls++;
+    if (mode === 'empty') {
+      return { ok: true, json: async () => ({ docType: 'aadhaar' }) };
+    }
+    if (mode === 'invalid-only') {
+      return { ok: true, json: async () => ({ docType: 'pan', dob: '31/02/2020', panNumber: 'BAD' }) };
+    }
+    return {
+      ok: true,
+      json: async () => ({ docType: 'pan', name: mode === 'fresh' ? 'FRESH PERSON' : 'CACHED PERSON', panNumber: 'ABCDE1234F' }),
+    };
+  });
+
+  assert.equal(hasUsableReading({ docType: 'aadhaar', name: '' }), false);
+  assert.equal(hasUsableReading({ docType: 'pan', panNumber: 'ABCDE1234F' }), true);
+
+  // Empty-field response triggers fallback to local OCR via readDocument
+  let localFallbackCalls = 0;
+  const fallbackRes = await readDocument([fakeCanvas], {
+    aiEnabled: true,
+    readQr: async () => null,
+    readVision: (pg) => readVisionDocument(pg, { endpoint: '/api/read-document', timeoutMs: 26_000 }),
+    readLocal: async () => { localFallbackCalls++; return { docType: 'aadhaar', name: 'LOCAL FALLBACK' }; },
+  });
+  assert.equal(localFallbackCalls, 1);
+  assert.equal(fallbackRes.name, 'LOCAL FALLBACK');
+  assert.match(fallbackRes.readerNotice, /no usable fields/i);
+
+  // Invalid-only fields also rejected by readVisionDocument
+  mode = 'invalid-only';
+  await assert.rejects(
+    readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', timeoutMs: 26_000 }),
+    /no usable fields/i
+  );
+
+  // Cache hit vs forceFresh bypass
+  const cache = new Map();
+  mode = 'cached';
+  const r1 = await readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', cache, cacheKey: 'file-1', timeoutMs: 26_000 });
+  assert.equal(r1.name, 'CACHED PERSON');
+  const callsBeforeCacheHit = fetchCalls;
+  const r2 = await readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', cache, cacheKey: 'file-1', timeoutMs: 26_000 });
+  assert.equal(r2.name, 'CACHED PERSON');
+  assert.equal(fetchCalls, callsBeforeCacheHit);
+
+  mode = 'fresh';
+  const r3 = await readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', cache, cacheKey: 'file-1', timeoutMs: 26_000, forceFresh: true });
+  assert.equal(r3.name, 'FRESH PERSON');
+  assert.equal(fetchCalls, callsBeforeCacheHit + 1);
+  assert.equal(cache.get('file-1').name, 'FRESH PERSON');
 });

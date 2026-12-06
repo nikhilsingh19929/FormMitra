@@ -4,8 +4,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import ExcelJS from 'exceljs';
 import {
+  appendPageExtractionResult,
   extractHeaderAndFooterMeta,
+  measureToFeet,
   parseQuotationRow,
+  rowCheckReasons,
+  shouldRejectAiFallbackLocalRead,
   splitRowCellsByXGaps,
   splitRowsByHorizontalProjection,
   validateTableTotals,
@@ -197,7 +201,7 @@ test('content-hash OCR keys, intent inference, chunked SW/WA guards are wired cl
   assert.ok(!readFileSync(join(process.cwd(), 'src/components/ScannerTool.jsx'), 'utf8').includes('scannerImportTrayBtn'));
 });
 
-import { measureToFeet, rowCheckReasons } from '../../src/utils/noteToTable.js';
+// duplicate import removed
 
 test('feet-inches sizes become decimal feet / square feet', () => {
   assert.equal(measureToFeet(`58'-6"`), 58.5);
@@ -215,4 +219,105 @@ test('row check flags wrong amounts and size/qty disagreement, accepts rate rang
   assert.equal(rowCheckReasons({ item: 'a', qty: 10, rateMin: 500, rateMax: 600, amount: 5500 }).length, 0);
   assert.match(rowCheckReasons({ item: 'a', measure: `9'-6" x 9'`, qty: 9, rateMin: 600, amount: 5400 })[0], /Size/);
   assert.deepEqual(rowCheckReasons({ item: '', qty: null, rateMin: null }), ['Missing item name', 'Missing rate']);
+});
+
+test('P2-6: parseQuotationRow handles qty + rate range + amount and flags out-of-range or extra numeric cols', () => {
+  const okPositioned = parseQuotationRow(
+    '',
+    1,
+    [
+      { text: '1', x0: 10, x1: 40 },
+      { text: 'Work', x0: 60, x1: 300 },
+      { text: 'SFT', x0: 320, x1: 380 },
+      { text: '10', x0: 420, x1: 480 },
+      { text: '550 TO 650', x0: 520, x1: 680 },
+      { text: '6000', x0: 740, x1: 860 },
+    ],
+    1000
+  );
+  assert.equal(okPositioned.qty, 10);
+  assert.equal(okPositioned.rateMin, 550);
+  assert.equal(okPositioned.rateMax, 650);
+  assert.equal(okPositioned.amount, 6000);
+  assert.equal(okPositioned.flag, false);
+
+  const badPositioned = parseQuotationRow(
+    '',
+    1,
+    [
+      { text: '1', x0: 10, x1: 40 },
+      { text: 'Work', x0: 60, x1: 300 },
+      { text: 'SFT', x0: 320, x1: 380 },
+      { text: '10', x0: 420, x1: 480 },
+      { text: '550 TO 650', x0: 520, x1: 680 },
+      { text: '7500', x0: 740, x1: 860 },
+    ],
+    1000
+  );
+  assert.equal(badPositioned.flag, true);
+  assert.match(badPositioned.flagReason, /Qty x Rate != Amount/);
+
+  const extraNumCol = parseQuotationRow(
+    '',
+    1,
+    [
+      { text: '1', x0: 10, x1: 40 },
+      { text: 'Work', x0: 60, x1: 300 },
+      { text: 'SFT', x0: 320, x1: 380 },
+      { text: '99', x0: 390, x1: 410 },
+      { text: '10', x0: 420, x1: 480 },
+      { text: '550 TO 650', x0: 520, x1: 680 },
+      { text: '6000', x0: 740, x1: 860 },
+    ],
+    1000
+  );
+  assert.equal(extraNumCol.flag, true);
+  assert.match(extraNumCol.flagReason, /Unassigned numeric column/);
+
+  const okTextRange = parseQuotationRow('1. Work SFT 10 550 TO 650 6000', 1);
+  assert.equal(okTextRange.qty, 10);
+  assert.equal(okTextRange.rateMin, 550);
+  assert.equal(okTextRange.rateMax, 650);
+  assert.equal(okTextRange.amount, 6000);
+  assert.equal(okTextRange.flag, false);
+});
+
+test('P2-7: AI fallback gate accepts readable letters and rejects partial/garbage output', () => {
+  assert.equal(
+    shouldRejectAiFallbackLocalRead({
+      rows: [],
+      docBlocks: [{ type: 'paragraph', text: 'To the Manager, please grant no objection certificate for meter transfer.' }],
+      rawLines: ['To the Manager, please grant no objection certificate for meter transfer.'],
+    }),
+    false
+  );
+  assert.equal(
+    shouldRejectAiFallbackLocalRead({
+      rows: [{ item: 'x', flag: false }],
+      docBlocks: [{ type: 'paragraph', text: 'Short partial table should still fail threshold.' }],
+    }),
+    true
+  );
+  assert.equal(
+    shouldRejectAiFallbackLocalRead({
+      rows: [],
+      docBlocks: [{ type: 'paragraph', text: 'Noise 12' }],
+      rawLines: ['Noise 12'],
+    }),
+    true
+  );
+});
+
+test('P2-9: appendPageExtractionResult propagates sectionTotals from scanned PDFs and images', () => {
+  const acc = { allRows: [], allBlocks: [], pageMetas: [], sectionTotals: [], usedAiAny: false };
+  appendPageExtractionResult(acc, {
+    rows: [{ item: 'Kitchen', amount: 5000 }],
+    docBlocks: [{ type: 'table', rows: [] }],
+    header: { title: 'Estimate' },
+    footer: { grandTotal: 5000 },
+    sectionTotals: [{ section: 'Kitchen', total: 5000 }],
+    usedAi: true,
+  });
+  assert.equal(acc.usedAiAny, true);
+  assert.deepEqual(acc.sectionTotals, [{ section: 'Kitchen', total: 5000 }]);
 });

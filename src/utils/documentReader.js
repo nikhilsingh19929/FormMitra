@@ -1,5 +1,11 @@
 const FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality', 'mobile', 'email', 'category', 'qualification', 'income'];
+const USABLE_IDENTITY_FIELDS = ['name', 'givenName', 'fatherName', 'motherName', 'dob', 'aadhaarNumber', 'panNumber', 'passportNumber', 'passportExpiry', 'pincode', 'fullAddress', 'careOf', 'mobile', 'email'];
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 1500) : '';
+
+export function hasUsableReading(data) {
+  if (!data || typeof data !== 'object') return false;
+  return USABLE_IDENTITY_FIELDS.some(key => Boolean(clean(data[key])));
+}
 
 export function normalizeDate(value) {
   const text = clean(value);
@@ -31,7 +37,13 @@ export function normalizeVisionReading(raw) {
   data.format = 'AI document reading';
   data.rawOcrText = '';
   data.uncertainFields = Array.isArray(raw.uncertainFields) ? raw.uncertainFields.filter(key => FIELDS.includes(key)) : [];
-  data.readerIssues = Array.isArray(raw.issues) ? raw.issues.filter(x => typeof x === 'string').slice(0, 3) : [];
+  data.readerIssues = Array.isArray(raw.issues) ? raw.issues.filter(x => typeof x === 'string' && x.trim()).slice(0, 3) : [];
+  const explicitConflict = raw.identityConflict === true;
+  const derivedConflict = data.docType === 'unknown' && hasUsableReading(data) && data.readerIssues.length > 0;
+  data.identityConflict = explicitConflict || derivedConflict;
+  data.conflictReasons = data.identityConflict
+    ? (data.readerIssues.length ? [...data.readerIssues] : ['Conflicting details detected in document'])
+    : [];
   data.fieldStatus = Object.fromEntries(FIELDS.map(key => [key, data[key] ? 'check' : 'missing']));
   return data;
 }
@@ -45,6 +57,48 @@ export function confirmDisplayedFields(data) {
 
 function checkAbort(signal) {
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+}
+
+export function createExtractionCoordinator() {
+  let jobId = 0;
+  let controller = null;
+  return {
+    start() {
+      controller?.abort();
+      controller = new AbortController();
+      const myJobId = ++jobId;
+      const signal = controller.signal;
+      return {
+        jobId: myJobId,
+        signal,
+        isCurrent: () => jobId === myJobId && !signal.aborted,
+        run: async (task, { onSuccess, onError } = {}) => {
+          try {
+            const result = await task(signal, () => jobId === myJobId && !signal.aborted);
+            if (jobId === myJobId && !signal.aborted) {
+              onSuccess?.(result);
+              return result;
+            }
+            return null;
+          } catch (err) {
+            if (err?.name === 'AbortError' || err?.message === 'ABORTED' || jobId !== myJobId || signal.aborted) {
+              return null;
+            }
+            onError?.(err);
+            throw err;
+          }
+        },
+      };
+    },
+    cancel() {
+      controller?.abort();
+      controller = null;
+      jobId += 1;
+    },
+    get currentJobId() {
+      return jobId;
+    },
+  };
 }
 
 export async function readDocument(canvases, { readQr, readLocal, readVision, aiEnabled = false, signal, onStage }) {
@@ -72,8 +126,8 @@ export async function readDocument(canvases, { readQr, readLocal, readVision, ai
   return readerNotice ? { ...result, readerNotice } : result;
 }
 
-export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9 }) {
-  if (cache?.has(cacheKey)) return cache.get(cacheKey);
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9, timeoutMs = 26_000, forceFresh = false }) {
+  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
   if (canvases.length > 4) throw new Error('AI supports up to four document pages together.');
   const images = canvases.map(canvas => {
     const scale = Math.min(1, maxDim / Math.max(canvas.width, canvas.height));
@@ -90,11 +144,12 @@ export async function readVisionDocument(canvases, { endpoint, signal, cache, ca
   }
   const response = await fetch(endpoint, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(30000)].filter(Boolean)),
+    body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
   });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
   const result = normalizeVisionReading(body);
+  if (!hasUsableReading(result) && !result.identityConflict) throw new Error('Reader returned no usable fields.');
   if (cache && cacheKey) cache.set(cacheKey, result);
   return result;
 }

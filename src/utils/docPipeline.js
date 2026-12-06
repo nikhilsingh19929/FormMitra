@@ -1105,16 +1105,26 @@ export function crossCheckValuesAndTotals({ extracted = {}, qrData = null, table
     });
   }
 
-  // 5. Cross-document identity check
-  if (perEntryDocs.length >= 2) {
-    const conflict = detectIdentityConflict(perEntryDocs);
+  // 5. Cross-document / single-entry identity check
+  const entryConflictDocs = (perEntryDocs || []).filter((d) => Boolean(d?.identityConflict));
+  if (perEntryDocs.length >= 2 || entryConflictDocs.length > 0 || extracted?.identityConflict) {
+    const conflict = perEntryDocs.length >= 2 ? detectIdentityConflict(perEntryDocs) : { identityConflict: false, conflictReasons: [] };
+    const hasConflict = conflict.identityConflict || entryConflictDocs.length > 0 || Boolean(extracted?.identityConflict);
+    const reasons = Array.from(
+      new Set([
+        ...conflict.conflictReasons,
+        ...entryConflictDocs.flatMap((d) => (d.conflictReasons?.length ? d.conflictReasons : d.readerIssues || [])),
+        ...(extracted?.identityConflict ? (extracted.conflictReasons?.length ? extracted.conflictReasons : extracted.readerIssues || []) : []),
+      ])
+    );
+    const reasonText = reasons.join('; ') || 'Conflicting applicant details detected';
     checks.push({
       id: 'multi_doc_identity',
       label: 'Multi-Document Identity',
-      status: conflict.identityConflict ? 'fail' : 'pass',
+      status: hasConflict ? 'fail' : 'pass',
       expected: 'Same applicant across documents',
-      actual: conflict.identityConflict ? conflict.conflictReasons.join('; ') : 'Consistent',
-      message: conflict.identityConflict ? conflict.conflictReasons.join('; ') : 'All applicant documents align',
+      actual: hasConflict ? reasonText : 'Consistent',
+      message: hasConflict ? reasonText : 'All applicant documents align',
     });
   }
 
