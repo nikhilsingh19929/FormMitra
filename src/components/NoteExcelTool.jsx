@@ -488,6 +488,7 @@ export default function NoteExcelTool({
             subtitle={t.processingWaitSub || 'Preparing your document'}
             cancelLabel={t.cancelJob || 'Stop'}
             onCancel={cancelActiveRun}
+            hint={ui('Uploads are paused while this note is being read.', 'नोट पढ़ते समय नई फ़ाइलें रोक दी गई हैं।')}
           />
         )}
 
