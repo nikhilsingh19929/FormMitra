@@ -5,7 +5,7 @@
  * Optional AI handwriting mode is opt-in and calls FormMitra's own /api/read-note proxy (keys live server-side).
  */
 
-import { prepareDocumentAsync } from './docPrep.js';
+import { prepareDocumentAsync, prepareCamScannerPage } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
 import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
@@ -622,8 +622,8 @@ async function callAiReaderOnce(images, signal, lastSection) {
  */
 async function runOptInAiTableReader(canvases, signal, lastSection = '', readerOpts = {}) {
   const list = Array.isArray(canvases) ? canvases : [canvases];
-  let images = list.map((c) => canvasToBase64Jpeg(c, 1600, 0.85));
-  if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1300, 0.78));
+  let images = list.map((c) => canvasToBase64Jpeg(c, 1500, 0.84));
+  if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1250, 0.78));
 
   const maxAttempts = isFlagOn('FM_PERF_V2', readerOpts?.flags) ? 2 : 3;
   let reply = null;
@@ -950,11 +950,11 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
 
   const canUseAi = Boolean(useAi);
   let aiNote = '';
-  // Send the original document image / rendered PDF page directly to Gemini so strokes, edges, and totals are never clipped.
-  const readWithAi = async (previewUrl) => {
+  // Run fast CamScanner crop + deshadowing so previews and AI both receive crisp, shadow-free pages.
+  const readWithAi = async (aiCanvas, previewUrl) => {
     onProgress?.(`Page ${pageNum}: reading with AI…`);
     try {
-      const aiRes = await runOptInAiTableReader(sourceCanvas, signal, '', { flags });
+      const aiRes = await runOptInAiTableReader(aiCanvas, signal, '', { flags });
       const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
@@ -983,10 +983,14 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
   };
 
   if (canUseAi) {
-    const origPreviewUrl = sourceCanvas.toDataURL('image/jpeg', 0.88);
-    const aiFirst = await readWithAi(origPreviewUrl);
-    if (aiFirst) {
-      return { ...aiFirst, aiNote: '' };
+    const camPrep = await prepareNotePageForAi(sourceCanvas, pageNum, onProgress);
+    try {
+      const aiFirst = await readWithAi(camPrep.canvas, camPrep.previewUrl);
+      if (aiFirst) {
+        return { ...aiFirst, aiNote: '' };
+      }
+    } finally {
+      camPrep.release();
     }
   }
 
@@ -1122,28 +1126,13 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
  * Returns { canvas, previewUrl, release }.
  */
 async function prepareNotePageForAi(sourceCanvas, pageNum, onProgress) {
-  onProgress?.(`Page ${pageNum}: cropping & cleaning shadows…`);
-  const prep = await prepareDocumentAsync(sourceCanvas, 'document-page', { scanMode: 'magic-color', enhanceOptions: { gentleSharpen: true } });
-  let clean = prep.canvas || sourceCanvas;
-  if (!['neural-docaligner-lcnet100', 'manual'].includes(prep.detector)) {
-    const inkCrop = cropToInkRegion(sourceCanvas);
-    if (inkCrop) {
-      if (clean !== sourceCanvas) {
-        clean.width = 0;
-        clean.height = 0;
-      }
-      clean = enhanceDocumentCanvas(inkCrop, 'magic-color', { gentleSharpen: true })?.canvas || inkCrop;
-    }
-  }
+  onProgress?.(`Page ${pageNum}: CamScanner crop & deshadowing…`);
+  const prep = await prepareCamScannerPage(sourceCanvas, 'document-page', { maxDim: 1600 });
+  const clean = prep.canvas || sourceCanvas;
   return {
     canvas: clean,
-    previewUrl: clean.toDataURL('image/jpeg', 0.88),
-    release: () => {
-      if (clean !== sourceCanvas) {
-        clean.width = 0;
-        clean.height = 0;
-      }
-    },
+    previewUrl: clean.toDataURL('image/jpeg', 0.86),
+    release: prep.release,
   };
 }
 
@@ -1158,11 +1147,13 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
   try {
     for (let i = 0; i < entries.length; i++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const src = await loadImageFn(entries[i].file, 2200);
+      const src = await loadImageFn(entries[i].file, 1600);
+      const cam = await prepareNotePageForAi(src, i + 1, onProgress);
       prepared.push({
-        canvas: src,
-        previewUrl: src.toDataURL('image/jpeg', 0.88),
+        canvas: cam.canvas,
+        previewUrl: cam.previewUrl,
         release: () => {
+          cam.release();
           src.width = 0;
           src.height = 0;
         },
@@ -1436,6 +1427,8 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
           precomputedOcr: entryPre.precomputedOcr || null,
           precomputedAi: entryPre.precomputedAi || null,
           aiNote: entryPre.aiNote || '',
+          targetPdfPage: entryPre.batchPageNum || null,
+          flags: options?.flags || null,
           croppedPreviewUrl: entryPre.croppedPreviewUrl || '',
         });
       } else {

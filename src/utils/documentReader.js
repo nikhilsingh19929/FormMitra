@@ -147,20 +147,58 @@ function resolveReaderToken(token) {
   try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
 }
 
-export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 2200, quality = 0.9, timeoutMs = 26_000, forceFresh = false }) {
-  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
-  const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
-  const resolvedToken = resolveReaderToken(token);
-  const response = await fetch(endpoint, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
-    body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
+const inFlightVision = new Map();
+const inFlightUnified = new Map();
+
+export async function readVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1280, quality = 0.82, timeoutMs = 38_000, forceFresh = false, retryTransient = false } = {}) {
+  if (!forceFresh && cacheKey && cache?.has(cacheKey)) return cache.get(cacheKey);
+  if (!forceFresh && cacheKey && inFlightVision.has(cacheKey)) {
+    return inFlightVision.get(cacheKey);
+  }
+  const run = async () => {
+    const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
+    const resolvedToken = resolveReaderToken(token);
+    const totalAttempts = retryTransient ? 2 : 1;
+    let lastErr = null;
+    for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST', headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
+          body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
+          err.status = response.status;
+          if ([500, 502, 503, 504].includes(response.status) && attempt + 1 < totalAttempts) {
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, 700));
+            continue;
+          }
+          throw err;
+        }
+        const result = normalizeVisionReading(body);
+        if (!hasUsableReading(result) && !result.identityConflict) throw new Error('Reader returned no usable fields.');
+        if (cache && cacheKey) cache.set(cacheKey, result);
+        return result;
+      } catch (err) {
+        if (err?.name === 'AbortError' && signal?.aborted) throw err;
+        lastErr = err;
+        if (err?.status && ![500, 502, 503, 504].includes(err.status)) throw err;
+        if (attempt + 1 < totalAttempts) {
+          await new Promise((r) => setTimeout(r, 700));
+          continue;
+        }
+      }
+    }
+    throw lastErr || new Error('AI reader unavailable.');
+  };
+  const promise = run().finally(() => {
+    if (cacheKey && inFlightVision.get(cacheKey) === promise) inFlightVision.delete(cacheKey);
   });
-  const body = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
-  const result = normalizeVisionReading(body);
-  if (!hasUsableReading(result) && !result.identityConflict) throw new Error('Reader returned no usable fields.');
-  if (cache && cacheKey) cache.set(cacheKey, result);
-  return result;
+  if (!forceFresh && cacheKey) inFlightVision.set(cacheKey, promise);
+  return promise;
 }
 
 export function normalizeUnifiedKind(rawKind) {
@@ -212,46 +250,56 @@ export function normalizeUnifiedVisionReading(raw) {
   };
 }
 
-export async function readUnifiedVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1600, quality = 0.85, timeoutMs = 45_000, forceFresh = false, retryTransient = false }) {
-  if (!forceFresh && cache?.has(cacheKey)) return cache.get(cacheKey);
-  const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
-  const resolvedToken = resolveReaderToken(token);
-  const totalAttempts = retryTransient ? 2 : 1;
-  let lastErr = null;
-  for (let attempt = 0; attempt < totalAttempts; attempt++) {
-    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-    try {
-      const response = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
-        body: JSON.stringify({ images, mode: 'auto' }),
-        signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
-        err.status = response.status;
-        if ([500, 502, 503, 504].includes(response.status) && attempt + 1 < totalAttempts) {
-          lastErr = err;
+export async function readUnifiedVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1500, quality = 0.84, timeoutMs = 45_000, forceFresh = false, retryTransient = false } = {}) {
+  if (!forceFresh && cacheKey && cache?.has(cacheKey)) return cache.get(cacheKey);
+  if (!forceFresh && cacheKey && inFlightUnified.has(cacheKey)) {
+    return inFlightUnified.get(cacheKey);
+  }
+  const run = async () => {
+    const images = encodeCanvasesToDataUrls(canvases, maxDim, quality);
+    const resolvedToken = resolveReaderToken(token);
+    const totalAttempts = retryTransient ? 2 : 1;
+    let lastErr = null;
+    for (let attempt = 0; attempt < totalAttempts; attempt++) {
+      if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        const response = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
+          body: JSON.stringify({ images, mode: 'auto' }),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
+        });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
+          err.status = response.status;
+          if ([500, 502, 503, 504].includes(response.status) && attempt + 1 < totalAttempts) {
+            lastErr = err;
+            await new Promise((r) => setTimeout(r, 700));
+            continue;
+          }
+          throw err;
+        }
+        const result = normalizeUnifiedVisionReading(body);
+        if (cache && cacheKey) cache.set(cacheKey, result);
+        return result;
+      } catch (err) {
+        if (err?.name === 'AbortError' && signal?.aborted) throw err;
+        lastErr = err;
+        if (err?.status && ![500, 502, 503, 504].includes(err.status)) throw err;
+        if (attempt + 1 < totalAttempts) {
           await new Promise((r) => setTimeout(r, 700));
           continue;
         }
-        throw err;
-      }
-      const result = normalizeUnifiedVisionReading(body);
-      if (cache && cacheKey) cache.set(cacheKey, result);
-      return result;
-    } catch (err) {
-      if (err?.name === 'AbortError' && signal?.aborted) throw err;
-      lastErr = err;
-      if (err?.status && ![500, 502, 503, 504].includes(err.status)) throw err;
-      if (attempt + 1 < totalAttempts) {
-        await new Promise((r) => setTimeout(r, 700));
-        continue;
       }
     }
-  }
-  throw lastErr || new Error('AI reader unavailable.');
+    throw lastErr || new Error('AI reader unavailable.');
+  };
+  const promise = run().finally(() => {
+    if (cacheKey && inFlightUnified.get(cacheKey) === promise) inFlightUnified.delete(cacheKey);
+  });
+  if (!forceFresh && cacheKey) inFlightUnified.set(cacheKey, promise);
+  return promise;
 }
 
 export async function routeWithConfidenceGate({

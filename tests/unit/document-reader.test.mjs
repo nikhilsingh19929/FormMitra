@@ -330,3 +330,24 @@ test('Mixed batch per-file classification and cancellation on removal', async ()
   assert.equal(out, null);
   assert.equal(committedClass, null);
 });
+
+test('in-flight deduplication coalesces concurrent AI calls for the same cacheKey', async (t) => {
+  const fakeCanvas = { width: 100, height: 100, toDataURL: () => 'data:image/jpeg;base64,AA==' };
+  let fetchCalls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    fetchCalls += 1;
+    await new Promise((r) => setTimeout(r, 20));
+    return {
+      ok: true,
+      json: async () => ({ docType: 'pan', name: 'DEDUPED PERSON', panNumber: 'ABCDE1234F' }),
+    };
+  });
+  const cache = new Map();
+  const [a, b] = await Promise.all([
+    readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', cache, cacheKey: 'same-hash' }),
+    readVisionDocument([fakeCanvas], { endpoint: '/api/read-document', cache, cacheKey: 'same-hash' }),
+  ]);
+  assert.equal(fetchCalls, 1);
+  assert.equal(a.name, 'DEDUPED PERSON');
+  assert.equal(b.name, 'DEDUPED PERSON');
+});

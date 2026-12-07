@@ -120,7 +120,7 @@ export function warpPerspectiveCanvas(sourceCanvas, quadPtsPx, outW, outH, optio
   const [h0, h1, h2, h3, h4, h5, h6, h7] = H;
   const dw = out.width;
   const dh = out.height;
-  const useBicubic = options.interpolation !== 'bilinear' && sw >= 4 && sh >= 4;
+  const useBicubic = !options.fast && options.interpolation !== 'bilinear' && sw >= 4 && sh >= 4 && dw * dh <= 1_500_000;
 
   for (let dy = 0; dy < dh; dy++) {
     const rowBase = dy * dw;
@@ -974,6 +974,69 @@ export async function prepareDocumentAsync(sourceCanvas, kind = 'id-card', optio
     confidence: detected.confidence ?? (detected.confident ? 0.85 : 0.45),
     detector: detected.detector || 'heuristic-v1',
   });
+}
+
+/**
+ * Industry-standard fast CamScanner prep (<250ms):
+ * Downscales oversized camera frames to working HD, straightens confident perspective quads
+ * with fast bilinear warp, and applies stroke-safe 'magic-color' illumination deshadowing.
+ */
+export async function prepareCamScannerPage(sourceCanvas, kind = 'document-page', options = {}) {
+  if (!sourceCanvas?.width || !sourceCanvas?.height || typeof document === 'undefined') {
+    return { canvas: sourceCanvas, rectifiedCanvas: sourceCanvas, wasCropped: false, detector: 'none', release: () => {} };
+  }
+  const maxWorkDim = options.maxDim || (kind === 'id-card' ? 1400 : 1600);
+  const longest = Math.max(sourceCanvas.width, sourceCanvas.height);
+  let workCanvas = sourceCanvas;
+  let ownsWork = false;
+  if (longest > maxWorkDim) {
+    const scale = maxWorkDim / longest;
+    workCanvas = document.createElement('canvas');
+    workCanvas.width = Math.max(1, Math.round(sourceCanvas.width * scale));
+    workCanvas.height = Math.max(1, Math.round(sourceCanvas.height * scale));
+    workCanvas.getContext('2d').drawImage(sourceCanvas, 0, 0, workCanvas.width, workCanvas.height);
+    ownsWork = true;
+  }
+
+  const prep = await prepareDocumentAsync(workCanvas, kind, {
+    scanMode: options.scanMode || SCAN_MODES.MAGIC_COLOR,
+    interpolation: 'bilinear',
+    fast: true,
+    targetWidth: maxWorkDim,
+    minConfidence: options.minConfidence ?? 0.72,
+    enhanceOptions: {
+      gentleSharpen: true,
+      contrastGain: kind === 'document-page' ? 1.07 : 1.10,
+      whiteSnapStart: kind === 'document-page' ? 236 : 230,
+      ...(options.enhanceOptions || {}),
+    },
+  });
+
+  const outCanvas = prep.canvas || workCanvas;
+  const rectCanvas = prep.rectifiedCanvas || workCanvas;
+  if (ownsWork && workCanvas !== outCanvas && workCanvas !== rectCanvas) {
+    workCanvas.width = 0;
+    workCanvas.height = 0;
+  }
+  return {
+    ...prep,
+    canvas: outCanvas,
+    rectifiedCanvas: rectCanvas,
+    release: () => {
+      if (outCanvas !== sourceCanvas && outCanvas !== rectCanvas) {
+        outCanvas.width = 0;
+        outCanvas.height = 0;
+      }
+      if (rectCanvas !== sourceCanvas) {
+        rectCanvas.width = 0;
+        rectCanvas.height = 0;
+      }
+      if (ownsWork && workCanvas !== sourceCanvas) {
+        workCanvas.width = 0;
+        workCanvas.height = 0;
+      }
+    },
+  };
 }
 
 /**

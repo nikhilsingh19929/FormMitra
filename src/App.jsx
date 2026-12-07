@@ -30,7 +30,7 @@ import {
   getCachedOcrResult,
   saveCachedOcrResult,
 } from './utils/whatsappBatchStore';
-import { prepareDocumentAsync, detectDocumentCornersAsync } from './utils/docPrep';
+import { prepareDocumentAsync, detectDocumentCornersAsync, prepareCamScannerPage } from './utils/docPrep';
 import { ChromeLogoIcon, WhatsAppIcon } from './components/AppIcons';
 import { openPdfDocument, renderSinglePdfPage, loadImageFileToCanvas, extractDigitalPdfText } from './utils/pdfRenderer';
 import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
@@ -1320,12 +1320,13 @@ export default function App() {
           }
           const pageCap = Math.min(opened.totalPages, 2);
           digitalText = await extractDigitalPdfText(opened.pdf, pageCap);
+          const pdfScale = readingMode ? 2.2 : 2.8;
           for (let p = 1; p <= pageCap; p++) {
-            list.push(await renderSinglePdfPage(opened.pdf, p, 2.8));
+            list.push(await renderSinglePdfPage(opened.pdf, p, pdfScale));
           }
           await opened.pdf.destroy?.();
         } else {
-          const rawImg = await loadImageFileToCanvas(effectiveFile, 2400);
+          const rawImg = await loadImageFileToCanvas(effectiveFile, readingMode ? 1600 : 2400);
           const dualCards = !croppedFilesRef.current.has(entry.id) ? detectDualCardRegions(rawImg) : null;
           if (dualCards?.length === 2) {
             rawImg.width = 0;
@@ -1352,14 +1353,35 @@ export default function App() {
             if (gqr) latestGenericQr = gqr;
             return null;
           },
-          readVision: async (pg) => {
+          readVision: async (pg, { alreadyCamCleaned = false } = {}) => {
+            const prepped = [];
             try {
-              const res = await readVisionDocument(pg.slice(0, 4), {
+              const slices = pg.slice(0, 4);
+              const aiCanvases = alreadyCamCleaned
+                ? slices
+                : await Promise.all(
+                    slices.map(async (c) => {
+                      const p = await prepareCamScannerPage(c, 'id-card', { maxDim: 1400 });
+                      prepped.push(p);
+                      return p.canvas;
+                    })
+                  );
+              if (aiCanvases[0] && !latestVersions?.colourUrl) {
+                const camPreview = canvasToCompactUrl(aiCanvases[0], 960);
+                latestVersions = {
+                  originalUrl: latestVersions?.originalUrl || camPreview,
+                  colourUrl: camPreview,
+                  grayscaleUrl: latestVersions?.grayscaleUrl || '',
+                  textUrl: latestVersions?.textUrl || '',
+                };
+              }
+              const res = await readVisionDocument(aiCanvases, {
                 endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
-                maxDim: 1600,
-                quality: 0.85,
+                maxDim: 1280,
+                quality: 0.82,
                 timeoutMs: 38_000,
+                retryTransient: true,
                 forceFresh,
                 signal: controller.signal,
                 cache: readerCacheRef.current,
@@ -1370,6 +1392,8 @@ export default function App() {
             } catch (err) {
               if (err?.name !== 'AbortError') setReaderStatus('unavailable');
               throw err;
+            } finally {
+              prepped.forEach((p) => p.release());
             }
           },
           readLocal: (pg) =>
@@ -1431,10 +1455,10 @@ export default function App() {
         setPerEntryDocs(latestPerEntryDocs);
       } else {
         if (forceFresh) {
+          readerCacheRef.current.clear();
+          unifiedCacheRef.current.clear();
           tray.forEach((entry) => {
             localFileCacheRef.current.delete(entry.id);
-            readerCacheRef.current.delete(entry.id);
-            unifiedCacheRef.current.delete(entry.id);
             classificationCacheRef.current.delete(entry.id);
             if (entry.contentHash) classificationCacheRef.current.delete(entry.contentHash);
             delete precomputedNoteByEntryRef.current[entry.id];
@@ -1444,8 +1468,188 @@ export default function App() {
         }
         const entryDocsList = [];
         const entryClassifications = [];
+        // Industry fast-path: batch multi-file uploads (<= 4 files) into ONE API call instead of 1 call per file,
+        // while keeping QR-decoded cards & digital PDFs at 0 API calls and running fast CamScanner prep first.
+        const handledBatchIds = new Set();
+        if (readingMode && !singleCropOverride && tray.length >= 2 && tray.length <= 4) {
+          const decodedItems = [];
+          for (const entry of tray) {
+            if (jobIdRef.current !== myJobId) return;
+            const rawCanvases = await decodeEntryCanvases(entry);
+            if (jobIdRef.current !== myJobId) {
+              rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+              return;
+            }
+            if (rawCanvases.needsPassword) {
+              decodedItems.forEach((d) => d.raw.canvases.forEach((c) => { c.width = 0; c.height = 0; }));
+              setJob({ active: false, stage: '', progress: 0, error: rawCanvases.incorrect ? t.aadhaarWrongPass : '' });
+              setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: rawCanvases.incorrect, retryAction: 'aadhaar' });
+              return;
+            }
+            if (rawCanvases.canvases[0] && !latestOriginalMeta) {
+              const firstC = rawCanvases.canvases[0];
+              latestOriginalMeta = captureOriginalMetadata(entry, firstC.width, firstC.height);
+              const firstCtx = firstC.getContext('2d', { willReadFrequently: true });
+              const firstRgba = firstCtx.getImageData(0, 0, firstC.width, firstC.height).data;
+              latestInputQuality = assessInputQuality(firstRgba, firstC.width, firstC.height, { isPdf: entry.isPdf });
+              latestClassification = classifyDocumentAndDefects(firstRgba, firstC.width, firstC.height, latestInputQuality, {
+                isDigitalPdf: Boolean(rawCanvases.digitalText && rawCanvases.digitalText.length >= 60),
+                kind: 'id-card',
+              });
+            }
+            const qr = await extractAadhaarFromCanvases(rawCanvases.canvases);
+            let isRuledOrHw = false;
+            if (!qr && rawCanvases.canvases[0]) {
+              const c0 = rawCanvases.canvases[0];
+              const q0 = assessInputQuality(c0.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c0.width, c0.height).data, c0.width, c0.height, { isPdf: entry.isPdf });
+              isRuledOrHw = Boolean(q0?.isRuled || Number(q0?.handwritingScore || 0) >= 0.45);
+            }
+            decodedItems.push({ entry, raw: rawCanvases, qr, isRuledOrHw });
+          }
+
+          const batchTargets = decodedItems.filter((d) => !d.qr && !(d.raw.digitalText && d.raw.digitalText.trim().length >= 30));
+          const allSameKind = batchTargets.length >= 2 && batchTargets.every((d) => d.isRuledOrHw === batchTargets[0].isRuledOrHw);
+          const totalBatchPages = batchTargets.reduce((n, d) => n + d.raw.canvases.length, 0);
+
+          if (batchTargets.length >= 2 && totalBatchPages <= 4 && (!shouldAutoRoute || allSameKind)) {
+            for (const item of decodedItems) {
+              if (item.qr) {
+                latestQrData = item.qr;
+                const qrDoc = { ...item.qr, docType: 'aadhaar', format: t.qrReadLabel, entryId: item.entry.id, entryName: item.entry.name };
+                entryDocsList.push(qrDoc);
+                entryClassifications.push({ id: item.entry.id, ...classifyDocument({ qr: item.qr }) });
+                handledBatchIds.add(item.entry.id);
+              }
+            }
+            const camPreps = [];
+            const camCanvases = [];
+            const camPreviews = [];
+            for (const item of batchTargets) {
+              const kind = shouldAutoRoute ? 'document-page' : 'id-card';
+              const maxDim = shouldAutoRoute ? 1500 : 1400;
+              const pagePreps = await Promise.all(item.raw.canvases.map((c) => prepareCamScannerPage(c, kind, { maxDim })));
+              pagePreps.forEach((p) => {
+                camPreps.push(p);
+                camCanvases.push(p.canvas);
+              });
+              const purl = pagePreps[0]?.canvas ? canvasToCompactUrl(pagePreps[0].canvas, 960) : '';
+              camPreviews.push(purl);
+              if (!latestVersions && purl) {
+                latestVersions = {
+                  originalUrl: canvasToCompactUrl(item.raw.canvases[0], 960),
+                  colourUrl: purl,
+                  grayscaleUrl: '',
+                  textUrl: '',
+                };
+              }
+            }
+            const batchHash = batchTargets.map((d) => d.entry.contentHash || d.entry.id).join('|');
+            if (shouldAutoRoute) {
+              const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 3 });
+              const cachedBatch = !forceFresh ? await getCachedOcrResult(unifiedBatchKey).catch(() => null) : null;
+              if (cachedBatch) unifiedCacheRef.current.set(unifiedBatchKey, cachedBatch);
+              let unifiedBatch = cachedBatch || null;
+              let unifiedBatchErr = '';
+              if (!unifiedBatch) {
+                try {
+                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+                  unifiedBatch = await readUnifiedVisionDocument(camCanvases, {
+                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                    token: '',
+                    maxDim: 1500,
+                    quality: 0.84,
+                    timeoutMs: 48_000,
+                    retryTransient: true,
+                    forceFresh,
+                    signal: controller.signal,
+                    cache: unifiedCacheRef.current,
+                    cacheKey: unifiedBatchKey,
+                  });
+                  if (unifiedBatch && unifiedBatch.family && unifiedBatch.family !== 'unknown') {
+                    saveCachedOcrResult(unifiedBatchKey, unifiedBatch).catch(() => {});
+                  }
+                } catch (err) {
+                  if (err?.name === 'AbortError') {
+                    camPreps.forEach((p) => p.release());
+                    decodedItems.forEach((d) => d.raw.canvases.forEach((c) => { c.width = 0; c.height = 0; }));
+                    throw err;
+                  }
+                  unifiedBatchErr = err?.message || 'AI reader unavailable';
+                }
+              }
+              if (unifiedBatch?.family === 'id' && unifiedBatch?.document) {
+                setReaderStatus('available');
+                setDetectedKindInfo({ kind: unifiedBatch.kind || 'aadhaar', family: 'id' });
+                entryDocsList.push({ ...unifiedBatch.document, cropPreviewUrl: camPreviews[0] || '', entryId: batchTargets[0].entry.id, entryName: batchTargets.map((d) => d.entry.name).join(' + ') });
+                batchTargets.forEach((d) => {
+                  entryClassifications.push({ id: d.entry.id, kind: unifiedBatch.kind || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });
+                  handledBatchIds.add(d.entry.id);
+                });
+              } else if (unifiedBatch?.family === 'note_excel' && unifiedBatch?.note) {
+                setReaderStatus('available');
+                setDetectedKindInfo({ kind: unifiedBatch.kind || 'note', family: 'note_excel' });
+                batchTargets.forEach((d, idx) => {
+                  precomputedNoteByEntryRef.current[d.entry.id] = {
+                    precomputedAi: { ...unifiedBatch.note, provider: unifiedBatch.provider },
+                    batchPageNum: idx + 1,
+                    croppedPreviewUrl: camPreviews[idx] || '',
+                  };
+                  entryClassifications.push({ id: d.entry.id, kind: unifiedBatch.kind || 'note', family: 'note_excel', confidence: 0.9, needsAi: false });
+                  handledBatchIds.add(d.entry.id);
+                });
+              } else if (unifiedBatchErr && batchTargets.every((d) => d.isRuledOrHw)) {
+                setReaderStatus('unavailable');
+                setDetectedKindInfo({ kind: 'note', family: 'note_excel' });
+                batchTargets.forEach((d, idx) => {
+                  precomputedNoteByEntryRef.current[d.entry.id] = { aiError: unifiedBatchErr, croppedPreviewUrl: camPreviews[idx] || '' };
+                  entryClassifications.push({ id: d.entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
+                  handledBatchIds.add(d.entry.id);
+                });
+              }
+            } else {
+              const idBatchKey = `id::v3::${batchHash}`;
+              const cachedIdBatch = !forceFresh ? await getCachedOcrResult(idBatchKey).catch(() => null) : null;
+              if (cachedIdBatch) readerCacheRef.current.set(idBatchKey, cachedIdBatch);
+              let idBatchDoc = cachedIdBatch || null;
+              if (!idBatchDoc) {
+                try {
+                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+                  idBatchDoc = await readVisionDocument(camCanvases, {
+                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                    token: '',
+                    maxDim: 1280,
+                    quality: 0.82,
+                    timeoutMs: 38_000,
+                    retryTransient: true,
+                    forceFresh,
+                    signal: controller.signal,
+                    cache: readerCacheRef.current,
+                    cacheKey: idBatchKey,
+                  });
+                  setReaderStatus('available');
+                  if (idBatchDoc) saveCachedOcrResult(idBatchKey, idBatchDoc).catch(() => {});
+                } catch (err) {
+                  if (err?.name === 'AbortError') {
+                    camPreps.forEach((p) => p.release());
+                    decodedItems.forEach((d) => d.raw.canvases.forEach((c) => { c.width = 0; c.height = 0; }));
+                    throw err;
+                  }
+                  setReaderStatus('unavailable');
+                }
+              }
+              if (idBatchDoc) {
+                entryDocsList.push({ ...idBatchDoc, cropPreviewUrl: camPreviews[0] || '', entryId: batchTargets[0].entry.id, entryName: batchTargets.map((d) => d.entry.name).join(' + ') });
+                batchTargets.forEach((d) => handledBatchIds.add(d.entry.id));
+              }
+            }
+            camPreps.forEach((p) => p.release());
+          }
+          decodedItems.forEach((d) => d.raw.canvases.forEach((c) => { c.width = 0; c.height = 0; }));
+        }
+
         for (const entry of tray) {
           if (jobIdRef.current !== myJobId) return;
+          if (handledBatchIds.has(entry.id)) continue;
           if (singleCropOverride && entry.id === singleCropOverride.fileId) {
             let docRes = await readEntryPages([singleCropOverride.canvas], { cacheKey: null });
             singleCropOverride.canvas.width = 0;
@@ -1504,38 +1708,48 @@ export default function App() {
               ? await getCachedOcrResult(unifiedPersistKey).catch(() => null)
               : null;
             if (persistedUnified) {
-              unifiedCacheRef.current.set(entry.id, persistedUnified);
+              unifiedCacheRef.current.set(unifiedPersistKey, persistedUnified);
             }
-            const readIdFastCached = (pg) => {
+            const idCacheKey = entry.contentHash ? `id::v3::${entry.contentHash}` : entry.id;
+            const persistedId = !forceFresh && entry.contentHash
+              ? await getCachedOcrResult(idCacheKey).catch(() => null)
+              : null;
+            if (persistedId) {
+              readerCacheRef.current.set(idCacheKey, persistedId);
+            }
+            const readIdFastCached = async (pg, customCacheKey = idCacheKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
-              return readVisionDocument(pg.slice(0, 4), {
+              const out = await readVisionDocument(pg.slice(0, 4), {
                 endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
-                maxDim: 1600,
-                quality: 0.85,
+                maxDim: 1280,
+                quality: 0.82,
                 timeoutMs: 38_000,
+                retryTransient: true,
                 forceFresh,
                 signal: controller.signal,
                 cache: readerCacheRef.current,
-                cacheKey: entry.id,
+                cacheKey: customCacheKey,
               });
+              if (customCacheKey && out) saveCachedOcrResult(customCacheKey, out).catch(() => {});
+              return out;
             };
-            const readUnifiedCached = async (pg) => {
+            const readUnifiedCached = async (pg, customPersistKey = unifiedPersistKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readUnifiedVisionDocument(pg, {
                 endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
-                maxDim: 1800,
-                quality: 0.88,
+                maxDim: 1500,
+                quality: 0.84,
                 timeoutMs: 48_000,
                 retryTransient: true,
                 forceFresh,
                 signal: controller.signal,
                 cache: unifiedCacheRef.current,
-                cacheKey: entry.id,
+                cacheKey: customPersistKey || entry.id,
               });
-              if (unifiedPersistKey && out && out.family && out.family !== 'unknown') {
-                saveCachedOcrResult(unifiedPersistKey, out).catch(() => {});
+              if (customPersistKey && out && out.family && out.family !== 'unknown') {
+                saveCachedOcrResult(customPersistKey, out).catch(() => {});
               }
               return out;
             };
@@ -1601,156 +1815,95 @@ export default function App() {
                 const parsedDigital = parseAadhaarOcrText(rawCanvases.digitalText, {});
                 docRes = { ...parsedDigital, format: 'Digital PDF Text', ...(gate.readerNotice ? { readerNotice: gate.readerNotice } : {}) };
               }
-            } else if (
-              isFlagOn('FM_PERF_V2') &&
-              (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)
-            ) {
-              // Skip slow mobile pre-AI Tesseract loop: invoke Gemini unified AI directly and report honest failure if unavailable.
-              let unifiedHandwritten = null;
+            } else {
+              // Fast CamScanner prep (<250ms) + direct 1-call unified AI (eliminates slow pre-AI Tesseract loop).
+              const camPreps = await Promise.all(
+                rawCanvases.canvases.slice(0, 4).map((c) => prepareCamScannerPage(c, 'document-page', { maxDim: 1500 }))
+              );
+              const camCanvases = camPreps.map((p) => p.canvas);
+              const camPreviewUrl = camCanvases[0] ? canvasToCompactUrl(camCanvases[0], 960) : origUrl;
+              if (camPreviewUrl) {
+                latestVersions = {
+                  originalUrl: latestVersions?.originalUrl || origUrl,
+                  colourUrl: camPreviewUrl,
+                  grayscaleUrl: latestVersions?.grayscaleUrl || '',
+                  textUrl: latestVersions?.textUrl || '',
+                };
+              }
+              let unifiedOut = null;
               let unifiedError = '';
               try {
-                unifiedHandwritten = await readUnifiedCached(rawCanvases.canvases.slice(0, 4));
+                unifiedOut = await readUnifiedCached(camCanvases, unifiedPersistKey || entry.id);
               } catch (err) {
-                unifiedHandwritten = null;
-                unifiedError = err?.message || 'Gemini AI reader unavailable';
+                if (err?.name === 'AbortError') {
+                  camPreps.forEach((p) => p.release());
+                  throw err;
+                }
+                unifiedOut = null;
+                unifiedError = err?.message || 'AI reader unavailable';
               }
-              if (unifiedHandwritten?.family === 'id' && unifiedHandwritten?.document) {
+              if (unifiedOut?.family === 'id' && unifiedOut?.document) {
                 setReaderStatus('available');
-                entryClassifications.push({ id: entry.id, kind: unifiedHandwritten.kind || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });
-                setDetectedKindInfo({ kind: unifiedHandwritten.kind || 'aadhaar', family: 'id' });
-                docRes = unifiedHandwritten.document;
-              } else if (unifiedHandwritten?.family === 'note_excel' && unifiedHandwritten?.note) {
+                entryClassifications.push({ id: entry.id, kind: unifiedOut.kind || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });
+                setDetectedKindInfo({ kind: unifiedOut.kind || 'aadhaar', family: 'id' });
+                docRes = { ...unifiedOut.document, cropPreviewUrl: camPreviewUrl };
+              } else if (unifiedOut?.family === 'note_excel' && unifiedOut?.note) {
                 setReaderStatus('available');
-                entryClassifications.push({ id: entry.id, kind: unifiedHandwritten.kind || 'note', family: 'note_excel', confidence: 0.9, needsAi: false });
-                setDetectedKindInfo({ kind: unifiedHandwritten.kind || 'note', family: 'note_excel' });
+                entryClassifications.push({ id: entry.id, kind: unifiedOut.kind || 'note', family: 'note_excel', confidence: 0.9, needsAi: false });
+                setDetectedKindInfo({ kind: unifiedOut.kind || 'note', family: 'note_excel' });
                 precomputedNoteByEntryRef.current[entry.id] = {
-                  precomputedAi: { ...unifiedHandwritten.note, provider: unifiedHandwritten.provider },
-                  croppedPreviewUrl: origUrl,
+                  precomputedAi: { ...unifiedOut.note, provider: unifiedOut.provider },
+                  croppedPreviewUrl: camPreviewUrl,
                 };
               } else if (unifiedError && (latestInputQuality?.isRuled || Number(latestInputQuality?.handwritingScore || 0) >= 0.45)) {
                 setReaderStatus('unavailable');
                 precomputedNoteByEntryRef.current[entry.id] = {
                   aiError: unifiedError,
-                  croppedPreviewUrl: origUrl,
+                  croppedPreviewUrl: camPreviewUrl,
                 };
                 entryClassifications.push({ id: entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
                 setDetectedKindInfo({ kind: 'note', family: 'note_excel' });
               } else {
                 if (unifiedError) setReaderStatus('unavailable');
+                if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aadhaarOcrRunning }));
                 const ocrFallback = await runSinglePageOcrPass(
-                  rawCanvases.canvases,
+                  camCanvases,
                   (pct) => { if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct })); },
                   () => jobIdRef.current !== myJobId,
                   { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }
                 );
+                if (jobIdRef.current !== myJobId) {
+                  camPreps.forEach((p) => p.release());
+                  rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
+                  return;
+                }
+                const cls = classifyDocument({
+                  text: ocrFallback.text,
+                  words: ocrFallback.words,
+                  ocrConfidence: ocrFallback.avgConfidence,
+                  imageStats: {
+                    width: ocrFallback.pageWidth,
+                    height: ocrFallback.pageHeight,
+                    isRuled: Boolean(latestInputQuality?.isRuled),
+                    handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
+                  },
+                });
+                entryClassifications.push({ id: entry.id, ...cls });
+                setDetectedKindInfo({ kind: cls.kind, family: cls.family });
                 precomputedNoteByEntryRef.current[entry.id] = {
                   precomputedOcr: ocrFallback,
                   aiNote: unifiedError,
-                  croppedPreviewUrl: ocrFallback.cropPreviewUrl || origUrl,
+                  croppedPreviewUrl: camPreviewUrl || ocrFallback.cropPreviewUrl || origUrl,
                 };
-                entryClassifications.push({ id: entry.id, kind: 'note', family: 'note_excel', confidence: 0.6, needsAi: false });
-                setDetectedKindInfo({ kind: 'note', family: 'note_excel' });
-              }
-            } else {
-              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aadhaarOcrRunning }));
-              const ocrPass = await runSinglePageOcrPass(
-                rawCanvases.canvases,
-                (pct) => { if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, progress: pct })); },
-                () => jobIdRef.current !== myJobId,
-                { ocrLang: lang === 'hi' ? 'eng+hin' : 'eng' }
-              );
-              if (jobIdRef.current !== myJobId) {
-                rawCanvases.canvases.forEach((c) => { c.width = 0; c.height = 0; });
-                return;
-              }
-              const gate = await routeWithConfidenceGate({
-                classifyInput: {
-                  text: ocrPass.text,
-                  words: ocrPass.words,
-                  ocrConfidence: ocrPass.avgConfidence,
-                  imageStats: {
-                    width: ocrPass.pageWidth,
-                    height: ocrPass.pageHeight,
-                    ...(isFlagOn('FM_CLASSIFIER_V2') || isFlagOn('FM_SHADOW')
-                      ? {
-                          isRuled: Boolean(latestInputQuality?.isRuled),
-                          handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
-                        }
-                      : {}),
-                  },
-                },
-                classificationCache: classificationCacheRef.current,
-                cacheKey: classCacheKey,
-                forceFresh,
-                aiEnabled: readingMode,
-                canvases: rawCanvases.canvases.slice(0, 4),
-                signal: controller.signal,
-                onClassified: (cls) => {
-                  if (jobIdRef.current === myJobId) setDetectedKindInfo({ kind: cls.kind, family: cls.family });
-                  if (isFlagOn('FM_SHADOW')) {
-                    const shadowCls = classifyPageV2({
-                      text: ocrPass.text,
-                      ocrConfidence: ocrPass.avgConfidence,
-                      isRuled: Boolean(latestInputQuality?.isRuled),
-                      handwritingScore: Number(latestInputQuality?.handwritingScore || 0),
-                    });
-                    shadowTelemetryRef.current = shadowTelemetryRef.current.slice(-19).concat([{
-                      legacyKind: cls.kind,
-                      v2Kind: shadowCls.docType,
-                      match: cls.family === shadowCls.family,
-                      ts: Date.now(),
-                    }]);
-                  }
-                },
-                readUnified: readUnifiedCached,
-                readIdVision: readIdFastCached,
-              });
-              entryClassifications.push({ id: entry.id, ...gate.classification });
-              if (gate.unified?.family === 'id' && gate.unified?.document) {
-                setReaderStatus('available');
-                docRes = gate.unified.document;
-              } else if (gate.unified?.family === 'note_excel' && gate.unified?.note) {
-                setReaderStatus('available');
-                precomputedNoteByEntryRef.current[entry.id] = {
-                  precomputedAi: { ...gate.unified.note, provider: gate.unified.provider },
-                  croppedPreviewUrl: ocrPass.cropPreviewUrl || origUrl,
-                };
-              } else {
-                if (gate.readerNotice) setReaderStatus('unavailable');
-                precomputedNoteByEntryRef.current[entry.id] = {
-                  precomputedOcr: ocrPass,
-                  aiNote: gate.readerNotice || '',
-                  croppedPreviewUrl: ocrPass.cropPreviewUrl || origUrl,
-                };
-                if (gate.classification.family !== 'note_excel') {
-                  docRes = await extractAadhaarViaOcr(rawCanvases.canvases, null, () => jobIdRef.current !== myJobId, {
+                if (cls.family !== 'note_excel') {
+                  docRes = await extractAadhaarViaOcr(camCanvases, null, () => jobIdRef.current !== myJobId, {
                     ocrLang: lang === 'hi' ? 'eng+hin' : 'eng',
-                    precomputedOcr: ocrPass,
+                    precomputedOcr: ocrFallback,
                   });
-                  if (gate.readerNotice && docRes) docRes = { ...docRes, readerNotice: gate.readerNotice };
-                  // Even when classifyDocument accepted ID keywords from noisy OCR, upgrade photo IDs with AI vision
-                  // (unless Passport MRZ check-digits were already verified locally).
-                  if (
-                    readingMode &&
-                    !gate.usedAi &&
-                    !gate.readerNotice &&
-                    docRes &&
-                    !String(docRes.format || '').includes('MRZ (Verified')
-                  ) {
-                    try {
-                      const aiDoc = await readIdFastCached(rawCanvases.canvases);
-                      if (aiDoc) {
-                        setReaderStatus('available');
-                        docRes = aiDoc;
-                      }
-                    } catch (err) {
-                      if (err?.name === 'AbortError') throw err;
-                      setReaderStatus('unavailable');
-                      docRes = { ...docRes, readerNotice: err?.message || 'AI reader unavailable' };
-                    }
-                  }
+                  if (unifiedError && docRes) docRes = { ...docRes, readerNotice: unifiedError };
                 }
               }
+              camPreps.forEach((p) => p.release());
             }
             rawCanvases.canvases.forEach((c) => {
               c.width = 0;
@@ -1758,15 +1911,26 @@ export default function App() {
             });
           } else if (readingMode) {
             if (rawCanvases.digitalText) latestDigitalText = rawCanvases.digitalText;
-            if (!latestVersions && rawCanvases.canvases[0]) {
+            const origUrl = rawCanvases.canvases[0] ? canvasToCompactUrl(rawCanvases.canvases[0], 960) : '';
+            if (!latestVersions && origUrl) {
               latestVersions = {
-                originalUrl: canvasToCompactUrl(rawCanvases.canvases[0], 960),
+                originalUrl: origUrl,
                 colourUrl: '',
                 grayscaleUrl: '',
                 textUrl: '',
               };
             }
-            docRes = await readEntryPages(rawCanvases.canvases, { cacheKey: entry.id });
+            const idPersistKey = entry.contentHash ? `id::v3::${entry.contentHash}` : entry.id;
+            const persistedId = !forceFresh && entry.contentHash
+              ? await getCachedOcrResult(idPersistKey).catch(() => null)
+              : null;
+            if (persistedId) {
+              readerCacheRef.current.set(idPersistKey, persistedId);
+            }
+            docRes = await readEntryPages(rawCanvases.canvases, { cacheKey: idPersistKey });
+            if (docRes && entry.contentHash && docRes.sourceType === 'vision') {
+              saveCachedOcrResult(idPersistKey, docRes).catch(() => {});
+            }
             rawCanvases.canvases.forEach((c) => {
               c.width = 0;
               c.height = 0;
