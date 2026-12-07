@@ -275,6 +275,7 @@ export default function App() {
   const handlePdfBusyChange = useCallback((busy) => handleToolBusyChange('pdf', busy), [handleToolBusyChange]);
   const handleScannerBusyChange = useCallback((busy) => handleToolBusyChange('scanner', busy), [handleToolBusyChange]);
   const handleNoteBusyChange = useCallback((busy) => handleToolBusyChange('note_excel', busy), [handleToolBusyChange]);
+  const handleAadhaarBusyChange = useCallback((busy) => handleToolBusyChange('aadhaar', busy), [handleToolBusyChange]);
   const [pwdPrompt, setPwdPrompt] = useState(null); // { fileId, fileName, incorrect, retryAction }
   const [pwdInput, setPwdInput] = useState('');
   const jobIdRef = useRef(0);
@@ -2775,7 +2776,8 @@ export default function App() {
             onOpenNote={() => handleSelectAction('note_excel')}
             onFill={handleTriggerFill}
             onUndo={handleUndoFill}
-            isBusy={job.active}
+            isBusy={workspaceBusy}
+            onBusyChange={handleAadhaarBusyChange}
           />
         )}
         {(activeTool === 'photo' || openedToolsRef.current.has('photo')) && (
