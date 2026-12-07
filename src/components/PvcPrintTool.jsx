@@ -14,6 +14,7 @@ export default function PvcPrintTool({
   onNeedPassword,
   getPreparedFile = null,
   onPreparedFile = null,
+  onBusyChange = () => {},
 }) {
   const [frontRawCanvas, setFrontRawCanvas] = useState(null);
   const [backRawCanvas, setBackRawCanvas] = useState(null);
@@ -26,6 +27,10 @@ export default function PvcPrintTool({
   const [backPreview, setBackPreview] = useState('');
   const [enhance, setEnhance] = useState(true);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    onBusyChange(Boolean(busy));
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
   const [pdfOut, setPdfOut] = useState(null);
   const [cropTarget, setCropTarget] = useState(null); // { side: 'front'|'back', initialCorners } | null
 
