@@ -109,6 +109,7 @@ export default function ScannerTool({
   onSendToTool = null,
   onEnterFullTab = null,
   onExitFullTab = null,
+  onBusyChange = () => {},
 }) {
   const [batch, setBatch] = useState(null);
   const generationRef = useRef(getCustomerGeneration());
@@ -120,6 +121,10 @@ export default function ScannerTool({
   const [activePageId, setActivePageId] = useState(null);
   const [loadingBatch, setLoadingBatch] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
+  useEffect(() => {
+    onBusyChange(Boolean(busyMsg || loadingBatch));
+    return () => onBusyChange(false);
+  }, [busyMsg, loadingBatch, onBusyChange]);
   const [searchablePdf, setSearchablePdf] = useState(true);
   const [ocrLang, setOcrLang] = useState('eng');
   const [ocrPreviewText, setOcrPreviewText] = useState('');
