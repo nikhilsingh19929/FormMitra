@@ -31,26 +31,29 @@
         z-index: 90;
         display: inline-flex;
         align-items: center;
-        gap: 6px;
-        padding: 4px 6px;
-        border-radius: 999px;
-        background: rgba(15, 23, 42, 0.82);
-        backdrop-filter: blur(6px);
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+        gap: 8px;
+        padding: 6px 8px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 16px;
+        background: rgba(15, 23, 42, 0.92);
+        backdrop-filter: blur(12px);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         pointer-events: auto;
       }
       .fm-wa-scan-btn {
+        min-height: 44px;
         border: 0;
-        border-radius: 999px;
-        padding: 4px 10px;
+        border-radius: 12px;
+        padding: 0 14px;
         background: #2563EB;
         color: #FFFFFF;
-        font-size: 11px;
-        font-weight: 700;
+        font-size: 13px;
+        font-weight: 800;
         line-height: 1.2;
         cursor: pointer;
         letter-spacing: 0.01em;
+        white-space: nowrap;
       }
       .fm-wa-scan-btn:hover {
         background: #1D4ED8;
@@ -64,15 +67,18 @@
         align-items: center;
         gap: 4px;
         color: #F8FAFC;
-        font-size: 11px;
-        font-weight: 600;
+        min-height: 44px;
+        gap: 8px;
+        color: #F8FAFC;
+        font-size: 13px;
+        font-weight: 700;
         cursor: pointer;
         user-select: none;
-        padding-right: 4px;
+        padding: 0 8px;
       }
       .fm-wa-check {
-        width: 14px;
-        height: 14px;
+        width: 20px;
+        height: 20px;
         accent-color: #10B981;
         cursor: pointer;
         margin: 0;
@@ -80,24 +86,29 @@
       #${TRAY_ID} {
         position: fixed;
         right: 18px;
-        bottom: 18px;
+        bottom: max(18px, env(safe-area-inset-bottom));
         z-index: 9999;
         display: flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 10px;
-        padding: 10px 14px;
-        border-radius: 16px;
+        max-width: min(560px, calc(100vw - 36px));
+        padding: 12px 14px;
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 18px;
         background: #0F172A;
         color: #FFFFFF;
         border: 1px solid rgba(255, 255, 255, 0.14);
         box-shadow: 0 12px 32px rgba(15, 23, 42, 0.38);
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-        font-size: 12px;
+        font-size: 13px;
+        line-height: 1.4;
       }
       #${TRAY_ID} .fm-wa-tray-btn {
         border: 0;
         border-radius: 999px;
-        padding: 7px 14px;
+        min-height: 44px;
+        padding: 0 16px;
         background: #10B981;
         color: #052E16;
         font-weight: 800;
@@ -114,12 +125,62 @@
       #${TRAY_ID} .fm-wa-tray-clear {
         border: 0;
         border-radius: 999px;
-        padding: 6px 10px;
+        min-height: 44px;
+        padding: 0 14px;
         background: rgba(255, 255, 255, 0.12);
         color: #E2E8F0;
         font-weight: 700;
-        font-size: 11px;
+        font-size: 13px;
         cursor: pointer;
+      }
+      #${TRAY_ID} button:focus-visible,
+      .fm-wa-controls button:focus-visible,
+      .fm-wa-check:focus-visible {
+        outline: 3px solid #93C5FD;
+        outline-offset: 2px;
+      }
+      @media (max-width: 600px) {
+        .fm-wa-controls {
+          top: 6px;
+          left: 6px;
+          gap: 4px;
+          padding: 4px 6px;
+          border-radius: 14px;
+        }
+        .fm-wa-scan-btn {
+          min-height: 44px;
+          padding: 0 10px;
+          font-size: 12px;
+        }
+        .fm-wa-check-wrap {
+          min-height: 44px;
+          font-size: 12px;
+          gap: 5px;
+        }
+        #${TRAY_ID} {
+          left: max(10px, env(safe-area-inset-left));
+          right: max(10px, env(safe-area-inset-right));
+          bottom: max(10px, env(safe-area-inset-bottom));
+          max-width: none;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 10px;
+          border-radius: 16px;
+        }
+        #${TRAY_ID} > span {
+          flex: 1 1 100%;
+        }
+        #${TRAY_ID} .fm-wa-tray-btn,
+        #${TRAY_ID} .fm-wa-tray-clear {
+          flex: 1 1 auto;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .fm-wa-controls *,
+        #${TRAY_ID} * {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
       }
     `;
     (document.head || document.documentElement).appendChild(style);
