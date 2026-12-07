@@ -36,7 +36,7 @@ export function normalizeVisionReading(raw) {
   // C/O alone never establishes father/husband. Keep these as separate facts.
   data.careOfRaw = data.careOf ? ({ father: 'S/O', husband: 'W/O' }[raw.relationship] || 'C/O') : '';
   data.sourceType = 'vision';
-  data.format = 'AI document reading';
+  data.format = 'Smart document reading';
   data.rawOcrText = '';
   data.uncertainFields = Array.isArray(raw.uncertainFields) ? raw.uncertainFields.filter(key => FIELDS.includes(key)) : [];
   data.readerIssues = Array.isArray(raw.issues) ? raw.issues.filter(x => typeof x === 'string' && x.trim()).slice(0, 3) : [];

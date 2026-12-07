@@ -11,6 +11,7 @@ import ScannerTool from './components/ScannerTool';
 import NoteExcelTool from './components/NoteExcelTool';
 import ProModal from './components/ProModal';
 import CardCropModal from './components/CardCropModal';
+import ProcessingNotice from './components/ProcessingNotice';
 import {
   getActiveBatchMeta,
   getBatchById,
@@ -2516,28 +2517,13 @@ export default function App() {
 
         {/* Persistent Live Background Job Indicator */}
         {job.active && (
-          <div className="bg-white border border-[#93C5FD] shadow-sm rounded-2xl p-3 flex items-center gap-3">
-            <Loader2 className="w-5 h-5 text-[#2563EB] animate-spin shrink-0" />
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between text-xs font-extrabold text-[#0F172A]">
-                <span className="truncate">{job.stage}</span>
-                {job.progress > 0 && <span className="text-[#2563EB] ml-2">{job.progress}%</span>}
-              </div>
-              <div className="mt-1.5 h-1.5 w-full bg-[#E2E8F0] rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-[#2563EB] rounded-full transition-all duration-200"
-                  style={{ width: `${Math.max(12, job.progress)}%` }}
-                />
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={cancelJob}
-              className="px-2.5 py-1 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[11px] font-bold text-[#475569] cursor-pointer shrink-0"
-            >
-              {t.cancelJob}
-            </button>
-          </div>
+          <ProcessingNotice
+            title={t.processingWaitTitle || 'Please wait — good things take time'}
+            subtitle={t.processingWaitSub || 'Preparing your document'}
+            progress={job.progress}
+            cancelLabel={t.cancelJob}
+            onCancel={cancelJob}
+          />
         )}
 
         {/* Shared Password Prompt (Works for Aadhaar, Shrink PDF, & ID Print!) */}

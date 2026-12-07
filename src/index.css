@@ -31,3 +31,16 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94A3B8;
 }
+
+@keyframes fm-progress-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.fm-progress-indeterminate {
+  animation: fm-progress-sweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

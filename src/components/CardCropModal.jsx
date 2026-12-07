@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { X, RotateCw, Check, Scissors, Sparkles, Eye, AlertTriangle } from 'lucide-react';
+import { X, RotateCw, Check, Scissors, SlidersHorizontal, Eye, AlertTriangle } from 'lucide-react';
 import {
   proposeCardCorners,
   rotateCanvas90,
@@ -280,7 +280,7 @@ export default function CardCropModal({
         {showScanModes && (
           <div className="flex flex-wrap items-center gap-1.5 bg-[#F8FAFC] p-1.5 rounded-2xl border border-[#E2E8F0]">
             <span className="inline-flex items-center gap-1 px-1.5 text-[11px] font-extrabold text-[#475569]">
-              <Sparkles className="w-3 h-3 text-[#0284C7]" />
+              <SlidersHorizontal className="w-3 h-3 text-[#0284C7]" />
               {t?.scanModeLabel || 'Enhance:'}
             </span>
             {modeOptions.map((opt) => {

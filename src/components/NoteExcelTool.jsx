@@ -6,15 +6,13 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
-  Sparkles,
-  Loader2,
   ShieldAlert,
   ShieldCheck,
   RefreshCw,
   RotateCcw,
   Eye,
-  XCircle,
 } from 'lucide-react';
+import ProcessingNotice from './ProcessingNotice';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
 import { extractStructuredDocumentFromFiles, validateTableTotals } from '../utils/noteToTable';
 import { exportTableToXlsx, exportTableToDocx, exportTableToPdf } from '../utils/tableExport';
@@ -402,7 +400,7 @@ export default function NoteExcelTool({
                   type="button"
                   onClick={() => setFocusedEvidence({ pageNum: pr.pageNum, bbox: null })}
                   aria-label={`Page ${pr.pageNum}: ${pr.status}`}
-                  title={pr.message}
+                  title={pr.status === 'error' ? pr.message : `${ui('Page', 'पेज')} ${pr.pageNum}`}
                   className={`px-2 py-1 rounded-xl text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
                     bad
                       ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
@@ -411,7 +409,16 @@ export default function NoteExcelTool({
                         : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#334155]'
                   }`}
                 >
-                  <span>P{pr.pageNum}: {pr.aiProvider ? `AI (${pr.aiProvider})` : pr.status}</span>
+                  <span>
+                    {ui('Page', 'पेज')} {pr.pageNum}:{' '}
+                    {pr.status === 'error'
+                      ? ui('Needs retry', 'पुनः प्रयास')
+                      : pr.status === 'blank'
+                        ? ui('Blank', 'खाली')
+                        : pr.status === 'locked'
+                          ? ui('Locked', 'लॉक')
+                          : ui('Ready', 'तैयार')}
+                  </span>
                 </button>
               );
             })}
@@ -435,33 +442,25 @@ export default function NoteExcelTool({
         {pageReports.some((pr) => pr.aiNote) && !busyMsg && (
           <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3 py-2 text-xs font-bold text-[#92400E] flex items-center justify-between gap-2">
             <span className="min-w-0">
-              {ui('AI could not read some pages, so the offline reading is shown. Check every row carefully.', 'कुछ पेज AI नहीं पढ़ सका, इसलिए ऑफ़लाइन पाठ दिख रहा है। हर पंक्ति ध्यान से जाँचें।')}
-              <span className="block font-semibold opacity-80 truncate">{pageReports.find((pr) => pr.aiNote)?.aiNote}</span>
+              {ui('Automatic reading was unavailable for some pages, so offline reading is shown. Please verify each row carefully.', 'कुछ पेज स्वचालित रूप से नहीं पढ़े जा सके, इसलिए ऑफ़लाइन पाठ दिख रहा है। हर पंक्ति ध्यान से जाँचें।')}
             </span>
             <button
               type="button"
               onClick={() => runExtraction(supportedEntries, true)}
               className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-[#D97706] text-[#78350F] text-[10px] font-extrabold cursor-pointer"
             >
-              {t.aiRetryBtn || 'Retry with AI'}
+              {ui('Retry', 'दोबारा पढ़ें')}
             </button>
           </div>
         )}
 
         {busyMsg && (
-          <div className="bg-[#F5F3FF] border border-[#DDD6FE] rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs font-bold text-[#6D28D9]">
-            <div className="flex items-center gap-2 min-w-0">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span className="truncate">{busyMsg}</span>
-            </div>
-            <button
-              type="button"
-              onClick={cancelActiveRun}
-              className="px-2 py-0.5 rounded-lg bg-white border border-[#C4B5FD] text-[#4C1D95] text-[10px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
-            >
-              <XCircle className="w-3 h-3" /> {t.cancelJob || 'Stop'}
-            </button>
-          </div>
+          <ProcessingNotice
+            title={t.processingWaitTitle || 'Please wait — good things take time'}
+            subtitle={t.processingWaitSub || 'Preparing your document'}
+            cancelLabel={t.cancelJob || 'Stop'}
+            onCancel={cancelActiveRun}
+          />
         )}
 
         {errorMsg && (
@@ -471,8 +470,8 @@ export default function NoteExcelTool({
         )}
 
         {!supportedEntries.length ? (
-          <div className="py-8 text-center text-xs font-medium text-[#64748B] space-y-1">
-            <Sparkles className="w-7 h-7 text-[#7C3AED] mx-auto" />
+          <div className="py-8 text-center text-xs font-medium text-[#64748B] space-y-1.5">
+            <FileSpreadsheet className="w-7 h-7 text-slate-400 mx-auto" />
             <p>{t.noteEmptyHint}</p>
           </div>
         ) : (

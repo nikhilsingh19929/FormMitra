@@ -602,10 +602,7 @@ async function callAiReaderOnce(images, signal, lastSection) {
   if (!resp.ok) {
     let body = {};
     try { body = await resp.json(); } catch { /* non-JSON error page (e.g. Vercel protection) */ }
-    const tried = Array.isArray(body?.attempts) && body.attempts.length
-      ? ` (${body.attempts.map((a) => `${a.provider}: ${a.reason}`).join(', ')})`
-      : '';
-    const e = new Error(`AI reader HTTP ${resp.status}${body?.error ? `: ${body.error}` : ''}${tried}`);
+    const e = new Error(body?.error || `Document reader busy (HTTP ${resp.status})`);
     e.status = resp.status;
     e.limited = resp.status === 429;
     throw e;
@@ -976,8 +973,8 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
       return { ...aiRes, rows: rowsWithCrops, docBlocks, ...totals, croppedPreviewUrl: previewUrl, usedAi: true, pageNum };
     } catch (err) {
       if (err?.name === 'AbortError') throw err;
-      console.error('[FormMitra] AI reader failed:', AI_READER_URL, err);
-      aiNote = `AI unavailable (${err?.message || 'error'}).`;
+      console.error('[FormMitra] Reader failed:', AI_READER_URL, err);
+      aiNote = 'Automatic reading unavailable.';
       return null;
     }
   };
@@ -1353,7 +1350,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
               aiNote: res.aiNote || '',
               message:
                 res.rows?.length || res.docBlocks?.length
-                  ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`
+                  ? 'Page ready.'
                   : 'No readable text found on this scanned page.',
             });
           }
@@ -1397,7 +1394,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         pageNum: globalPage,
         status: pageRows.length || pageText.length ? 'ocr' : 'blank',
         aiProvider: batch.provider || '',
-        message: pageRows.length || pageText.length ? 'Read together with the other pages (AI).' : 'No rows found on this page.',
+        message: pageRows.length || pageText.length ? 'Pages processed together.' : 'No rows found on this page.',
       });
       continue;
     }
@@ -1454,7 +1451,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
         aiNote: res.aiNote || '',
         message:
           res.rows?.length || res.docBlocks?.length
-            ? `Extracted via ${res.usedAi ? 'AI' : 'local OCR'}.${res.aiNote ? ` ${res.aiNote}` : ''}`
+            ? 'Page ready.'
             : 'No readable text detected on image.',
       });
     } catch (err) {
