@@ -88,6 +88,12 @@ export default function NoteExcelTool({
     return () => onBusyChange(false);
   }, [busyMsg, onBusyChange]);
   const [errorMsg, setErrorMsg] = useState('');
+  const [undoSnapshot, setUndoSnapshot] = useState(null);
+  useEffect(() => {
+    if (!undoSnapshot) return undefined;
+    const timer = setTimeout(() => setUndoSnapshot(null), 6000);
+    return () => clearTimeout(timer);
+  }, [undoSnapshot]);
   // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
   const ocrLang = 'eng+hin';
   // AI is an internal default: no toggle shown. It still only fires when local OCR cannot read the page.
@@ -137,6 +143,23 @@ export default function NoteExcelTool({
       docBlocks: nextState.docBlocks ?? docBlocks,
       footer: nextState.footer ?? footer,
     });
+  };
+
+  const restoreUndo = () => {
+    if (!undoSnapshot) return;
+    const snapshot = undoSnapshot;
+    setUndoSnapshot(null);
+    if (snapshot.type === 'rows') {
+      setRows(snapshot.rows);
+      persistUserEdits({ rows: snapshot.rows }, snapshot.docKey);
+      return;
+    }
+    setHeader(snapshot.header);
+    setRows(snapshot.rows);
+    setDocBlocks(snapshot.docBlocks);
+    setFooter(snapshot.footer);
+    setWordText(snapshot.wordText);
+    persistUserEdits(snapshot, snapshot.docKey);
   };
 
   const computeBatchKey = async (entries) => {
@@ -474,6 +497,13 @@ export default function NoteExcelTool({
           </div>
         )}
 
+        {undoSnapshot && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs">
+            <span className="font-semibold text-[#1E40AF]">{ui('Change made. Undo available for 6 seconds.', 'बदलाव हुआ। 6 सेकंड तक वापस कर सकते हैं।')}</span>
+            <button type="button" onClick={restoreUndo} className="shrink-0 rounded-lg bg-white border border-[#93C5FD] px-3 py-1.5 font-extrabold text-[#1D4ED8]">{ui('Undo', 'वापस करें')}</button>
+          </div>
+        )}
+
         {!supportedEntries.length ? (
           <div className="py-8 text-center text-xs font-medium text-[#64748B] space-y-1.5">
             <FileSpreadsheet className="w-7 h-7 text-slate-400 mx-auto" />
@@ -492,6 +522,7 @@ export default function NoteExcelTool({
                   <button
                     type="button"
                     onClick={() => {
+                      setUndoSnapshot({ type: 'reset', docKey, header: { ...header }, rows: [...rows], docBlocks: [...docBlocks], footer: { ...footer }, wordText });
                       onClearDocEdits?.(docKey);
                       applyExtractedAndEdits(rawResultRef.current, docKey, {});
                     }}
@@ -601,6 +632,7 @@ export default function NoteExcelTool({
                                 aria-label={`Remove row ${idx + 1}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
+                                  setUndoSnapshot({ type: 'rows', docKey, rows: [...rows] });
                                   const nextRows = rows.filter((_, i) => i !== idx);
                                   setRows(nextRows);
                                   persistUserEdits({ rows: nextRows });
