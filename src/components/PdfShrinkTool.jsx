@@ -13,10 +13,15 @@ export default function PdfShrinkTool({
   targetKB,
   setTargetKB,
   onNeedPassword,
+  onBusyChange = () => {},
 }) {
   const [localFiles, setLocalFiles] = useState([]);
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    onBusyChange(Boolean(busy));
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const [error, setError] = useState('');
   const abortRef = useRef(0);
