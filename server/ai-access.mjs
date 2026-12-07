@@ -24,6 +24,11 @@ function getRedisConfig(env = process.env) {
   return { url, token, configured: Boolean(url && token) };
 }
 
+function isProductionEnvironment(env) {
+  // Vercel preview deployments set NODE_ENV=production too; VERCEL_ENV is authoritative there.
+  return env.VERCEL_ENV ? env.VERCEL_ENV === 'production' : env.NODE_ENV === 'production';
+}
+
 function normalizeProCode(raw) {
   return String(raw || '').trim();
 }
@@ -126,10 +131,13 @@ export async function verifyProKey(accessKey, env = process.env, fetchImpl = fet
   if (!clean || clean.length > 256) {
     return { ok: false, error: 'Enter a valid Pro access key.' };
   }
+  const redis = getRedisConfig(env);
+  if (!redis.configured && isProductionEnvironment(env)) {
+    return { ok: false, error: 'Key verification requires Redis configuration.' };
+  }
   if (validEnvProKey(clean, env)) {
     return { ok: true, pro: true, label: 'Operator Pro Key', expiresAt: null, maxScans: null, usedScans: null };
   }
-  const redis = getRedisConfig(env);
   if (!redis.configured) {
     return { ok: false, error: 'Key verification requires Redis configuration.' };
   }
@@ -154,16 +162,15 @@ export async function verifyProKey(accessKey, env = process.env, fetchImpl = fet
 
 export async function reserveAiAccess({ trialId, accessKey }, env = process.env, fetchImpl = fetch) {
   const cleanKey = normalizeProCode(accessKey);
+  const redis = getRedisConfig(env);
+  // Keep the legacy development/test flow, but never allow unmetered AI in production.
+  if (!redis.configured && isProductionEnvironment(env)) {
+    return { allowed: false, status: 503, error: 'AI access storage is not configured.' };
+  }
   if (cleanKey && validEnvProKey(cleanKey, env)) {
     return { allowed: true, pro: true, reservation: null, remaining: null };
   }
-
-  const redis = getRedisConfig(env);
-  // Keep the legacy development/test flow, but never allow unmetered AI in production.
   if (!redis.configured) {
-    if (env.NODE_ENV === 'production' || env.VERCEL_ENV === 'production') {
-      return { allowed: false, status: 503, error: 'AI access storage is not configured.' };
-    }
     return { allowed: true, pro: false, legacy: true, reservation: null, remaining: null };
   }
 
