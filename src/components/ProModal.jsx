@@ -1,10 +1,52 @@
-import React from 'react';
-import { X, Check, MessageSquare } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Check, MessageSquare, KeyRound } from 'lucide-react';
+import { getSavedProAccessKey, saveProAccessKey, verifyProKeyOnServer } from '../utils/documentReader';
 
-export default function ProModal({ open, onClose, lang = 'en' }) {
+export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
+  const [keyInput, setKeyInput] = useState('');
+  const [savedKey, setSavedKey] = useState('');
+  const [checking, setChecking] = useState(false);
+  const [keyStatusMsg, setKeyStatusMsg] = useState('');
+  const [keyError, setKeyError] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    const current = getSavedProAccessKey();
+    setSavedKey(current);
+    setKeyInput(current);
+    setKeyError('');
+    setKeyStatusMsg('');
+  }, [open]);
+
   if (!open) return null;
 
   const isHi = lang === 'hi';
+
+  const handleActivate = async (e) => {
+    e.preventDefault();
+    const clean = keyInput.trim();
+    if (!clean) return;
+    setChecking(true);
+    setKeyError('');
+    setKeyStatusMsg('');
+    try {
+      const res = await verifyProKeyOnServer(clean);
+      if (!res.ok) {
+        setKeyError(res.error || (isHi ? 'कुंजी अमान्य या समाप्त हो गई है।' : 'Invalid or expired Pro access key.'));
+        return;
+      }
+      setSavedKey(clean);
+      setKeyStatusMsg(
+        res.label
+          ? `${isHi ? 'सक्रिय' : 'Activated'}: ${res.label}`
+          : (isHi ? 'Pro कुंजी सक्रिय हो गई है।' : 'Pro access key activated.')
+      );
+    } catch {
+      setKeyError(isHi ? 'सत्यापन में त्रुटि, कृपया पुनः प्रयास करें।' : 'Could not verify right now. Please try again.');
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -30,6 +72,12 @@ export default function ProModal({ open, onClose, lang = 'en' }) {
           </button>
         </div>
 
+        {notice && (
+          <div className="mt-3 p-2.5 rounded-2xl bg-[#FFFBEB] border border-[#FCD34D] text-xs font-bold text-[#92400E]">
+            {notice}
+          </div>
+        )}
+
         <p className="text-xs sm:text-sm text-[#475569] mt-2.5 leading-relaxed">
           {isHi ? (
             <>
@@ -44,7 +92,7 @@ export default function ProModal({ open, onClose, lang = 'en' }) {
           )}
         </p>
 
-        <ul className="mt-4 space-y-2.5 text-xs sm:text-sm text-[#1E293B]">
+        <ul className="mt-3.5 space-y-2 text-xs sm:text-sm text-[#1E293B]">
           <li className="flex items-start gap-2">
             <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
             <span>
@@ -64,25 +112,54 @@ export default function ProModal({ open, onClose, lang = 'en' }) {
           <li className="flex items-start gap-2">
             <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
             <span>
-              {isHi
-                ? 'धीमे कैफे PC पर भी धुंधले/कटे कार्ड के लिए सुपर-फास्ट बैकअप रीडिंग'
-                : 'Super-fast fallback for damaged or blurry photos on older cafe PCs'}
-            </span>
-          </li>
-          <li className="flex items-start gap-2">
-            <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
-            <span>
               <strong>{isHi ? 'लॉन्च ऑफर:' : 'Launch Offer:'}</strong>{' '}
               {isHi ? 'सिर्फ ₹99/महीना (कोई सालाना बंधन नहीं)' : 'Just ₹99/month (start or pause anytime)'}
             </span>
           </li>
         </ul>
 
-        <div className="mt-4 p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl text-xs text-[#334155]">
-          {isHi
-            ? 'शुरुआती कैफे ट्रायल: पीक परीक्षा सीजन में आज़माएं। WhatsApp/UPI से तुरंत एक्टिवेशन लें।'
-            : 'Early Cafe Pilot: Test during peak exam season. Instant activation via WhatsApp/UPI.'}
-        </div>
+        {/* Activate Pro Access Key */}
+        <form onSubmit={handleActivate} className="mt-4 p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2">
+          <div className="flex items-center justify-between text-[11px] font-extrabold text-[#334155]">
+            <span className="inline-flex items-center gap-1.5">
+              <KeyRound className="w-3.5 h-3.5 text-[#0284C7]" />
+              <span>{isHi ? 'पहले से Pro कुंजी है?' : 'Have a Pro Access Key?'}</span>
+            </span>
+            {savedKey && (
+              <button
+                type="button"
+                onClick={() => {
+                  saveProAccessKey('');
+                  setSavedKey('');
+                  setKeyInput('');
+                  setKeyStatusMsg('');
+                  setKeyError('');
+                }}
+                className="text-[10px] font-bold text-[#DC2626] hover:underline cursor-pointer"
+              >
+                {isHi ? 'कुंजी हटाएं' : 'Remove'}
+              </button>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <input
+              type="text"
+              value={keyInput}
+              onChange={(e) => setKeyInput(e.target.value)}
+              placeholder="FM-PRO-XXXXX-XXXXX"
+              className="flex-1 px-3 py-1.5 rounded-xl bg-white border border-[#CBD5E1] text-xs font-mono font-bold text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
+            />
+            <button
+              type="submit"
+              disabled={checking || !keyInput.trim()}
+              className="px-3.5 py-1.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+            >
+              {checking ? '...' : (isHi ? 'सक्रिय करें' : 'Activate')}
+            </button>
+          </div>
+          {keyStatusMsg && <div className="text-[11px] font-bold text-[#047857]">{keyStatusMsg}</div>}
+          {keyError && <div className="text-[11px] font-bold text-[#DC2626]">{keyError}</div>}
+        </form>
 
         <div className="mt-4 flex gap-2.5">
           <button

@@ -12,6 +12,7 @@ import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, splitIn
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
+import { getAnonymousAiCredentials, notifyProAccessRequired } from './documentReader.js';
 
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
@@ -585,13 +586,20 @@ function withTimeout(signal, ms) {
 }
 
 async function callAiReaderOnce(images, signal, lastSection) {
+  const credentials = getAnonymousAiCredentials();
   let resp;
   try {
     resp = await fetch(AI_READER_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: withTimeout(signal, 70_000),
-      body: JSON.stringify({ images, mime: 'image/jpeg', lastSection }),
+      body: JSON.stringify({
+        images,
+        mime: 'image/jpeg',
+        lastSection,
+        trialId: credentials.trialId,
+        accessKey: credentials.accessKey,
+      }),
     });
   } catch (err) {
     if (err?.name === 'AbortError' && signal?.aborted) throw err;
@@ -602,6 +610,9 @@ async function callAiReaderOnce(images, signal, lastSection) {
   if (!resp.ok) {
     let body = {};
     try { body = await resp.json(); } catch { /* non-JSON error page (e.g. Vercel protection) */ }
+    if (resp.status === 402 && body?.accessRequired) {
+      notifyProAccessRequired(body?.error || 'Free AI trial scans finished. Enter a Pro access key to continue.');
+    }
     const e = new Error(body?.error || `Document reader busy (HTTP ${resp.status})`);
     e.status = resp.status;
     e.limited = resp.status === 429;
@@ -637,7 +648,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
       if (err?.name === 'AbortError') throw err;
       lastErr = err;
       // Our own hourly cap or a rejected request will not get better by retrying.
-      if (err.limited || err.status === 400 || err.status === 403) break;
+      if (err.limited || err.status === 400 || err.status === 402 || err.status === 403) break;
       if (attempt + 1 < maxAttempts) await wait(1500 * (attempt + 1), signal);
     }
   }

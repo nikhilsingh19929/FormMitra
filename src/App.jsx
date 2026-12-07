@@ -266,6 +266,7 @@ export default function App() {
   const jobIdRef = useRef(0);
 
   const [proOpen, setProOpen] = useState(false);
+  const [proNotice, setProNotice] = useState('');
   const [extNotice, setExtNotice] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraShots, setCameraShots] = useState([]); // thumbnails of photos taken in this camera session
@@ -290,6 +291,17 @@ export default function App() {
     document.documentElement.classList.toggle('fm-webapp', !isExtension);
     document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
   }, [isExtension, lang]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onProRequired = (ev) => {
+      const msg = ev?.detail?.message || '';
+      setProNotice(msg);
+      setProOpen(true);
+    };
+    window.addEventListener('formmitra:pro-required', onProRequired);
+    return () => window.removeEventListener('formmitra:pro-required', onProRequired);
+  }, []);
 
   // Website <-> Extension bridge detection & RPC response listener (Desktop web)
   useEffect(() => {
@@ -3017,7 +3029,15 @@ export default function App() {
         </div>
       )}
 
-      <ProModal open={proOpen} onClose={() => setProOpen(false)} lang={lang} />
+      <ProModal
+        open={proOpen}
+        onClose={() => {
+          setProOpen(false);
+          setProNotice('');
+        }}
+        notice={proNotice}
+        lang={lang}
+      />
       <CardCropModal
         open={Boolean(aadhaarCropState)}
         title={t.adjustCropBtn}

@@ -74,7 +74,7 @@ const UNIFIED_PROMPT = [
 ].join('\n');
 
 import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
-import { reserveAiAccess, releaseAiReservation } from './ai-access.mjs';
+import { reserveAiAccess, releaseAiReservation, verifyProKey } from './ai-access.mjs';
 
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-nano', jsonMode: true },
@@ -567,7 +567,7 @@ async function runWithRotation(task, env, fetchImpl) {
   };
 }
 
-function allowedOrigins(env) {
+export function allowedOrigins(env) {
   const list = splitList(env.FORMMITRA_APP_ORIGIN).map((o) => o.replace(/\/$/, ''));
   for (const host of [env.VERCEL_URL, env.VERCEL_BRANCH_URL, env.VERCEL_PROJECT_PRODUCTION_URL]) {
     if (host && list.length > 0) {
@@ -677,17 +677,17 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
     return { status: 400, headers, json: { error: 'Invalid image' } };
   }
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests' } };
-  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env);
+  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env, fetchImpl);
   if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
   try {
     const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
     if (!result.ok) {
-      await releaseAiReservation(access, env);
+      await releaseAiReservation(access, env, fetchImpl);
       return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
     }
     return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data, remaining: access.remaining } };
   } catch (error) {
-    await releaseAiReservation(access, env);
+    await releaseAiReservation(access, env, fetchImpl);
     throw error;
   }
 }
@@ -700,6 +700,11 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
   if (method !== 'POST') return { status: 405, headers, json: { error: 'POST only' } };
   if (!originOk) return { status: 403, headers, json: { error: 'Origin not allowed' } };
 
+  if (body?.mode === 'verify_key') {
+    const check = await verifyProKey(body?.accessKey, env, fetchImpl);
+    return { status: check.ok ? 200 : 402, headers, json: check };
+  }
+
   const list = body?.images;
   const re = /^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+=*)$/;
   const parsed = Array.isArray(list) && list.length >= 1 && list.length <= 4 && list.every((x) => typeof x === 'string' && x.length < 3_000_000 && re.test(x))
@@ -707,19 +712,19 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
     : null;
   if (!parsed) return { status: 400, headers, json: { error: 'Send one to four document images.' } };
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests. Local reading will be used.' } };
-  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env);
+  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env, fetchImpl);
   if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
   try {
     const result = body?.mode === 'auto'
       ? await readUnifiedWithRotation(parsed, env, fetchImpl)
       : await readDocumentWithRotation(parsed, env, fetchImpl);
     if (!result.ok) {
-      await releaseAiReservation(access, env);
+      await releaseAiReservation(access, env, fetchImpl);
       return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
     }
     return { status: 200, headers, json: { ...result.data, provider: result.provider, remaining: access.remaining } };
   } catch (error) {
-    await releaseAiReservation(access, env);
+    await releaseAiReservation(access, env, fetchImpl);
     throw error;
   }
 }

@@ -150,7 +150,7 @@ function resolveReaderToken(token) {
   try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
 }
 
-function getAnonymousAiCredentials() {
+export function getAnonymousAiCredentials() {
   try {
     let trialId = localStorage.getItem('fm_anonymous_trial_id');
     if (!trialId) {
@@ -168,23 +168,55 @@ function getAnonymousAiCredentials() {
   }
 }
 
+export function saveProAccessKey(key) {
+  try {
+    const clean = String(key || '').trim();
+    if (clean) localStorage.setItem('fm_pro_access_key', clean);
+    else localStorage.removeItem('fm_pro_access_key');
+  } catch {
+    // Ignore storage unavailable errors
+  }
+}
+
+export function getSavedProAccessKey() {
+  try { return localStorage.getItem('fm_pro_access_key') || ''; } catch { return ''; }
+}
+
+export function notifyProAccessRequired(message = '') {
+  if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+  window.dispatchEvent(new CustomEvent('formmitra:pro-required', { detail: { message } }));
+}
+
+export async function verifyProKeyOnServer(accessKey, endpoint) {
+  const clean = String(accessKey || '').trim();
+  if (!clean) return { ok: false, error: 'Enter your Pro access key.' };
+  const target = endpoint || (typeof location !== 'undefined' && location.protocol === 'chrome-extension:'
+    ? 'https://form-mitra-three.vercel.app/api/read-document'
+    : '/api/read-document');
+  const resp = await fetch(target, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'verify_key', accessKey: clean }),
+  });
+  const body = await resp.json().catch(() => ({}));
+  if (!resp.ok || !body?.ok) {
+    return { ok: false, error: body?.error || 'Invalid or expired Pro access key.' };
+  }
+  saveProAccessKey(clean);
+  return body;
+}
+
 async function postAiRead(endpoint, images, mode, headers, signal) {
   const credentials = getAnonymousAiCredentials();
-  const send = accessKey => fetch(endpoint, {
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ images, ...(mode ? { mode } : {}), trialId: credentials.trialId, accessKey }),
+    body: JSON.stringify({ images, ...(mode ? { mode } : {}), trialId: credentials.trialId, accessKey: credentials.accessKey }),
     signal,
   });
-  let response = await send(credentials.accessKey);
-  let body = await response.json().catch(() => ({}));
-  if (response.status === 402 && body.accessRequired && typeof window !== 'undefined') {
-    const entered = window.prompt('Your 10 free AI scans are used. Enter your FormMitra Pro access key to continue:');
-    if (entered?.trim()) {
-      try { localStorage.setItem('fm_pro_access_key', entered.trim()); } catch {}
-      response = await send(entered.trim());
-      body = await response.json().catch(() => ({}));
-    }
+  const body = await response.json().catch(() => ({}));
+  if (response.status === 402 && body.accessRequired) {
+    notifyProAccessRequired(body.error || 'Free AI trial scans finished. Enter a Pro access key to continue.');
   }
   return { response, body };
 }

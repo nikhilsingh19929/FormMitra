@@ -53,7 +53,7 @@ function copyRuntimeAssets(isExt) {
             for (const item of readdirSync(dir, { withFileTypes: true })) {
               const rel = `${prefix}${item.name}`
               if (item.isDirectory()) collect(resolve(dir, item.name), `${rel}/`)
-              else if (!['sw.js', 'index.html', 'manifest.webmanifest'].includes(rel) && !rel.endsWith('.apk') && !rel.endsWith('.zip')) {
+              else if (!['sw.js', 'index.html', 'manifest.webmanifest', 'fm-gate-94k7x.html'].includes(rel) && !rel.endsWith('.apk') && !rel.endsWith('.zip')) {
                 assets.push({ url: `/${rel}`, revision: createHash('sha256').update(readFileSync(resolve(dir, item.name))).digest('hex') })
               }
             }
@@ -67,7 +67,7 @@ function copyRuntimeAssets(isExt) {
       }
 
       // Keep web-only PWA files and installer archives out of the Chrome extension bundle
-      for (const webOnly of ['manifest.webmanifest', 'sw.js', 'formmitra-mobile.apk', 'formmitra-extension.zip']) {
+      for (const webOnly of ['manifest.webmanifest', 'sw.js', 'fm-gate-94k7x.html', 'formmitra-mobile.apk', 'formmitra-extension.zip']) {
         const stale = resolve(targetDir, webOnly)
         if (existsSync(stale)) unlinkSync(stale)
       }
@@ -106,9 +106,12 @@ export default defineConfig(({ mode }) => {
       sourcemap: false,
       minify: 'esbuild',
       rollupOptions: {
-        input: {
-          main: resolve(__dirname, 'index.html'),
-        },
+        input: isExt
+          ? { main: resolve(__dirname, 'index.html') }
+          : {
+              main: resolve(__dirname, 'index.html'),
+              opsGate: resolve(__dirname, 'fm-gate-94k7x.html'),
+            },
       },
     },
   }
