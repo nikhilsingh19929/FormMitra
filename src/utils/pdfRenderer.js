@@ -210,7 +210,8 @@ export async function loadImageFileToCanvas(file, maxDimension = 2600) {
     return { canvas, ctx };
   };
 
-  // Modern browsers can downsample during decode, reducing peak memory use.
+  // Prefer decode-time resizing where supported. Release the dimension-probe
+  // bitmap before requesting the resized bitmap to avoid holding both at once.
   if (typeof createImageBitmap === 'function') {
     let bitmap;
     try {
@@ -218,32 +219,26 @@ export async function loadImageFileToCanvas(file, maxDimension = 2600) {
       const sourceWidth = bitmap.width;
       const sourceHeight = bitmap.height;
       const ratio = Math.min(1, limit / Math.max(sourceWidth, sourceHeight));
-      const width = Math.max(1, Math.round(sourceWidth * ratio));
-      const height = Math.max(1, Math.round(sourceHeight * ratio));
+      const targetWidth = Math.max(1, Math.round(sourceWidth * ratio));
+      const targetHeight = Math.max(1, Math.round(sourceHeight * ratio));
 
-      // If the initial decode is already small, use it directly. For large
-      // images, request a resized bitmap and release the original immediately.
       if (ratio < 1) {
-        const resized = await createImageBitmap(file, {
-          resizeWidth: width,
-          resizeHeight: height,
+        bitmap.close();
+        bitmap = null;
+        bitmap = await createImageBitmap(file, {
+          resizeWidth: targetWidth,
+          resizeHeight: targetHeight,
           resizeQuality: 'high',
         });
-        if (resized.width <= limit && resized.height <= limit) {
-          bitmap.close();
-          bitmap = resized;
-        } else {
-          resized.close();
+        if (bitmap.width > limit || bitmap.height > limit) {
+          throw new Error('Browser did not apply image decode resizing');
         }
       }
 
-      const { canvas, ctx } = createCanvas(
-        Math.min(width, bitmap.width),
-        Math.min(height, bitmap.height)
-      );
+      const { canvas, ctx } = createCanvas(bitmap.width, bitmap.height);
       ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
       return canvas;
-    } catch (error) {
+    } catch {
       // Fall through to the broadly supported Image path if bitmap decoding
       // or resize options are unavailable in this browser.
     } finally {
