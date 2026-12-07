@@ -87,9 +87,20 @@ test('ai-access preserves legacy flow when Redis env vars are absent in developm
 });
 
 test('ai-access fails closed in production when Redis env vars are absent', async () => {
-  const res = await reserveAiAccess({}, { NODE_ENV: 'production' });
+  const env = { NODE_ENV: 'production', FM_PRO_ACCESS_KEYS: 'STATIC-KEY' };
+  const res = await reserveAiAccess({}, env);
   assert.equal(res.allowed, false);
   assert.equal(res.status, 503);
+  const staticKey = await reserveAiAccess({ accessKey: 'STATIC-KEY' }, env);
+  assert.equal(staticKey.allowed, false);
+  assert.equal(staticKey.status, 503);
+  assert.equal((await verifyProKey('STATIC-KEY', env)).ok, false);
+});
+
+test('Vercel preview keeps non-production legacy behavior when Redis is absent', async () => {
+  const res = await reserveAiAccess({}, { NODE_ENV: 'production', VERCEL_ENV: 'preview' });
+  assert.equal(res.allowed, true);
+  assert.equal(res.legacy, true);
 });
 
 test('ai-access supports Vercel KV_REST_API_* vars and enforces 10-scan trial across endpoints', async () => {
