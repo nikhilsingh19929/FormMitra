@@ -407,7 +407,8 @@ export async function handleAdminKeys(
   if (action === 'delete') {
     const idHash = String(body?.id || '').trim();
     if (!idHash) return { status: 404, headers, json: { error: 'Key not found.' } };
-    await redisCommand(env, ['DEL', proRedisKey(idHash)], fetchImpl);
+    // Remove the dedicated usage counter too, so re-issuing the same custom code starts clean.
+    await redisCommand(env, ['DEL', proRedisKey(idHash), proUsageRedisKey(idHash)], fetchImpl);
     await redisCommand(env, ['ZREM', PRO_INDEX_KEY, idHash], fetchImpl);
     return { status: 200, headers, json: { ok: true, deletedId: idHash } };
   }
