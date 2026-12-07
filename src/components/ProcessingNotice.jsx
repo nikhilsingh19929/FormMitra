@@ -6,6 +6,7 @@ export default function ProcessingNotice({
   progress = 0,
   cancelLabel = '',
   onCancel = null,
+  hint = '',
 }) {
   const pct = Number.isFinite(Number(progress)) ? Math.max(0, Math.min(100, Math.round(Number(progress)))) : 0;
 
@@ -55,6 +56,7 @@ export default function ProcessingNotice({
             {subtitle}
           </p>
         )}
+        {hint && <p className="text-[10px] font-semibold text-amber-700 mt-1 leading-snug">{hint}</p>}
         <div className="mt-2 h-1.5 w-full bg-slate-100 rounded-full overflow-hidden relative">
           {pct > 0 ? (
             <div
