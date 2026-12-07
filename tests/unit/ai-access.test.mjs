@@ -46,7 +46,7 @@ function makeMockRedisFetch() {
       result = next;
     } else if (op === 'EVAL') {
       const script = String(cmd[1] || ''), numKeys = Number(cmd[2]);
-      if (numKeys === 2 && script.includes('cjson.decode')) {
+      if (numKeys === 2 && script.includes('local maxScans')) {
         const counterKey = cmd[3], recordKey = cmd[4], raw = kv.get(recordKey);
         if (!raw) result = -2;
         else {
@@ -61,7 +61,7 @@ function makeMockRedisFetch() {
             else { used += 1; rec.usedScans = used; rec.lastUsedAt = now; kv.set(counterKey, String(used)); kv.set(recordKey, JSON.stringify(rec)); result = used; }
           }
         }
-      } else if (numKeys === 2 && script.includes('rec.usedScans')) {
+      } else if (numKeys === 2 && script.includes('if used > 0 then used = used - 1')) {
         const counterKey = cmd[3], recordKey = cmd[4], raw = kv.get(recordKey);
         if (!raw) { kv.delete(counterKey); result = 0; }
         else { const rec = JSON.parse(raw), stored = kv.get(counterKey); let used = stored == null ? Number(rec.usedScans || 0) : Number(stored); used = Math.max(0, used - 1); rec.usedScans = used; kv.set(counterKey, String(used)); kv.set(recordKey, JSON.stringify(rec)); result = used; }
@@ -249,4 +249,9 @@ test('admin list migrates existing plaintext Pro codes once and keeps them verif
   assert.equal(Object.hasOwn(stored, 'code'), false);
   assert.ok(stored.codeMasked);
   assert.equal((await verifyProKey(code, env, mockRedis)).ok, true);
+  // First post-migration reservation seeds the new counter from legacy usedScans.
+  const next = await reserveAiAccess({ accessKey: code }, env, mockRedis);
+  assert.equal(next.allowed, true);
+  assert.equal(next.remaining, 7);
+  assert.equal((await verifyProKey(code, env, mockRedis)).usedScans, 3);
 });
