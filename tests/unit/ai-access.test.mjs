@@ -45,27 +45,50 @@ function makeMockRedisFetch() {
       kv.set(cmd[1], next);
       result = next;
     } else if (op === 'EVAL') {
-      // Simulates atomic INCR + cap check: ['EVAL', script, '1', key, ttl, cap]
-      const key = cmd[3];
-      const cap = Number(cmd[5]);
-      const next = Number(kv.get(key) || 0) + 1;
-      if (next > cap) {
-        result = -1;
-      } else {
-        kv.set(key, next);
-        result = next;
+      const script = String(cmd[1] || ''), numKeys = Number(cmd[2]);
+      if (numKeys === 2 && script.includes('cjson.decode')) {
+        const counterKey = cmd[3], recordKey = cmd[4], raw = kv.get(recordKey);
+        if (!raw) result = -2;
+        else {
+          const rec = JSON.parse(raw), now = Number(cmd[5] || Date.now());
+          if (rec.active === false) result = -3;
+          else if (rec.expiresAt != null && now > Number(rec.expiresAt)) result = -4;
+          else {
+            const stored = kv.get(counterKey);
+            let used = stored == null ? Number(rec.usedScans || 0) : Number(stored);
+            if (stored == null) kv.set(counterKey, String(used));
+            if (rec.maxScans != null && used >= Number(rec.maxScans)) result = -1;
+            else { used += 1; rec.usedScans = used; rec.lastUsedAt = now; kv.set(counterKey, String(used)); kv.set(recordKey, JSON.stringify(rec)); result = used; }
+          }
+        }
+      } else if (numKeys === 2 && script.includes('rec.usedScans')) {
+        const counterKey = cmd[3], recordKey = cmd[4], raw = kv.get(recordKey);
+        if (!raw) { kv.delete(counterKey); result = 0; }
+        else { const rec = JSON.parse(raw), stored = kv.get(counterKey); let used = stored == null ? Number(rec.usedScans || 0) : Number(stored); used = Math.max(0, used - 1); rec.usedScans = used; kv.set(counterKey, String(used)); kv.set(recordKey, JSON.stringify(rec)); result = used; }
+      } else if (numKeys === 1 && cmd[5] !== undefined) {
+        const key = cmd[3], cap = Number(cmd[5]), next = Number(kv.get(key) || 0) + 1;
+        if (next > cap) result = -1; else { kv.set(key, next); result = next; }
+      } else if (numKeys === 1) {
+        const key = cmd[3], next = Number(kv.get(key) || 0) + 1; kv.set(key, next); result = next;
       }
     }
     return { ok: true, status: 200, json: async () => ({ result }) };
   };
 
+  fetchImpl.kv = kv;
   return fetchImpl;
 }
 
-test('ai-access preserves legacy flow when Redis env vars are absent', async () => {
-  const res = await reserveAiAccess({}, {});
+test('ai-access preserves legacy flow when Redis env vars are absent in development', async () => {
+  const res = await reserveAiAccess({}, { NODE_ENV: 'test' });
   assert.equal(res.allowed, true);
   assert.equal(res.legacy, true);
+});
+
+test('ai-access fails closed in production when Redis env vars are absent', async () => {
+  const res = await reserveAiAccess({}, { NODE_ENV: 'production' });
+  assert.equal(res.allowed, false);
+  assert.equal(res.status, 503);
 });
 
 test('ai-access supports Vercel KV_REST_API_* vars and enforces 10-scan trial across endpoints', async () => {
@@ -118,6 +141,9 @@ test('admin console creates, lists, toggles, extends, verifies, and deletes Redi
 
   // Valid admin session creates key immediately usable on /api/read-document & /api/read-note
   resetAdminAuthState();
+  const stillLocked = await handleAdminKeys({ ...baseReq, headers: { 'x-admin-secret': 'SuperSecret123!' }, body: { action: 'list' } }, env, mockRedis);
+  assert.equal(stillLocked.status, 429);
+  baseReq.ip = '8.8.8.8';
   const created = await handleAdminKeys(
     {
       ...baseReq,
@@ -130,6 +156,7 @@ test('admin console creates, lists, toggles, extends, verifies, and deletes Redi
   assert.equal(created.status, 200);
   const code = created.json.item.code;
   assert.match(code, /^FM-PRO-/);
+  assert.ok(created.json.item.codeMasked);
 
   // Public non-consuming verify_key accepts it
   const ver = await handleReadDocument(
@@ -146,6 +173,14 @@ test('admin console creates, lists, toggles, extends, verifies, and deletes Redi
   assert.equal(allowed.allowed, true);
   assert.equal(allowed.pro, true);
   assert.equal(allowed.remaining, 4);
+
+  const listedAfterUse = await handleAdminKeys(
+    { ...baseReq, headers: { 'x-admin-secret': 'SuperSecret123!' }, body: { action: 'list' } },
+    env,
+    mockRedis
+  );
+  assert.equal(Object.hasOwn(listedAfterUse.json.items[0], 'code'), false);
+  assert.equal(listedAfterUse.json.items[0].usedScans, 1);
 
   // Pausing key blocks further use cleanly
   const toggled = await handleAdminKeys(
@@ -178,4 +213,40 @@ test('admin console creates, lists, toggles, extends, verifies, and deletes Redi
     mockRedis
   );
   assert.equal(listAfter.json.items.length, 0);
+});
+
+
+test('Pro scan reservations remain atomic under concurrent requests', async () => {
+  const mockRedis = makeMockRedisFetch();
+  const env = { UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'tok-1', FM_ADMIN_SECRET: 'SuperSecret123!' };
+  const created = await handleAdminKeys(
+    { method: 'POST', origin: 'https://app.example', ip: '7.7.7.7', headers: { 'x-admin-secret': 'SuperSecret123!' },
+      body: { action: 'create', label: 'Concurrent', daysValid: 30, maxScans: 20 } }, env, mockRedis
+  );
+  const code = created.json.item.code;
+  const reservations = await Promise.all(Array.from({ length: 20 }, () => reserveAiAccess({ accessKey: code }, env, mockRedis)));
+  assert.equal(reservations.filter((item) => item.allowed).length, 20);
+  assert.equal(reservations.filter((item) => item.remaining === 0).length, 1);
+  const overflow = await reserveAiAccess({ accessKey: code }, env, mockRedis);
+  assert.equal(overflow.allowed, false);
+  assert.equal(overflow.status, 402);
+});
+
+test('admin list migrates existing plaintext Pro codes once and keeps them verifiable', async () => {
+  const { createHash } = await import('node:crypto');
+  const mockRedis = makeMockRedisFetch();
+  const env = { UPSTASH_REDIS_REST_URL: 'https://redis.example', UPSTASH_REDIS_REST_TOKEN: 'tok-1', FM_ADMIN_SECRET: 'SuperSecret123!' };
+  const code = 'FM-PRO-OLD-LEGACY', id = createHash('sha256').update(code).digest('hex');
+  const legacy = { id, code, codeMasked: 'FM-PRO-••••GACY', label: 'Legacy', active: true, createdAt: Date.now(),
+    expiresAt: null, maxScans: 10, usedScans: 2, lastUsedAt: null };
+  mockRedis.kv.set(`formmitra:pro:key:${id}`, JSON.stringify(legacy));
+  await mockRedis('https://redis.example', { method: 'POST', body: JSON.stringify(['ZADD', 'formmitra:pro:index', String(Date.now()), id]) });
+  const listed = await handleAdminKeys(
+    { method: 'POST', origin: 'https://app.example', ip: '6.6.6.6', headers: { 'x-admin-secret': 'SuperSecret123!' }, body: { action: 'list' } }, env, mockRedis
+  );
+  assert.equal(listed.status, 200);
+  const stored = JSON.parse(mockRedis.kv.get(`formmitra:pro:key:${id}`));
+  assert.equal(Object.hasOwn(stored, 'code'), false);
+  assert.ok(stored.codeMasked);
+  assert.equal((await verifyProKey(code, env, mockRedis)).ok, true);
 });
