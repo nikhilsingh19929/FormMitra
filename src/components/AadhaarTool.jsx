@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors, ExternalLink, Target, MessageSquare, Download, Printer, FileSpreadsheet, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { confirmDisplayedFields } from '../utils/documentReader';
 import { splitPersonNameParts } from '../utils/aadhaarOcr';
@@ -30,12 +30,17 @@ export default function AadhaarTool({
   onFill,
   onUndo,
   isBusy,
+  onBusyChange = () => {},
 }) {
   const [copiedKey, setCopiedKey] = useState('');
   const [copiedAll, setCopiedAll] = useState(false);
   const [copiedReply, setCopiedReply] = useState(false);
   const [teachPendingLabel, setTeachPendingLabel] = useState('');
   const [teachBusy, setTeachBusy] = useState(false);
+  useEffect(() => {
+    onBusyChange(Boolean(teachBusy));
+    return () => onBusyChange(false);
+  }, [teachBusy, onBusyChange]);
   const [replaceExisting, setReplaceExisting] = useState(false);
   const [forceShowCrop, setForceShowCrop] = useState(false);
   const [showAllPortals, setShowAllPortals] = useState(false);
