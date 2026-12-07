@@ -112,6 +112,20 @@ try:
             expect(alert).to_be_visible(timeout=15000)
             assert not errors, errors
             record(f"{'Mobile' if mobile else 'Desktop'}: page error details and retry visible without hover")
+
+            # Tray removal must be reversible, including the original file preview.
+            clear_button = page.get_by_role("button", name=re.compile(r"^Clear(?: & Next)?$"))
+            clear_button.click()
+            page.get_by_role("button", name="Tap again to erase").click()
+            page.get_by_role("button", name="Photo & Sign").click()
+            page.locator("input[type='file'][multiple]").first.set_input_files(str(FIXTURE))
+            remove_file = page.get_by_role("button", name="Remove synthetic-note.png")
+            expect(remove_file).to_be_visible(timeout=15000)
+            remove_file.click()
+            expect(page.get_by_text("Removed synthetic-note.png. Undo available for 6 seconds.", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Undo", exact=True).click()
+            expect(page.get_by_role("button", name="Remove synthetic-note.png")).to_be_visible()
+            record(f"{'Mobile' if mobile else 'Desktop'}: tray file removal restores file and preview within undo window")
             context.close()
 
         # A fresh explicit scanner link continues to open the scanner.
