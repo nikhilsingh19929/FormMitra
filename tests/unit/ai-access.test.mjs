@@ -236,12 +236,11 @@ test('Pro scan reservations remain atomic under concurrent requests', async () =
       body: { action: 'create', label: 'Concurrent', daysValid: 30, maxScans: 20 } }, env, mockRedis
   );
   const code = created.json.item.code;
-  const reservations = await Promise.all(Array.from({ length: 20 }, () => reserveAiAccess({ accessKey: code }, env, mockRedis)));
+  const reservations = await Promise.all(Array.from({ length: 30 }, () => reserveAiAccess({ accessKey: code }, env, mockRedis)));
   assert.equal(reservations.filter((item) => item.allowed).length, 20);
+  assert.equal(reservations.filter((item) => !item.allowed && item.status === 402).length, 10);
   assert.equal(reservations.filter((item) => item.remaining === 0).length, 1);
-  const overflow = await reserveAiAccess({ accessKey: code }, env, mockRedis);
-  assert.equal(overflow.allowed, false);
-  assert.equal(overflow.status, 402);
+  assert.equal((await verifyProKey(code, env, mockRedis)).usedScans, 20);
 });
 
 test('admin list migrates existing plaintext Pro codes once and keeps them verifiable', async () => {
