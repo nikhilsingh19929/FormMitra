@@ -181,6 +181,9 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env,
       const nextUsed = Number(await redisCommand(env, ['EVAL', RESERVE_PRO_SCAN_SCRIPT, '2',
         proUsageRedisKey(idHash), proRedisKey(idHash), String(Date.now())], fetchImpl));
       if (nextUsed === -1) return { allowed: false, status: 402, error: 'This Pro access key scan quota has been reached.' };
+      if (nextUsed === -2) return { allowed: false, status: 402, error: 'Invalid Pro access key.' };
+      if (nextUsed === -3) return { allowed: false, status: 402, error: 'This Pro access key has been revoked.' };
+      if (nextUsed === -4) return { allowed: false, status: 402, error: 'This Pro access key has expired. Renew to continue.' };
       if (nextUsed < 0) return { allowed: false, status: 402, error: 'This Pro access key is no longer valid.' };
       const remaining = rec.maxScans != null ? Math.max(0, Number(rec.maxScans) - nextUsed) : null;
       return { allowed: true, pro: true, reservation: null, proKeyHash: idHash, remaining };
