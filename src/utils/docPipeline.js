@@ -1040,6 +1040,97 @@ function parseNumericToken(str) {
   return Number.isFinite(n) ? n : null;
 }
 
+function docDisplayType(doc = {}) {
+  const dt = String(doc.docType || '').toLowerCase();
+  if (dt === 'aadhaar') return 'Aadhaar';
+  if (dt === 'pan') return 'PAN';
+  if (dt === 'passport') return 'Passport';
+  if (dt === 'birth_cert') return 'Birth Cert';
+  if (dt === 'passing_cert' || doc.boardName || doc.seatNumber || doc.percentage) return 'Marksheet';
+  return 'ID Doc';
+}
+
+function cleanCompareName(raw) {
+  return String(raw || '')
+    .replace(/^(?:mr|mrs|ms|smt|shri|kumari|dr|s\/o|d\/o|c\/o|w\/o)\.?\s+/i, '')
+    .replace(/[^a-zA-Z\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function compareNameList(values = []) {
+  const norm = values.map((v) => cleanCompareName(v)).filter(Boolean);
+  if (norm.length < 2) return null;
+  if (new Set(norm).size === 1) return 'pass';
+  const tokenSets = norm.map((n) => new Set(n.split(' ').filter((w) => w.length >= 2)));
+  const base = tokenSets[0];
+  let partial = true;
+  for (let i = 1; i < tokenSets.length; i++) {
+    const overlap = [...tokenSets[i]].filter((tok) => base.has(tok));
+    if (overlap.length === 0) {
+      partial = false;
+      break;
+    }
+  }
+  return partial ? 'warn' : 'fail';
+}
+
+/**
+ * Compares applicant Name, DOB, Father/C/O Name, and Gender across multiple uploaded documents
+ * (e.g. Aadhaar vs PAN vs 10th/12th Marksheet) so mismatches are surfaced before portal submission.
+ */
+export function buildCrossDocumentComparison(perEntryDocs = []) {
+  const docs = (perEntryDocs || []).filter(Boolean);
+  if (docs.length < 2) return { rows: [], hasMismatch: false, hasWarning: false };
+
+  const specs = [
+    { key: 'name', label: 'Full Name', get: (d) => d.name || '' },
+    { key: 'dob', label: 'Date of Birth', get: (d) => d.dob || '' },
+    {
+      key: 'father',
+      label: "Father's Name / C/O",
+      get: (d) => d.fatherName || String(d.careOf || '').replace(/^(?:S\/O|D\/O|C\/O|W\/O)[:\s.-]*/i, '').trim(),
+    },
+    { key: 'gender', label: 'Gender', get: (d) => (d.gender || '').toUpperCase() },
+  ];
+
+  const rows = [];
+  for (const sp of specs) {
+    const entries = docs
+      .map((d) => ({ docLabel: docDisplayType(d), value: String(sp.get(d) || '').trim() }))
+      .filter((e) => e.value.length > 0);
+    if (entries.length < 2) continue;
+
+    let status = 'pass';
+    let note = 'Matches across documents';
+    if (sp.key === 'name' || sp.key === 'father') {
+      const verdict = compareNameList(entries.map((e) => e.value));
+      if (verdict === 'warn') {
+        status = 'warn';
+        note = 'Minor spelling or initial variation — verify carefully';
+      } else if (verdict === 'fail') {
+        status = 'fail';
+        note = 'Different names found across documents';
+      }
+    } else {
+      const uniq = new Set(entries.map((e) => e.value.toLowerCase()));
+      if (uniq.size > 1) {
+        status = 'fail';
+        note = `Mismatch found (${entries.map((e) => `${e.docLabel}: ${e.value}`).join(' vs ')})`;
+      }
+    }
+
+    rows.push({ id: `cross_${sp.key}`, field: sp.label, status, entries, note });
+  }
+
+  return {
+    rows,
+    hasMismatch: rows.some((r) => r.status === 'fail'),
+    hasWarning: rows.some((r) => r.status === 'warn'),
+  };
+}
+
 /**
  * W: Cross-Check Values and Totals
  * Validates Pincode <-> State, PAN structure, Aadhaar Verhoeff checksum, QR vs OCR consistency,
@@ -1126,6 +1217,20 @@ export function crossCheckValuesAndTotals({ extracted = {}, qrData = null, table
       actual: hasConflict ? reasonText : 'Consistent',
       message: hasConflict ? reasonText : 'All applicant documents align',
     });
+
+    const crossCmp = buildCrossDocumentComparison(perEntryDocs);
+    for (const row of crossCmp.rows) {
+      if (row.status !== 'pass') {
+        checks.push({
+          id: row.id,
+          label: `Cross-Doc ${row.field}`,
+          status: row.status,
+          expected: row.entries[0]?.value || '',
+          actual: row.entries.map((e) => `${e.docLabel}: ${e.value}`).join(' | '),
+          message: row.note,
+        });
+      }
+    }
   }
 
   // 6. QR vs OCR consistency when both present

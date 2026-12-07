@@ -585,7 +585,7 @@ function withTimeout(signal, ms) {
   return signal || timeout || undefined;
 }
 
-async function callAiReaderOnce(images, signal, lastSection, translateToEnglish = false) {
+async function callAiReaderOnce(images, signal, lastSection, translateToEnglish = true) {
   const credentials = getAnonymousAiCredentials();
   let resp;
   try {
@@ -640,7 +640,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
   for (let attempt = 0; attempt < maxAttempts && !reply; attempt++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
-      const r = await callAiReaderOnce(images, signal, lastSection, readerOpts.translateToEnglish === true);
+      const r = await callAiReaderOnce(images, signal, lastSection, readerOpts.translateToEnglish !== false);
       const d = r?.data;
       const hasText = Array.isArray(d?.paragraphs) && d.paragraphs.some((x) => String(x?.text ?? x ?? '').trim());
       if (!d || (!Array.isArray(d.rows) && !hasText)) throw Object.assign(new Error('AI reader returned no table'), { status: 502 });
@@ -927,7 +927,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
  * Full single-canvas pipeline (kept compatible with callers passing one canvas).
  */
 export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, aiNote: passedAiNote = '', croppedPreviewUrl: passedPreviewUrl = '', targetPdfPage = null, flags = null } = options;
+  const { ocrLang = 'eng+hin', useAi = false, onProgress = null, signal = null, pageNum = 1, precomputedOcr = null, precomputedAi = null, aiNote: passedAiNote = '', croppedPreviewUrl: passedPreviewUrl = '', targetPdfPage = null, flags = null, translateToEnglish = true } = options;
 
   if (precomputedAi) {
     return formatPrecomputedAiNote(precomputedAi, pageNum, passedPreviewUrl || precomputedOcr?.cropPreviewUrl || '', { targetPdfPage, flags });
@@ -963,7 +963,7 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
   const readWithAi = async (aiCanvas, previewUrl) => {
     onProgress?.(`Page ${pageNum}: reading with AI…`);
     try {
-      const aiRes = await runOptInAiTableReader(aiCanvas, signal, '', { flags });
+      const aiRes = await runOptInAiTableReader(aiCanvas, signal, '', { flags, translateToEnglish });
       const rowsWithCrops = stitchSections(aiRes.rows.map((r, i) => ({
         ...r,
         id: `p${pageNum}-row-${i + 1}`,
@@ -1151,7 +1151,7 @@ async function prepareNotePageForAi(sourceCanvas, pageNum, onProgress) {
  * back to reading each page on its own.
  * Result: { pages: [{ rows, previewUrl }], header, footer, sectionTotals, provider }
  */
-async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn }) {
+async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn, translateToEnglish = true }) {
   const prepared = [];
   try {
     for (let i = 0; i < entries.length; i++) {
@@ -1179,7 +1179,7 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       const group = prepared.slice(from, from + AI_PAGES_PER_REQUEST);
       onProgress?.(`Reading pages ${from + 1}-${from + group.length} together with AI…`);
-      const res = await runOptInAiTableReader(group.map((g) => g.canvas), signal, lastSection);
+      const res = await runOptInAiTableReader(group.map((g) => g.canvas), signal, lastSection, { translateToEnglish });
       provider = res.provider || provider;
       if (!header || !header.title) header = res.header;
       if (!footer || (!footer.phone && res.footer.phone)) footer = { ...(footer || {}), ...res.footer, phone: res.footer.phone || footer?.phone || '' };
@@ -1215,7 +1215,7 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
  * - Returns both Excel `rows` and Word `docBlocks` + per-page preview URLs so UI shows evidence boxes.
  */
 export async function extractStructuredDocumentFromFiles(fileEntries = [], options = {}) {
-  const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null, precomputedByEntryId = {} } = options;
+  const { ocrLang = 'eng+hin', useAi = false, signal = null, onProgress = null, loadImageFn = null, precomputedByEntryId = {}, translateToEnglish = true } = options;
 
   const pageAcc = {
     allRows: [],
@@ -1243,7 +1243,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
   let batch = null;
   const batchIndexById = new Map();
   if (useAi && loadImageFn && imageEntries.length >= 2) {
-    batch = await readImagePagesTogether(imageEntries, { signal, onProgress, loadImageFn });
+    batch = await readImagePagesTogether(imageEntries, { signal, onProgress, loadImageFn, translateToEnglish });
     if (batch) imageEntries.forEach((e, i) => batchIndexById.set(e.id ?? e, i));
   }
 
@@ -1347,6 +1347,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
                 signal,
                 onProgress,
                 pageNum: globalPage,
+                translateToEnglish,
               });
               hiCanvas.width = 0;
               hiCanvas.height = 0;
@@ -1449,6 +1450,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
           signal,
           onProgress,
           pageNum: globalPage,
+          translateToEnglish,
         });
         canvas.width = 0;
         canvas.height = 0;

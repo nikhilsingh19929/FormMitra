@@ -148,7 +148,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v12', // v12: unified English (*En) translations + clean unit sanitization
+        kind: 'doc-structured-v13', // v13: English (*En) translations requested by default when downloadLang=en
       }),
     };
   };
@@ -179,6 +179,7 @@ export default function NoteExcelTool({
       const res = await extractStructuredDocumentFromFiles(entries, {
         ocrLang,
         useAi,
+        translateToEnglish: true,
         precomputedByEntryId: forceFresh ? {} : precomputedByEntryId,
         signal: controller.signal,
         loadImageFn: loadImageFileToCanvas,

@@ -206,12 +206,18 @@ export async function verifyProKeyOnServer(accessKey, endpoint) {
   return body;
 }
 
-async function postAiRead(endpoint, images, mode, headers, signal) {
+async function postAiRead(endpoint, images, mode, headers, signal, { translateToEnglish = false } = {}) {
   const credentials = getAnonymousAiCredentials();
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ images, ...(mode ? { mode } : {}), trialId: credentials.trialId, accessKey: credentials.accessKey }),
+    body: JSON.stringify({
+      images,
+      ...(mode ? { mode } : {}),
+      ...(translateToEnglish ? { translateToEnglish: true } : {}),
+      trialId: credentials.trialId,
+      accessKey: credentials.accessKey,
+    }),
     signal,
   });
   const body = await response.json().catch(() => ({}));
@@ -320,7 +326,7 @@ export function normalizeUnifiedVisionReading(raw) {
   };
 }
 
-export async function readUnifiedVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1500, quality = 0.84, timeoutMs = 45_000, forceFresh = false, retryTransient = false } = {}) {
+export async function readUnifiedVisionDocument(canvases, { endpoint, signal, cache, cacheKey, token, maxDim = 1500, quality = 0.84, timeoutMs = 45_000, forceFresh = false, retryTransient = false, translateToEnglish = true } = {}) {
   if (!forceFresh && cacheKey && cache?.has(cacheKey)) return cache.get(cacheKey);
   if (!forceFresh && cacheKey && inFlightUnified.has(cacheKey)) {
     return inFlightUnified.get(cacheKey);
@@ -333,7 +339,7 @@ export async function readUnifiedVisionDocument(canvases, { endpoint, signal, ca
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       try {
-        const { response, body } = await postAiRead(endpoint, images, 'auto', { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) }, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)));
+        const { response, body } = await postAiRead(endpoint, images, 'auto', { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) }, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)), { translateToEnglish });
         if (!response.ok) {
           const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
           err.status = response.status;

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Zap, Lock, AlertCircle, Loader2, X, Download } from 'lucide-react';
+import { Zap, Lock, AlertCircle, Loader2, X, Download, IndianRupee, CalendarClock } from 'lucide-react';
 import { STRINGS } from './i18n/strings';
 import HeaderBar from './components/HeaderBar';
 import WorkspaceTop from './components/HomeHub';
@@ -10,8 +10,13 @@ import PdfShrinkTool from './components/PdfShrinkTool';
 import ScannerTool from './components/ScannerTool';
 import NoteExcelTool from './components/NoteExcelTool';
 import ProModal from './components/ProModal';
+import OperatorLedgerModal from './components/OperatorLedgerModal';
+import DeadlineRadarModal from './components/DeadlineRadarModal';
 import CardCropModal from './components/CardCropModal';
 import ProcessingNotice from './components/ProcessingNotice';
+import { loadLedgerEntries, saveLedgerEntries, summarizeLedger } from './utils/operatorLedger';
+import { loadCustomDeadlines, saveCustomDeadlines } from './utils/deadlineRadar';
+import { isVoiceSupported, startHindiVoiceRecognition } from './utils/voiceCommands';
 import {
   getActiveBatchMeta,
   getBatchById,
@@ -267,6 +272,13 @@ export default function App() {
 
   const [proOpen, setProOpen] = useState(false);
   const [proNotice, setProNotice] = useState('');
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const [radarOpen, setRadarOpen] = useState(false);
+  const [ledgerEntries, setLedgerEntries] = useState(() => loadLedgerEntries());
+  const [customDeadlines, setCustomDeadlines] = useState(() => loadCustomDeadlines());
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceFeedback, setVoiceFeedback] = useState('');
+  const voiceRecRef = useRef(null);
   const [extNotice, setExtNotice] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [cameraShots, setCameraShots] = useState([]); // thumbnails of photos taken in this camera session
@@ -735,6 +747,46 @@ export default function App() {
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
   useEffect(() => writePref('fm_pdf_kb', pdfTargetKB), [pdfTargetKB]);
+  useEffect(() => saveLedgerEntries(ledgerEntries), [ledgerEntries]);
+  useEffect(() => saveCustomDeadlines(customDeadlines), [customDeadlines]);
+
+  const voiceSupported = isVoiceSupported();
+  const handleVoiceToggle = () => {
+    if (voiceListening && voiceRecRef.current) {
+      try { voiceRecRef.current.stop(); } catch {}
+      setVoiceListening(false);
+      return;
+    }
+    setVoiceFeedback('');
+    setVoiceListening(true);
+    voiceRecRef.current = startHindiVoiceRecognition({
+      lang: 'hi-IN',
+      onResult: (transcript, cmd) => {
+        setVoiceFeedback(transcript ? `"${transcript}"` : '');
+        if (cmd?.kind === 'tool') {
+          handleSelectAction(cmd.tool);
+        } else if (cmd?.kind === 'action') {
+          if (cmd.action === 'open_ledger') setLedgerOpen(true);
+          else if (cmd.action === 'open_radar') setRadarOpen(true);
+          else if (cmd.action === 'fill_form') handleTriggerFill(false);
+          else if (cmd.action === 'clear_all') handleClearAll(true);
+        } else if (cmd?.kind === 'set_field' && cmd.field && cmd.value) {
+          setAadhaarState((prev) => ({
+            ...prev,
+            data: { ...(prev.data || { docType: 'aadhaar' }), [cmd.field]: cmd.value },
+          }));
+          if (activeTool !== 'aadhaar') handleSelectAction('aadhaar');
+        }
+        setTimeout(() => setVoiceFeedback(''), 4000);
+      },
+      onError: () => {
+        setVoiceListening(false);
+      },
+      onEnd: () => {
+        setVoiceListening(false);
+      },
+    });
+  };
 
   // Global Ctrl+V Paste listener for WhatsApp Web images AND WhatsApp customer text messages
   useEffect(() => {
@@ -2553,9 +2605,20 @@ export default function App() {
         parkedList={parkedCustomers}
         onParkCurrent={handleParkCurrent}
         onResumeParked={handleResumeParked}
+        voiceSupported={voiceSupported}
+        voiceListening={voiceListening}
+        onVoiceToggle={handleVoiceToggle}
       />
 
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
+        {voiceFeedback && (
+          <div className="bg-[#0F172A] text-white rounded-2xl px-3.5 py-2 text-xs font-bold flex items-center justify-between gap-2">
+            <span>{voiceFeedback}</span>
+            <button type="button" onClick={() => setVoiceFeedback('')} className="text-white/70 hover:text-white cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
         {/* Crash / Interrupted Session Recovery Prompt */}
         {recoverySnapshot && (
           <div className="bg-[#FFFBEB] border border-[#FCD34D] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs shadow-2xs">
@@ -2947,6 +3010,36 @@ export default function App() {
               </button>
             )}
           </div>
+
+          {/* Operator Quick Utilities: Earnings Ledger & Deadline Radar */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setLedgerOpen(true)}
+              className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <IndianRupee className="w-3.5 h-3.5 text-[#059669]" />
+                <span>{t.ledgerBtn}</span>
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] text-[10px] font-extrabold">
+                ₹{summarizeLedger(ledgerEntries).todayTotal}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRadarOpen(true)}
+              className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CalendarClock className="w-3.5 h-3.5 text-[#0284C7]" />
+                <span>{t.radarBtn}</span>
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[10px] font-extrabold">
+                {customDeadlines.length > 0 ? `${customDeadlines.length} saved` : 'Portals'}
+              </span>
+            </button>
+          </div>
         </div>
       </main>
 
@@ -3026,6 +3119,20 @@ export default function App() {
           setProNotice('');
         }}
         notice={proNotice}
+        lang={lang}
+      />
+      <OperatorLedgerModal
+        open={ledgerOpen}
+        onClose={() => setLedgerOpen(false)}
+        entries={ledgerEntries}
+        setEntries={setLedgerEntries}
+        lang={lang}
+      />
+      <DeadlineRadarModal
+        open={radarOpen}
+        onClose={() => setRadarOpen(false)}
+        customDeadlines={customDeadlines}
+        setCustomDeadlines={setCustomDeadlines}
         lang={lang}
       />
       <CardCropModal

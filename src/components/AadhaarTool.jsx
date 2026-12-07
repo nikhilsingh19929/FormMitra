@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors, ExternalLink, Target, MessageSquare, Download, Printer, FileSpreadsheet, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { confirmDisplayedFields } from '../utils/documentReader';
 import { splitPersonNameParts } from '../utils/aadhaarOcr';
-import { buildBusinessExportPayload, exportReportToCsv } from '../utils/docPipeline';
+import { buildBusinessExportPayload, buildCrossDocumentComparison, exportReportToCsv } from '../utils/docPipeline';
 import { HOUSEHOLD_ROLES, PORTAL_WORKFLOWS, buildMissingDocsWhatsAppReply } from '../core/customerPacket';
 import { AadhaarCandyIcon } from './AppIcons';
 
@@ -558,6 +558,45 @@ export default function AadhaarTool({
                 )}
               </div>
             )}
+
+            {/* Cross-Document Consistency Matrix (Aadhaar vs PAN vs Marksheet) */}
+            {perEntryDocs.length >= 2 && (() => {
+              const cmp = buildCrossDocumentComparison(perEntryDocs);
+              if (!cmp.rows.length) return null;
+              return (
+                <div
+                  className={`rounded-2xl border p-3 space-y-1.5 ${
+                    cmp.hasMismatch
+                      ? 'bg-[#FFF1F2] border-[#FECDD3]'
+                      : cmp.hasWarning
+                        ? 'bg-[#FFFBEB] border-[#FCD34D]'
+                        : 'bg-[#ECFDF5]/70 border-[#A7F3D0]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wide text-[#0F172A]">
+                    <span>{lang === 'hi' ? 'दस्तावेज़ मिलान (आधार / पैन / मार्कशीट)' : 'Cross-Document Check (Aadhaar / PAN / Marksheet)'}</span>
+                    <span className={cmp.hasMismatch ? 'text-[#BE123C]' : cmp.hasWarning ? 'text-[#B45309]' : 'text-[#047857]'}>
+                      {cmp.hasMismatch ? (lang === 'hi' ? 'अंतर मिला' : 'Mismatch') : cmp.hasWarning ? (lang === 'hi' ? 'जांचें' : 'Verify') : (lang === 'hi' ? 'सभी मेल खाते हैं' : 'Aligned')}
+                    </span>
+                  </div>
+                  <div className="space-y-1">
+                    {cmp.rows.map((r) => (
+                      <div key={r.id} className="bg-white/80 rounded-xl px-2.5 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-1.5 border border-black/[0.04]">
+                        <span className="font-bold text-[#334155]">
+                          <span className={r.status === 'pass' ? 'text-[#059669] mr-1' : r.status === 'warn' ? 'text-[#D97706] mr-1' : 'text-[#DC2626] mr-1'}>
+                            {r.status === 'pass' ? '✓' : r.status === 'warn' ? '!' : '✕'}
+                          </span>
+                          {r.field}
+                        </span>
+                        <span className="text-[#475569] font-medium truncate max-w-full">
+                          {r.entries.map((e) => `${e.docLabel}: ${e.value}`).join(' · ')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* PAN CARD SPECIFIC FIELDS (Also shows Aadhaar/Address if merged in same packet) */}
             {docType === 'pan' && (

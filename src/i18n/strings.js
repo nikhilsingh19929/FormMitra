@@ -30,6 +30,10 @@ export const STRINGS = {
     downloadApkBtn: 'Download Android App (.apk)',
     mobileAppHint: 'Android App: Floating FM button & 1-click portal autofill (minimal internet-only permission).',
     extActiveBadge: 'Extension Connected',
+    voiceBtn: 'Voice (HI)',
+    voiceListening: 'Listening...',
+    ledgerBtn: 'Earnings Ledger',
+    radarBtn: 'Deadline Radar',
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'Upload / Drop Files',
@@ -350,6 +354,10 @@ export const STRINGS = {
     downloadApkBtn: 'Android ऐप डाउनलोड (.apk)',
     mobileAppHint: 'Android ऐप: फ्लोटिंग FM बटन और 1-क्लिक फॉर्म भरने की सुविधा (न्यूनतम अनुमति के साथ)।',
     extActiveBadge: 'एक्सटेंशन जुड़ा हुआ है',
+    voiceBtn: 'बोलकर चलाएं',
+    voiceListening: 'सुन रहा है...',
+    ledgerBtn: 'कमाई खाता',
+    radarBtn: 'डेडलाइन रडार',
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'फाइल / फोटो डालें',

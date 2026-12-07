@@ -1,5 +1,5 @@
 import React from 'react';
-import { Trash2, ShieldCheck, PauseCircle, PlayCircle } from 'lucide-react';
+import { Trash2, ShieldCheck, PauseCircle, PlayCircle, Mic } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
 
 export default function HeaderBar({
@@ -12,6 +12,9 @@ export default function HeaderBar({
   parkedList = [],
   onParkCurrent,
   onResumeParked,
+  voiceSupported = false,
+  voiceListening = false,
+  onVoiceToggle = null,
 }) {
   return (
     <header className="bg-white/90 backdrop-blur-xl border-b border-black/[0.06] sticky top-0 z-30">
@@ -68,6 +71,22 @@ export default function HeaderBar({
             >
               <PlayCircle className="w-3.5 h-3.5" />
               <span>{t.resumeCustomer} ({parkedList.length})</span>
+            </button>
+          )}
+
+          {voiceSupported && onVoiceToggle && (
+            <button
+              type="button"
+              onClick={onVoiceToggle}
+              title={t.voiceBtn}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-[11px] font-bold transition-all cursor-pointer ${
+                voiceListening
+                  ? 'bg-[#DC2626] text-white animate-pulse'
+                  : 'bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A]'
+              }`}
+            >
+              <Mic className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">{voiceListening ? t.voiceListening : t.voiceBtn}</span>
             </button>
           )}
 
