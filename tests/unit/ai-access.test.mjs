@@ -38,7 +38,8 @@ function makeMockRedisFetch() {
       if (!m) result = [];
       else {
         const sorted = [...m.entries()].sort((a, b) => b[1] - a[1]).map(([k]) => k);
-        result = sorted.slice(Number(cmd[2]), Number(cmd[3]) + 1);
+        const start = Number(cmd[2]), stop = Number(cmd[3]);
+        result = sorted.slice(start, stop < 0 ? undefined : stop + 1);
       }
     } else if (op === 'DECR') {
       const next = Number(kv.get(cmd[1]) || 0) - 1;
