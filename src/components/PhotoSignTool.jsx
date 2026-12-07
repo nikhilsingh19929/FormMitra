@@ -36,6 +36,7 @@ export default function PhotoSignTool({
   customSpec,
   setCustomSpec,
   onPreparedFiles,
+  onBusyChange = () => {},
 }) {
   const [addDate, setAddDate] = useState(false);
   const [dateText, setDateText] = useState(() => {
@@ -56,6 +57,10 @@ export default function PhotoSignTool({
   const [photoResult, setPhotoResult] = useState(null);
   const [signResult, setSignResult] = useState(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    onBusyChange(Boolean(busy));
+    return () => onBusyChange(false);
+  }, [busy, onBusyChange]);
   const [cropMode, setCropMode] = useState(null); // 'photo' | 'sign' | null
 
   const photoInputRef = useRef(null);
