@@ -191,28 +191,89 @@ export async function renderPdfToCanvases(file, password = '', scale = 2.5, limi
 
 /**
  * Loads an Image File into an HTMLCanvasElement.
+ *
+ * Prefer createImageBitmap's decode-time resize so large phone photos do not
+ * need to be fully decoded into memory before being scaled down. Keep the
+ * Image/object-URL path as a compatibility fallback for older browsers.
  */
-export function loadImageFileToCanvas(file, maxDimension = 2600) {
+export async function loadImageFileToCanvas(file, maxDimension = 2600) {
+  const limit = Number.isFinite(maxDimension) && maxDimension > 0
+    ? Math.floor(maxDimension)
+    : 2600;
+
+  const createCanvas = (width, height) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Unable to create image canvas');
+    return { canvas, ctx };
+  };
+
+  // Modern browsers can downsample during decode, reducing peak memory use.
+  if (typeof createImageBitmap === 'function') {
+    let bitmap;
+    try {
+      bitmap = await createImageBitmap(file);
+      const sourceWidth = bitmap.width;
+      const sourceHeight = bitmap.height;
+      const ratio = Math.min(1, limit / Math.max(sourceWidth, sourceHeight));
+      const width = Math.max(1, Math.round(sourceWidth * ratio));
+      const height = Math.max(1, Math.round(sourceHeight * ratio));
+
+      // If the initial decode is already small, use it directly. For large
+      // images, request a resized bitmap and release the original immediately.
+      if (ratio < 1) {
+        const resized = await createImageBitmap(file, {
+          resizeWidth: width,
+          resizeHeight: height,
+          resizeQuality: 'high',
+        });
+        if (resized.width <= limit && resized.height <= limit) {
+          bitmap.close();
+          bitmap = resized;
+        } else {
+          resized.close();
+        }
+      }
+
+      const { canvas, ctx } = createCanvas(
+        Math.min(width, bitmap.width),
+        Math.min(height, bitmap.height)
+      );
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    } catch (error) {
+      // Fall through to the broadly supported Image path if bitmap decoding
+      // or resize options are unavailable in this browser.
+    } finally {
+      bitmap?.close?.();
+    }
+  }
+
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(file);
     const img = new Image();
+    const cleanup = () => URL.revokeObjectURL(url);
     img.onload = () => {
-      let { width, height } = img;
-      if (width > maxDimension || height > maxDimension) {
-        const ratio = Math.min(maxDimension / width, maxDimension / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
+      try {
+        let { width, height } = img;
+        if (width > limit || height > limit) {
+          const ratio = Math.min(limit / width, limit / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const { canvas, ctx } = createCanvas(width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        cleanup();
+        resolve(canvas);
+      } catch (error) {
+        cleanup();
+        reject(error);
       }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      ctx.drawImage(img, 0, 0, width, height);
-      URL.revokeObjectURL(url);
-      resolve(canvas);
     };
     img.onerror = () => {
-      URL.revokeObjectURL(url);
+      cleanup();
       reject(new Error(`Failed to load image: ${file.name}`));
     };
     img.src = url;
