@@ -146,7 +146,11 @@ export async function verifyProKey(accessKey, env = process.env, fetchImpl = fet
     const rec = await getRedisProRecord(idHash, env, fetchImpl);
     if (rec) rec.usedScans = await getProUsedScans(idHash, rec, env, fetchImpl);
     const verdict = evaluateProRecord(rec);
-    if (!verdict.ok) return verdict;
+    if (!verdict.ok) {
+      return rec
+        ? { ...verdict, usedScans: Number(rec.usedScans || 0), maxScans: rec.maxScans ?? null }
+        : verdict;
+    }
     return {
       ok: true,
       pro: true,
