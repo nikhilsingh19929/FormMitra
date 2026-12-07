@@ -74,6 +74,7 @@ const UNIFIED_PROMPT = [
 ].join('\n');
 
 import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
+import { reserveAiAccess, releaseAiReservation } from './ai-access.mjs';
 
 const OPENAI_COMPAT = {
   openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-nano', jsonMode: true },
@@ -676,10 +677,19 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
     return { status: 400, headers, json: { error: 'Invalid image' } };
   }
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests' } };
-
-  const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
-  if (!result.ok) return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
-  return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data } };
+  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env);
+  if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
+  try {
+    const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
+    if (!result.ok) {
+      await releaseAiReservation(access, env);
+      return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
+    }
+    return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data, remaining: access.remaining } };
+  } catch (error) {
+    await releaseAiReservation(access, env);
+    throw error;
+  }
 }
 
 /** POST /api/read-document  { images: ["data:image/jpeg;base64,..", ...up to 4] } -> document JSON (or { error }). */
@@ -697,14 +707,19 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
     : null;
   if (!parsed) return { status: 400, headers, json: { error: 'Send one to four document images.' } };
   if (rateLimited(ip || 'unknown', env)) return { status: 429, headers, json: { error: 'Too many requests. Local reading will be used.' } };
-
-  if (body?.mode === 'auto') {
-    const result = await readUnifiedWithRotation(parsed, env, fetchImpl);
-    if (!result.ok) return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
-    return { status: 200, headers, json: { ...result.data, provider: result.provider } };
+  const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env);
+  if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
+  try {
+    const result = body?.mode === 'auto'
+      ? await readUnifiedWithRotation(parsed, env, fetchImpl)
+      : await readDocumentWithRotation(parsed, env, fetchImpl);
+    if (!result.ok) {
+      await releaseAiReservation(access, env);
+      return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
+    }
+    return { status: 200, headers, json: { ...result.data, provider: result.provider, remaining: access.remaining } };
+  } catch (error) {
+    await releaseAiReservation(access, env);
+    throw error;
   }
-
-  const result = await readDocumentWithRotation(parsed, env, fetchImpl);
-  if (!result.ok) return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
-  return { status: 200, headers, json: { ...result.data, provider: result.provider } };
 }
