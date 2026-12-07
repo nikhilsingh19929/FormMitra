@@ -93,7 +93,7 @@ export default function ProModal({ open, onClose, lang = 'en' }) {
             {isHi ? 'फ्री में जारी रखें' : 'Continue Free'}
           </button>
           <a
-            href="https://wa.me/?text=Hi%2C%20I%20use%20FormMitra%20and%20want%20early%20access%20to%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."
+            href="https://wa.me/971502384197?text=Hi%2C%20I%20use%20FormMitra%20and%20want%20early%20access%20to%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."
             target="_blank"
             rel="noreferrer"
             className="flex-1 py-2.5 px-3 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
