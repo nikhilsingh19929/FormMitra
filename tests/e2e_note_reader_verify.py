@@ -67,6 +67,14 @@ try:
             assert page.get_by_role("button", name="Page 2: ocr").count() == 1
             title = page.get_by_placeholder("No heading found - type one")
             title.fill("Retained customer edit")
+            page.get_by_role("button", name="Remove row 1").click()
+            expect(page.get_by_text("Table Rows (1)", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Undo", exact=True).click()
+            expect(page.get_by_text("Table Rows (2)", exact=True)).to_be_visible()
+            page.get_by_role("button", name="Reset to Raw OCR", exact=True).click()
+            expect(page.get_by_placeholder("No heading found - type one")).not_to_have_value("Retained customer edit")
+            page.get_by_role("button", name="Undo", exact=True).click()
+            expect(page.get_by_placeholder("No heading found - type one")).to_have_value("Retained customer edit")
             page.get_by_role("button", name="Editable Word", exact=True).click()
             page.get_by_role("button", name="Photo & Sign").click()
             page.wait_for_timeout(700)
@@ -90,7 +98,10 @@ try:
             record(f"{'Mobile' if mobile else 'Desktop'}: two-page API read, reload defaults, saved edits/cache, fresh retry, XLSX/DOCX export")
 
             # A decoding failure must show its reason without relying on hover.
-            page.get_by_role("button", name=re.compile(r"^Clear(?: & Next)?$")).click()
+            clear_button = page.get_by_role("button", name=re.compile(r"^Clear(?: & Next)?$"))
+            clear_button.click()
+            expect(page.get_by_role("button", name="Tap again to erase")).to_be_visible()
+            page.get_by_role("button", name="Tap again to erase").click()
             page.get_by_role("button", name=re.compile("Note.*Excel")).first.click()
             page.locator("input[type='file'][multiple]").first.set_input_files({"name": "broken.png", "mimeType": "image/png", "buffer": b"invalid image data"})
             alert = page.get_by_role("alert")
