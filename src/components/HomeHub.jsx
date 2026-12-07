@@ -57,6 +57,7 @@ export default function WorkspaceTop({
       activeBorder: 'ring-2 ring-[#0284C7] bg-[#F0F9FF]',
       badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
     },
+
     {
       id: 'scanner',
       title: t.cardScannerTitle || 'WA Scan',
@@ -157,22 +158,22 @@ export default function WorkspaceTop({
             <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
           </button>
         </div>
-        <p className="text-xs sm:text-xs text-center font-medium text-[#64748B]">{t.quickPasteHint}</p>
+        <p className="text-[10px] sm:text-[11px] text-center font-medium text-[#64748B]">{t.quickPasteHint}</p>
 
         {/* Persistent Customer File Tray */}
         {customerFiles.length > 0 && (
           <div className="pt-2 border-t border-black/[0.06]">
             <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-extrabold uppercase tracking-wider text-[#475569]">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
                 {t.trayLabel} ({customerFiles.length})
               </span>
               <div className="flex items-center gap-3">
                 <button type="button" disabled={isBusy} onClick={handleCameraClick}
-                  className="text-xs font-bold text-[#D97706] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
+                  className="text-[11px] font-bold text-[#D97706] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
                   <Camera className="w-3 h-3" /> {t.quickNextPageBtn || 'Add next page'}
                 </button>
                 <button type="button" disabled={isBusy} onClick={openFilePicker}
-                  className="text-xs font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
+                  className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
                   <Plus className="w-3 h-3" /> {t.addMoreFiles}
                 </button>
               </div>
@@ -200,9 +201,9 @@ export default function WorkspaceTop({
                       onRemoveFile(item.id);
                     }}
                     aria-label={`Remove ${item.name}`}
-                    className="absolute -top-2 -right-2 z-10 w-11 h-11 rounded-full shadow-md bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
+                    className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
                   >
-                    <X className="w-4 h-4" />
+                    <X className="w-2.5 h-2.5" />
                   </button>
                   {onCropFile && activeTool === 'aadhaar' && (
                     <button
@@ -213,7 +214,7 @@ export default function WorkspaceTop({
                       }}
                       aria-label={`Crop ${item.name}`}
                       title={t.adjustCropBtn || 'Crop'}
-                      className="absolute -top-2 -left-2 z-10 w-11 h-11 rounded-full shadow-md bg-[#0284C7] text-white flex items-center justify-center cursor-pointer shadow-xs"
+                      className="absolute -top-1.5 -left-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white flex items-center justify-center cursor-pointer shadow-xs"
                     >
                       <Scissors className="w-2.5 h-2.5" />
                     </button>
@@ -225,7 +226,7 @@ export default function WorkspaceTop({
                       <FileText className="w-5 h-5" />
                     </div>
                   )}
-                  <span className="text-xs font-bold text-[#334155] truncate w-full text-center mt-1">
+                  <span className="text-[9px] font-bold text-[#334155] truncate w-full text-center mt-1">
                     {item.name}
                   </span>
                 </div>
@@ -237,7 +238,7 @@ export default function WorkspaceTop({
       </div>
 
       {/* Quick Action Switcher (Always visible so operator never leaves workspace!) */}
-      <div className="flex gap-2 overflow-x-auto pb-2 snap-x snap-mandatory sm:grid sm:grid-cols-3 sm:overflow-visible lg:grid-cols-6">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
         {actions.map((act) => {
           const IconComp = act.IconComp;
           const isActive = activeTool === act.id;
@@ -246,7 +247,7 @@ export default function WorkspaceTop({
               key={act.id}
               type="button"
               onClick={() => onSelectAction(act.id)}
-              className={`min-w-[190px] sm:min-w-0 min-h-[76px] snap-start text-left rounded-2xl border border-black/[0.06] p-3 transition-all cursor-pointer flex items-center gap-2 active:scale-[0.98] focus-visible:outline-offset-2 ${
+              className={`text-left rounded-2xl border border-black/[0.06] p-2.5 transition-all cursor-pointer flex items-center gap-2 active:scale-95 ${
                 isActive
                   ? act.activeBorder + ' shadow-sm'
                   : 'bg-white/90 hover:bg-white shadow-2xs'
@@ -254,7 +255,7 @@ export default function WorkspaceTop({
             >
               <IconComp className="w-9 h-9 shrink-0 drop-shadow-2xs" />
               <div className="min-w-0">
-                <span className={`inline-block px-1.5 py-0.5 rounded-full text-xs font-extrabold ${act.badgeStyle}`}>
+                <span className={`inline-block px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${act.badgeStyle}`}>
                   {act.badge}
                 </span>
                 <div className="text-xs font-extrabold text-[#0F172A] mt-0.5 truncate leading-tight">
