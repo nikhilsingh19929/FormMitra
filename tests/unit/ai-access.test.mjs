@@ -23,7 +23,7 @@ function makeMockRedisFetch() {
       kv.set(cmd[1], cmd[2]);
       result = 'OK';
     } else if (op === 'DEL') {
-      result = kv.delete(cmd[1]) ? 1 : 0;
+      result = cmd.slice(1).reduce((count, key) => count + (kv.delete(key) ? 1 : 0), 0);
     } else if (op === 'ZADD') {
       const setName = cmd[1];
       const score = Number(cmd[2]);
