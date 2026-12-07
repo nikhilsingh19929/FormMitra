@@ -40,8 +40,10 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env)
   if (typeof trialId !== 'string' || !/^[a-f0-9-]{32,64}$/i.test(trialId)) {
     return { allowed: false, status: 400, error: 'A valid anonymous trial ID is required.' };
   }
+  // Preserve the existing AI experience until the operator connects Redis.
+  // Trial enforcement becomes active automatically as soon as both Redis values are set.
   if (!env.UPSTASH_REDIS_REST_URL || !env.UPSTASH_REDIS_REST_TOKEN) {
-    return { allowed: false, status: 503, error: 'AI trial service is not configured yet. Please try again later.' };
+    return { allowed: true, pro: false, legacy: true, reservation: null, remaining: null };
   }
   const id = createHash('sha256').update(trialId).digest('hex');
   const key = `formmitra:ai-trial:${id}`;
