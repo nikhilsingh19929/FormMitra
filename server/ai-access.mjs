@@ -9,7 +9,7 @@ const TRIAL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5;
 const PRO_INDEX_KEY = 'formmitra:pro:index';
 const ADMIN_FAIL_LIMIT = 10;
 const ADMIN_LOCK_WINDOW_MS = 15 * 60 * 1000;
-const adminFailsByIp = new Map();
+const ADMIN_LOCK_WINDOW_SECONDS = Math.ceil(ADMIN_LOCK_WINDOW_MS / 1000);
 
 function safeEqual(a, b) {
   const aa = Buffer.from(String(a ?? ''));
@@ -35,6 +35,43 @@ function hashKey(code) {
 function proRedisKey(idHash) {
   return `formmitra:pro:key:${idHash}`;
 }
+function proUsageRedisKey(idHash) { return `formmitra:pro:usage:${idHash}`; }
+async function getProUsedScans(idHash, rec, env, fetchImpl = fetch) {
+  const raw = await redisCommand(env, ['GET', proUsageRedisKey(idHash)], fetchImpl);
+  return raw == null ? Number(rec?.usedScans || 0) : Math.max(0, Number(raw) || 0);
+}
+const RESERVE_PRO_SCAN_SCRIPT = `
+local raw = redis.call('GET', KEYS[2])
+if not raw then return -2 end
+local rec = cjson.decode(raw)
+if rec.active == false then return -3 end
+local expiresAt = rec.expiresAt
+if expiresAt and expiresAt ~= cjson.null and tonumber(expiresAt) and tonumber(ARGV[1]) > tonumber(expiresAt) then return -4 end
+local stored = redis.call('GET', KEYS[1])
+local used = tonumber(stored)
+if not used then used = tonumber(rec.usedScans or 0) or 0; redis.call('SET', KEYS[1], tostring(used)); end
+local maxScans = rec.maxScans
+if maxScans and maxScans ~= cjson.null and tonumber(maxScans) and used >= tonumber(maxScans) then return -1 end
+used = used + 1
+rec.usedScans = used
+rec.lastUsedAt = tonumber(ARGV[1])
+redis.call('SET', KEYS[1], tostring(used))
+redis.call('SET', KEYS[2], cjson.encode(rec))
+return used
+`;
+const RELEASE_PRO_SCAN_SCRIPT = `
+local raw = redis.call('GET', KEYS[2])
+if not raw then redis.call('DEL', KEYS[1]); return 0 end
+local rec = cjson.decode(raw)
+local stored = redis.call('GET', KEYS[1])
+local used = tonumber(stored)
+if not used then used = tonumber(rec.usedScans or 0) or 0 end
+if used > 0 then used = used - 1 end
+rec.usedScans = used
+redis.call('SET', KEYS[1], tostring(used))
+redis.call('SET', KEYS[2], cjson.encode(rec))
+return used
+`;
 
 function maskProCode(code) {
   if (code.length <= 8) return `${code.slice(0, 2)}****`;
@@ -97,7 +134,9 @@ export async function verifyProKey(accessKey, env = process.env, fetchImpl = fet
     return { ok: false, error: 'Key verification requires Redis configuration.' };
   }
   try {
-    const rec = await getRedisProRecord(hashKey(clean), env, fetchImpl);
+    const idHash = hashKey(clean);
+    const rec = await getRedisProRecord(idHash, env, fetchImpl);
+    if (rec) rec.usedScans = await getProUsedScans(idHash, rec, env, fetchImpl);
     const verdict = evaluateProRecord(rec);
     if (!verdict.ok) return verdict;
     return {
@@ -120,8 +159,11 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env,
   }
 
   const redis = getRedisConfig(env);
-  // Preserve existing AI flow & unit tests when Redis is not configured.
+  // Keep the legacy development/test flow, but never allow unmetered AI in production.
   if (!redis.configured) {
+    if (env.NODE_ENV === 'production' || env.VERCEL_ENV === 'production') {
+      return { allowed: false, status: 503, error: 'AI access storage is not configured.' };
+    }
     return { allowed: true, pro: false, legacy: true, reservation: null, remaining: null };
   }
 
@@ -132,13 +174,14 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env,
     try {
       const idHash = hashKey(cleanKey);
       const rec = await getRedisProRecord(idHash, env, fetchImpl);
+      if (!rec) return { allowed: false, status: 402, error: 'Invalid Pro access key.' };
+      rec.usedScans = await getProUsedScans(idHash, rec, env, fetchImpl);
       const verdict = evaluateProRecord(rec);
-      if (!verdict.ok) {
-        return { allowed: false, status: 402, error: verdict.error };
-      }
-      const nextUsed = Number(rec.usedScans || 0) + 1;
-      const updated = { ...rec, usedScans: nextUsed, lastUsedAt: Date.now() };
-      await redisCommand(env, ['SET', proRedisKey(idHash), JSON.stringify(updated)], fetchImpl);
+      if (!verdict.ok) return { allowed: false, status: 402, error: verdict.error };
+      const nextUsed = Number(await redisCommand(env, ['EVAL', RESERVE_PRO_SCAN_SCRIPT, '2',
+        proUsageRedisKey(idHash), proRedisKey(idHash), String(Date.now())], fetchImpl));
+      if (nextUsed === -1) return { allowed: false, status: 402, error: 'This Pro access key scan quota has been reached.' };
+      if (nextUsed < 0) return { allowed: false, status: 402, error: 'This Pro access key is no longer valid.' };
       const remaining = rec.maxScans != null ? Math.max(0, Number(rec.maxScans) - nextUsed) : null;
       return { allowed: true, pro: true, reservation: null, proKeyHash: idHash, remaining };
     } catch {
@@ -170,10 +213,8 @@ export async function releaseAiReservation(access, env = process.env, fetchImpl 
       return;
     }
     if (access.proKeyHash) {
-      const rec = await getRedisProRecord(access.proKeyHash, env, fetchImpl);
-      if (rec && Number(rec.usedScans || 0) > 0) {
-        await redisCommand(env, ['SET', proRedisKey(access.proKeyHash), JSON.stringify({ ...rec, usedScans: Number(rec.usedScans) - 1 })], fetchImpl);
-      }
+      await redisCommand(env, ['EVAL', RELEASE_PRO_SCAN_SCRIPT, '2',
+        proUsageRedisKey(access.proKeyHash), proRedisKey(access.proKeyHash)], fetchImpl);
     }
   } catch {
     // Keep the reservation rather than risk allowing free usage beyond the cap.
@@ -189,30 +230,37 @@ function generateReadableProCode() {
   return `FM-PRO-${part1}-${part2}`;
 }
 
-function adminRateBlocked(ip, env, now = Date.now()) {
-  const key = ip || 'unknown';
-  const row = adminFailsByIp.get(key);
-  if (!row) return false;
-  if (now - row.firstAt > ADMIN_LOCK_WINDOW_MS) {
-    adminFailsByIp.delete(key);
-    return false;
-  }
-  const limit = Number(env.FM_ADMIN_FAIL_LIMIT || ADMIN_FAIL_LIMIT);
-  return row.count >= limit;
+function adminRateKey(ip) {
+  const fingerprint = createHash('sha256').update(String(ip || 'unknown')).digest('hex');
+  return `formmitra:admin:login-fails:${fingerprint}`;
 }
-
-function recordAdminFail(ip, now = Date.now()) {
-  const key = ip || 'unknown';
-  const prev = adminFailsByIp.get(key);
-  if (!prev || now - prev.firstAt > ADMIN_LOCK_WINDOW_MS) {
-    adminFailsByIp.set(key, { count: 1, firstAt: now });
-  } else {
-    prev.count += 1;
-  }
+async function adminRateBlocked(ip, env, fetchImpl = fetch) {
+  const raw = await redisCommand(env, ['GET', adminRateKey(ip)], fetchImpl);
+  return Number(raw || 0) >= Number(env.FM_ADMIN_FAIL_LIMIT || ADMIN_FAIL_LIMIT);
 }
+async function recordAdminFail(ip, env, fetchImpl = fetch) {
+  const script = "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; return n";
+  return Number(await redisCommand(env, ['EVAL', script, '1', adminRateKey(ip), String(ADMIN_LOCK_WINDOW_SECONDS)], fetchImpl));
+}
+// Kept as a no-op for backwards compatibility; rate-limit state now lives in Redis.
+export function resetAdminAuthState() {}
 
-export function resetAdminAuthState() {
-  adminFailsByIp.clear();
+// One-time migration: existing Redis keys are already addressed by their code hash.
+async function migrateLegacyPlaintextKeys(env, fetchImpl = fetch) {
+  const markerKey = 'formmitra:pro:migration:plaintext-v1';
+  if (await redisCommand(env, ['GET', markerKey], fetchImpl) === '1') return 0;
+  const ids = await redisCommand(env, ['ZREVRANGE', PRO_INDEX_KEY, '0', '-1'], fetchImpl);
+  let migrated = 0;
+  for (const idHash of (Array.isArray(ids) ? ids : [])) {
+    const rec = await getRedisProRecord(idHash, env, fetchImpl);
+    if (!rec || typeof rec.code !== 'string') continue;
+    const { code, ...safeRecord } = rec;
+    if (!safeRecord.codeMasked) safeRecord.codeMasked = maskProCode(code);
+    await redisCommand(env, ['SET', proRedisKey(idHash), JSON.stringify(safeRecord)], fetchImpl);
+    migrated += 1;
+  }
+  await redisCommand(env, ['SET', markerKey, '1'], fetchImpl);
+  return migrated;
 }
 
 export async function handleAdminKeys(
@@ -246,32 +294,33 @@ export async function handleAdminKeys(
     };
   }
 
-  if (adminRateBlocked(ip, env)) {
-    return { status: 429, headers, json: { error: 'Too many failed login attempts. Try again in 15 minutes.' } };
+  const redis = getRedisConfig(env);
+  if (!redis.configured) {
+    return { status: 503, headers, json: { error: 'Redis is not connected (UPSTASH_REDIS_REST_URL / KV_REST_API_URL missing).' } };
   }
-
+  try {
+    if (await adminRateBlocked(ip, env, fetchImpl)) {
+      return { status: 429, headers, json: { error: 'Too many failed login attempts. Try again in 15 minutes.' } };
+    }
+  } catch {
+    return { status: 503, headers, json: { error: 'Admin login protection is temporarily unavailable.' } };
+  }
   const providedSecret = String(
     reqHeaders['x-admin-secret'] || reqHeaders['X-Admin-Secret'] || body?.adminSecret || ''
   );
   if (!safeEqual(providedSecret, expectedSecret)) {
-    recordAdminFail(ip);
+    try { await recordAdminFail(ip, env, fetchImpl); }
+    catch { return { status: 503, headers, json: { error: 'Admin login protection is temporarily unavailable.' } }; }
     return { status: 401, headers, json: { error: 'Incorrect admin password.' } };
   }
-  adminFailsByIp.delete(ip || 'unknown');
-
-  const redis = getRedisConfig(env);
-  if (!redis.configured) {
-    return {
-      status: 503,
-      headers,
-      json: { error: 'Redis is not connected (UPSTASH_REDIS_REST_URL / KV_REST_API_URL missing).' },
-    };
-  }
+  try { await redisCommand(env, ['DEL', adminRateKey(ip)], fetchImpl); }
+  catch { return { status: 503, headers, json: { error: 'Admin login protection is temporarily unavailable.' } }; }
 
   const action = String(body?.action || 'list');
   const now = Date.now();
 
   if (action === 'list') {
+    await migrateLegacyPlaintextKeys(env, fetchImpl);
     const ids = (await redisCommand(env, ['ZREVRANGE', PRO_INDEX_KEY, '0', '199'], fetchImpl)) || [];
     const items = [];
     const rawItems = await Promise.all(
@@ -307,7 +356,6 @@ export async function handleAdminKeys(
 
     const record = {
       id: idHash,
-      code,
       codeMasked: maskProCode(code),
       label,
       active: true,
@@ -319,7 +367,7 @@ export async function handleAdminKeys(
     };
     await redisCommand(env, ['SET', proRedisKey(idHash), JSON.stringify(record)], fetchImpl);
     await redisCommand(env, ['ZADD', PRO_INDEX_KEY, String(now), idHash], fetchImpl);
-    return { status: 200, headers, json: { ok: true, item: record } };
+    return { status: 200, headers, json: { ok: true, item: { ...record, code } } };
   }
 
   if (action === 'toggle') {
