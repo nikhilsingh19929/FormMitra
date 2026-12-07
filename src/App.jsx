@@ -238,6 +238,8 @@ export default function App() {
 
   // Per-customer state (wiped cleanly on Next Customer)
   const [customerFiles, setCustomerFiles] = useState([]); // { id, file, name, isPdf, previewUrl, password }
+  const [trayUndo, setTrayUndo] = useState(null);
+  const trayUndoTimerRef = useRef(null);
   // Always-current mirrors of state. Uploads are async (hashing), so reading state captured at the start of
   // an upload lost files when two uploads overlapped. Intakes are also queued one at a time.
   const customerFilesRef = useRef([]);
@@ -1027,14 +1029,59 @@ export default function App() {
   const handleRemoveFile = (id) => {
     const liveTray = customerFilesRef.current;
     const target = liveTray.find((f) => f.id === id);
-    if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+    if (!target) return;
+    if (trayUndoTimerRef.current) clearTimeout(trayUndoTimerRef.current);
+    if (trayUndo?.file?.previewUrl && !liveTray.some((f) => f.id === trayUndo.file.id)) {
+      URL.revokeObjectURL(trayUndo.file.previewUrl);
+    }
+    const cacheEntry = (map, key = id) => ({ present: map.has(key), value: map.get(key) });
+    const snapshot = {
+      file: target,
+      index: liveTray.findIndex((f) => f.id === id),
+      selected: selectedFileIdsRef.current.includes(id),
+      local: cacheEntry(localFileCacheRef.current),
+      reader: cacheEntry(readerCacheRef.current),
+      unified: cacheEntry(unifiedCacheRef.current),
+      classification: cacheEntry(classificationCacheRef.current),
+      contentClassification: target.contentHash ? cacheEntry(classificationCacheRef.current, target.contentHash) : null,
+      precomputed: precomputedNoteByEntryRef.current[id],
+      hadPrecomputed: Object.prototype.hasOwnProperty.call(precomputedNoteByEntryRef.current, id),
+      cropped: cacheEntry(croppedFilesRef.current),
+      rectified: cacheEntry(rectifiedFilesRef.current),
+      croppedIds: [...croppedFileIds],
+      aadhaarState,
+      perEntryDocs,
+      pwdPrompt,
+      routeNotice,
+      detectedKindInfo,
+      mixedBatchInfo,
+      noteEditsByDocKey,
+      roleAssignments,
+      formFields,
+      activeBatchId,
+      wasAadhaarActive: activeTool === 'aadhaar',
+    };
+    setTrayUndo(snapshot);
+    trayUndoTimerRef.current = setTimeout(() => {
+      setTrayUndo((current) => {
+        if (current?.file?.id === id) {
+          if (current.file.previewUrl && !customerFilesRef.current.some((f) => f.id === id)) {
+            URL.revokeObjectURL(current.file.previewUrl);
+          }
+          return null;
+        }
+        return current;
+      });
+      trayUndoTimerRef.current = null;
+    }, 6000);
+
     visionAbortRef.current?.abort();
     jobIdRef.current += 1;
     localFileCacheRef.current.delete(id);
     readerCacheRef.current.delete(id);
     unifiedCacheRef.current.delete(id);
     classificationCacheRef.current.delete(id);
-    if (target?.contentHash) classificationCacheRef.current.delete(target.contentHash);
+    if (target.contentHash) classificationCacheRef.current.delete(target.contentHash);
     delete precomputedNoteByEntryRef.current[id];
     setPrecomputedNoteByEntry({ ...precomputedNoteByEntryRef.current });
     croppedFilesRef.current.delete(id);
@@ -1064,8 +1111,73 @@ export default function App() {
     }
   };
 
+  const handleUndoRemoveFile = () => {
+    const snapshot = trayUndo;
+    if (!snapshot) return;
+    if (trayUndoTimerRef.current) clearTimeout(trayUndoTimerRef.current);
+    trayUndoTimerRef.current = null;
+    const live = customerFilesRef.current;
+    if (live.some((file) => file.id === snapshot.file.id)) {
+      setTrayUndo(null);
+      return;
+    }
+    const restored = [...live];
+    restored.splice(Math.min(snapshot.index, restored.length), 0, snapshot.file);
+    customerFilesRef.current = restored;
+    setCustomerFiles(restored);
+    if (snapshot.selected) setSelectedFileIds((prev) => prev.includes(snapshot.file.id) ? prev : [...prev, snapshot.file.id]);
+    const restoreCache = (map, entry, key = snapshot.file.id) => {
+      if (entry?.present) map.set(key, entry.value);
+    };
+    restoreCache(localFileCacheRef.current, snapshot.local);
+    restoreCache(readerCacheRef.current, snapshot.reader);
+    restoreCache(unifiedCacheRef.current, snapshot.unified);
+    restoreCache(classificationCacheRef.current, snapshot.classification);
+    if (snapshot.contentClassification) restoreCache(classificationCacheRef.current, snapshot.contentClassification, snapshot.file.contentHash);
+    restoreCache(croppedFilesRef.current, snapshot.cropped);
+    restoreCache(rectifiedFilesRef.current, snapshot.rectified);
+    if (snapshot.hadPrecomputed) precomputedNoteByEntryRef.current[snapshot.file.id] = snapshot.precomputed;
+    setPrecomputedNoteByEntry({ ...precomputedNoteByEntryRef.current });
+    setCroppedFileIds(snapshot.croppedIds);
+    setAadhaarState(snapshot.aadhaarState);
+    setPerEntryDocs(snapshot.perEntryDocs);
+    setPwdPrompt(snapshot.pwdPrompt);
+    setRouteNotice(snapshot.routeNotice);
+    setDetectedKindInfo(snapshot.detectedKindInfo);
+    setMixedBatchInfo(snapshot.mixedBatchInfo);
+    setNoteEditsByDocKey(snapshot.noteEditsByDocKey);
+    setRoleAssignments(snapshot.roleAssignments);
+    setFormFields(snapshot.formFields);
+    setActiveBatchId(snapshot.activeBatchId);
+    setJob({ active: false, stage: '', progress: 0, error: '' });
+    setTrayUndo(null);
+    if (snapshot.wasAadhaarActive) runAadhaarPipeline(restored);
+  };
+
+  useEffect(() => {
+    if (!trayUndo) return undefined;
+    const id = trayUndo.file.id;
+    const timer = setTimeout(() => {
+      setTrayUndo((current) => {
+        if (current?.file?.id !== id) return current;
+        if (current.file.previewUrl && !customerFilesRef.current.some((f) => f.id === id)) {
+          URL.revokeObjectURL(current.file.previewUrl);
+        }
+        return null;
+      });
+    }, 6000);
+    trayUndoTimerRef.current = timer;
+    return () => clearTimeout(timer);
+  }, [trayUndo]);
+
+  
+
   const handleClearAll = async (deleteData = true) => {
     if (clearingCustomerRef.current) return;
+    if (trayUndoTimerRef.current) clearTimeout(trayUndoTimerRef.current);
+    trayUndoTimerRef.current = null;
+    if (trayUndo?.file?.previewUrl && !customerFilesRef.current.some((f) => f.id === trayUndo.file.id)) URL.revokeObjectURL(trayUndo.file.previewUrl);
+    setTrayUndo(null);
     clearingCustomerRef.current = true;
     setIsClearingCustomer(true);
     setCustomerStorageError('');
