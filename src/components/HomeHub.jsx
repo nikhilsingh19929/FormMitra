@@ -18,6 +18,8 @@ export default function WorkspaceTop({
   onToggleSelectFile = null,
   onUploadFiles,
   onRemoveFile,
+  trayUndo = null,
+  onUndoRemoveFile = null,
   onCropFile = null,
   onOpenCamera,
   isBusy,
@@ -236,6 +238,21 @@ export default function WorkspaceTop({
           </div>
         )}
       </div>
+
+      {trayUndo && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2" role="status">
+          <span className="min-w-0 truncate text-[11px] font-semibold text-[#1E40AF]">
+            Removed {trayUndo.file.name}. Undo available for 6 seconds.
+          </span>
+          <button
+            type="button"
+            onClick={onUndoRemoveFile}
+            className="min-h-9 shrink-0 rounded-lg border border-[#93C5FD] bg-white px-3 py-1.5 text-xs font-extrabold text-[#1D4ED8]"
+          >
+            Undo
+          </button>
+        </div>
+      )}
 
       {/* Quick Action Switcher (Always visible so operator never leaves workspace!) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
