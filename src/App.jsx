@@ -1359,7 +1359,7 @@ export default function App() {
                 token: '',
                 maxDim: 1600,
                 quality: 0.85,
-                timeoutMs: 26_000,
+                timeoutMs: 38_000,
                 forceFresh,
                 signal: controller.signal,
                 cache: readerCacheRef.current,
@@ -1513,7 +1513,7 @@ export default function App() {
                 token: '',
                 maxDim: 1600,
                 quality: 0.85,
-                timeoutMs: 26_000,
+                timeoutMs: 38_000,
                 forceFresh,
                 signal: controller.signal,
                 cache: readerCacheRef.current,
@@ -1728,6 +1728,27 @@ export default function App() {
                     precomputedOcr: ocrPass,
                   });
                   if (gate.readerNotice && docRes) docRes = { ...docRes, readerNotice: gate.readerNotice };
+                  // Even when classifyDocument accepted ID keywords from noisy OCR, upgrade photo IDs with AI vision
+                  // (unless Passport MRZ check-digits were already verified locally).
+                  if (
+                    readingMode &&
+                    !gate.usedAi &&
+                    !gate.readerNotice &&
+                    docRes &&
+                    !String(docRes.format || '').includes('MRZ (Verified')
+                  ) {
+                    try {
+                      const aiDoc = await readIdFastCached(rawCanvases.canvases);
+                      if (aiDoc) {
+                        setReaderStatus('available');
+                        docRes = aiDoc;
+                      }
+                    } catch (err) {
+                      if (err?.name === 'AbortError') throw err;
+                      setReaderStatus('unavailable');
+                      docRes = { ...docRes, readerNotice: err?.message || 'AI reader unavailable' };
+                    }
+                  }
                 }
               }
             }

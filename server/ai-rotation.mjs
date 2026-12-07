@@ -75,11 +75,11 @@ const UNIFIED_PROMPT = [
 import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
 
 const OPENAI_COMPAT = {
-  openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-mini', jsonMode: true },
-  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'qwen/qwen3.8-27b', jsonMode: true, maxImages: 3 },
-  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-3.8-flash' },
-  nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-90b-vision-instruct' },
-  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'gemma-4-31B-it' },
+  openai: { base: () => 'https://api.openai.com/v1', model: 'gpt-4.1-nano', jsonMode: true },
+  groq: { base: () => 'https://api.groq.com/openai/v1', model: 'meta-llama/llama-4-scout-17b-16e-instruct', jsonMode: true, maxImages: 3 },
+  openrouter: { base: () => 'https://openrouter.ai/api/v1', model: 'google/gemini-2.5-flash-lite' },
+  nvidia: { base: () => 'https://integrate.api.nvidia.com/v1', model: 'meta/llama-3.2-11b-vision-instruct' },
+  sambanova: { base: () => 'https://api.sambanova.ai/v1', model: 'Llama-3.2-11B-Vision-Instruct' },
   cloudflare: {
     base: (env) => `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CLOUDFLARE_ACCOUNT_ID || '')}/ai/v1`,
     model: '@cf/meta/llama-3.2-11b-vision-instruct',
@@ -96,11 +96,9 @@ const ENV_KEYS = {
   cloudflare: ['CLOUDFLARE_API_TOKENS', 'CLOUDFLARE_API_TOKEN'],
 };
 
-const DEFAULT_ORDER = 'gemini,openrouter,openai,nvidia,groq,sambanova,cloudflare';
-// Notes -> Excel / Word and unified auto-route MUST use Gemini exclusively (higher-accuracy vision).
-const NOTES_ALLOWED_PROVIDERS = new Set(['gemini']);
-// IDs & other non-note tasks MUST NOT call Gemini or expensive higher-tier providers; use fast/efficient providers only.
-const FAST_DOCUMENT_PROVIDERS = new Set(['groq', 'sambanova', 'cloudflare']);
+const DEFAULT_ORDER = 'gemini,openrouter,openai,groq,nvidia,sambanova,cloudflare';
+// Notes -> Excel / Word and unified auto-route try Gemini first, with high-accuracy OpenRouter/OpenAI fallback only.
+const NOTES_ALLOWED_PROVIDERS = new Set(['gemini', 'openrouter', 'openai']);
 const state = { cursor: 0, cooldown: new Map(), ipHits: new Map(), day: '', dayCount: 0 };
 
 export function resetRotationState() {
@@ -128,7 +126,13 @@ export function buildPool(env = process.env, allowedProviders = null) {
   return pool;
 }
 
-const MODEL_FALLBACKS = { gemini: ['gemini-3.8-flash', 'gemini-3.5-flash-lite'] };
+const MODEL_FALLBACKS = {
+  gemini: ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+  openai: ['gpt-4.1-nano', 'gpt-4o-mini', 'gpt-4.1-mini'],
+  openrouter: ['google/gemini-2.5-flash-lite', 'google/gemini-2.0-flash-exp:free', 'google/gemini-2.5-flash'],
+  nvidia: ['meta/llama-3.2-11b-vision-instruct', 'meta/llama-3.2-90b-vision-instruct'],
+  sambanova: ['Llama-3.2-11B-Vision-Instruct', 'gemma-4-31B-it'],
+};
 
 /** Models tried (in order) for one key. `<PROVIDER>_MODEL` may hold one name or a comma separated list. */
 function modelsFor(provider, env) {
@@ -265,7 +269,7 @@ async function callProvider(entry, model, task, env, fetchImpl, timeoutMs, outer
     body = {
       contents: [{ parts: [{ text: prompt }, ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } }))] }],
       // Keep Gemini's default thinking budget intact for high-accuracy handwriting/table extraction.
-      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: 8192 },
+      generationConfig: { responseMimeType: 'application/json', temperature: 0, maxOutputTokens: task.name === 'document' ? 2048 : 8192 },
     };
   } else {
     const cfg = OPENAI_COMPAT[entry.provider];
@@ -274,7 +278,7 @@ async function callProvider(entry, model, task, env, fetchImpl, timeoutMs, outer
     body = {
       model,
       temperature: 0,
-      max_tokens: entry.provider === 'openrouter' ? 2048 : 8192,
+      max_tokens: entry.provider === 'openrouter' ? (task.name === 'document' ? 1500 : 4096) : (task.name === 'document' ? 2048 : 8192),
       messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, ...images.map((im) => ({ type: 'image_url', image_url: { url: `data:${im.mime};base64,${im.data}` } }))] }],
     };
     if (cfg.jsonMode) body.response_format = { type: 'json_object' };
@@ -359,16 +363,18 @@ function hedgeTimer(ms) {
  */
 async function runWithRotation(task, env, fetchImpl) {
   const pool = buildPool(env, task.allowedProviders || null);
-  const geminiOnly = task.allowedProviders?.size === 1 && task.allowedProviders.has('gemini');
+  const geminiOnly = pool.length > 0 && pool.every((e) => e.provider === 'gemini');
   if (!pool.length) {
-    return { ok: false, status: 503, error: geminiOnly ? 'Gemini AI reader is not configured' : 'AI reader is not configured' };
+    const allowedOnlyGemini = task.allowedProviders?.size === 1 && task.allowedProviders.has('gemini');
+    return { ok: false, status: 503, error: allowedOnlyGemini ? 'Gemini AI reader is not configured' : 'AI reader is not configured' };
   }
   const mode = (env.AI_ROTATION || 'failover').toLowerCase();
   const begin = Date.now();
   const start = mode === 'failover' ? 0 : state.cursor++ % pool.length;
   const ordered = pool.map((_, i) => pool[(start + i) % pool.length]);
 
-  // Group by provider in rotation order, then try model tier 0 across all keys of that provider before tier 1.
+  // Group by provider in rotation order (honoring preferProvidersFirst when specified),
+  // then try model tier 0 across all keys of that provider before tier 1.
   const candidates = [];
   const byProvider = new Map();
   for (const entry of ordered) {
@@ -376,13 +382,19 @@ async function runWithRotation(task, env, fetchImpl) {
     if (!byProvider.has(entry.provider)) byProvider.set(entry.provider, []);
     byProvider.get(entry.provider).push(entry);
   }
-  for (const [provider, entries] of byProvider) {
+  const providerOrder = [...byProvider.keys()];
+  if (Array.isArray(task.preferProvidersFirst) && task.preferProvidersFirst.length) {
+    const rank = new Map(task.preferProvidersFirst.map((p, i) => [p, i]));
+    providerOrder.sort((a, b) => (rank.has(a) ? rank.get(a) : 999) - (rank.has(b) ? rank.get(b) : 999));
+  }
+  for (const provider of providerOrder) {
+    const entries = byProvider.get(provider);
     const models = modelsFor(provider, env);
     for (const model of models) {
       for (const entry of entries) candidates.push({ entry, model });
     }
   }
-  const defaultCap = Math.max(4, Math.min(8, candidates.length));
+  const defaultCap = Math.max(4, Math.min(12, candidates.length));
   const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || defaultCap, candidates.length));
   const hedgeMs = Number(env.AI_HEDGE_MS ?? task.hedgeMs ?? 0) || 0;
 
@@ -395,6 +407,7 @@ async function runWithRotation(task, env, fetchImpl) {
   let launched = 0;
   let attemptsUsed = 0;
   let deadModelSkips = 0;
+  let deadKeySkips = 0;
   let transientProbeUsed = false;
 
   const cooldownStateOf = ({ entry, model }) => {
@@ -503,7 +516,14 @@ async function runWithRotation(task, env, fetchImpl) {
     recordAttempt({ ...telemetryBase(r), ok: false, status: r.err.status, reason: shortReason(r.err) }, env);
     const spec = cooldownSpec(r.err);
     setCooldown(isKeyLevel(r.err) ? r.cand.entry.id : `${r.cand.entry.id}@${r.cand.model}`, spec);
-    if ([401, 402, 403].includes(r.err.status)) sawHardAuthError = true;
+    if (isKeyLevel(r.err)) {
+      if ([401, 402, 403].includes(r.err.status)) sawHardAuthError = true;
+      // Dead / unfunded keys (401/402/403) should not starve healthy providers later in the pool.
+      if (deadKeySkips < 12 && attemptsUsed > 0) {
+        deadKeySkips += 1;
+        attemptsUsed -= 1;
+      }
+    }
     if (r.err.status === 404 || r.err.status === 410) {
       // Cache dead/retired model name provider-wide and do not burn a limited attempt slot on it.
       setCooldown(`${r.cand.entry.provider}@${r.cand.model}`, spec);
@@ -594,6 +614,7 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
   return runWithRotation({
     name: 'note',
     allowedProviders: NOTES_ALLOWED_PROVIDERS,
+    preferProvidersFirst: ['gemini'],
     retryTransient: true,
     prompt: buildNotePrompt(list.length, lastSection),
     images: list,
@@ -608,13 +629,15 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
 export function readDocumentWithRotation(images, env = process.env, fetchImpl = fetch) {
   return runWithRotation({
     name: 'document',
-    allowedProviders: FAST_DOCUMENT_PROVIDERS,
+    allowedProviders: null,
+    retryTransient: true,
     prompt: DOC_PROMPT,
     images,
     parse: parseDocumentJson,
     hedgeMs: 8_000,
-    timeoutMs: 16_000,
-    deadlineMs: 42_000,
+    timeoutMs: 18_000,
+    geminiTimeoutMs: 28_000,
+    deadlineMs: 45_000,
   }, env, fetchImpl);
 }
 
@@ -622,6 +645,7 @@ export function readUnifiedWithRotation(images, env = process.env, fetchImpl = f
   return runWithRotation({
     name: 'unified',
     allowedProviders: NOTES_ALLOWED_PROVIDERS,
+    preferProvidersFirst: ['gemini'],
     retryTransient: true,
     prompt: UNIFIED_PROMPT,
     images,

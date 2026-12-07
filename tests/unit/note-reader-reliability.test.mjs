@@ -9,29 +9,28 @@ const request = { method: 'POST', origin: 'https://app.example', ip: 'test', bod
 const docRequest = { method: 'POST', origin: 'https://app.example', ip: 'test', body: { images: ['data:image/jpeg;base64,AAAA'] } };
 const env = { FORMMITRA_APP_ORIGIN: request.origin, AI_HEDGE_MS: '0' };
 
-test('document reader uses fast Groq, SambaNova, and Cloudflare defaults and never calls Gemini or OpenRouter', async () => {
+test('document reader uses lower models across all providers including Gemini and OpenRouter', async () => {
   for (const [provider, keyName, expectedModel] of [
-    ['groq', 'GROQ_API_KEY', 'qwen/qwen3.8-27b'],
-    ['sambanova', 'SAMBANOVA_API_KEY', 'gemma-4-31B-it'],
+    ['groq', 'GROQ_API_KEY', 'meta-llama/llama-4-scout-17b-16e-instruct'],
+    ['sambanova', 'SAMBANOVA_API_KEY', 'Llama-3.2-11B-Vision-Instruct'],
+    ['openrouter', 'OPENROUTER_API_KEY', 'google/gemini-2.5-flash-lite'],
+    ['openai', 'OPENAI_API_KEY', 'gpt-4.1-nano'],
+    ['nvidia', 'NVIDIA_API_KEY', 'meta/llama-3.2-11b-vision-instruct'],
     ['cloudflare', 'CLOUDFLARE_API_TOKEN', '@cf/meta/llama-3.2-11b-vision-instruct'],
   ]) {
     resetRotationState();
     const sent = [];
     const result = await handleReadDocument(docRequest, {
       ...env,
-      AI_PROVIDER_ORDER: `gemini,openrouter,${provider}`,
-      GEMINI_API_KEY: 'unused-gemini',
-      OPENROUTER_API_KEY: 'unused-openrouter',
+      AI_PROVIDER_ORDER: provider,
       CLOUDFLARE_ACCOUNT_ID: 'acc-1',
       [keyName]: 'synthetic-key',
-    }, async (url, options) => {
-      assert.equal(url.includes('generativelanguage') || url.includes('openrouter'), false);
+    }, async (_url, options) => {
       sent.push(JSON.parse(options.body));
       return docReply;
     });
     assert.equal(result.status, 200);
     assert.equal(sent[0].model, expectedModel);
-    if (provider === 'groq') assert.equal(sent[0].reasoning_effort, 'none');
   }
 });
 
@@ -52,7 +51,7 @@ test('an overloaded Gemini model can fall back to its lighter model on notes', a
   const urls = [];
   const result = await handleReadNote(request, { ...env, AI_PROVIDER_ORDER: 'gemini', GEMINI_API_KEY: 'synthetic-key' }, async (url) => {
     urls.push(url);
-    return url.includes('gemini-3.8-flash')
+    return url.includes('gemini-2.5-flash-lite')
       ? { ok: false, status: 503, headers: new Headers(), text: async () => 'Model overloaded' }
       : { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(good) }] } }] }) };
   });
@@ -75,7 +74,7 @@ for (const status of [404, 410]) {
         : docReply;
     });
     assert.equal(result.status, 200);
-    assert.deepEqual(models, ['old-retired-model', 'qwen/qwen3.8-27b']);
+    assert.deepEqual(models, ['old-retired-model', 'meta-llama/llama-4-scout-17b-16e-instruct']);
   });
 }
 

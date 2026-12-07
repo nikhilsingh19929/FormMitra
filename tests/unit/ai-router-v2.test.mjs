@@ -33,7 +33,7 @@ test('ai-router v2 succeeds on primary Gemini response and preserves zero-arithm
   assert.equal(res.data.totals.statedGrandTotal, 3400);
 });
 
-test('ai-router v2 performs 1 primary + 1 targeted cross-provider fallback on 429 rate limit for document mode (no Gemini) and keeps note mode Gemini-only', async () => {
+test('ai-router v2 performs 1 primary + 1 targeted cross-provider fallback on 429 rate limit for document mode and keeps note mode Gemini-first', async () => {
   const store = createMemoryHealthStore();
   const fetchImpl = createFakeFetch([
     { status: 429, body: { error: 'rate limit' } },
@@ -43,7 +43,7 @@ test('ai-router v2 performs 1 primary + 1 targeted cross-provider fallback on 42
     mode: 'document',
     docKind: 'marksheet',
     images: [FAKE_IMG],
-    env: createFakeRouterEnv({ SAMBANOVA_API_KEYS: 'fake-sambanova-key-1', AI_PROVIDER_ORDER: 'gemini,groq,sambanova,openrouter' }),
+    env: createFakeRouterEnv({ SAMBANOVA_API_KEYS: 'fake-sambanova-key-1', AI_PROVIDER_ORDER: 'groq,sambanova,openrouter' }),
     fetchImpl,
     healthStore: store,
   });
@@ -52,10 +52,9 @@ test('ai-router v2 performs 1 primary + 1 targeted cross-provider fallback on 42
   assert.equal(res.provider, 'sambanova');
   assert.equal(res.attemptCount, 2);
   assert.equal(res.data.kind, 'marksheet');
-  assert.equal(fetchImpl.calls.some((c) => c.url.includes('generativelanguage.googleapis.com')), false);
   assert.equal(store.isAvailable('groq#1'), false);
 
-  // Note mode MUST only call Gemini (never groq)
+  // Note mode MUST try Gemini first (never groq)
   const noteFetch = createFakeFetch([
     { status: 429, body: { error: 'rate limit' } },
     { status: 200, body: wrapGeminiPayload(SYNTHETIC_V2_NOTE_RESPONSE) },
@@ -64,7 +63,7 @@ test('ai-router v2 performs 1 primary + 1 targeted cross-provider fallback on 42
     mode: 'note',
     docKind: 'estimate',
     images: [FAKE_IMG],
-    env: createFakeRouterEnv(),
+    env: createFakeRouterEnv({ OPENROUTER_API_KEYS: '' }),
     fetchImpl: noteFetch,
     healthStore: createMemoryHealthStore(),
   });

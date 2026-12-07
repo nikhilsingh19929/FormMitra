@@ -15,11 +15,11 @@ export const PROVIDER_CAPABILITIES = Object.freeze({
 });
 
 const OPENAI_ENDPOINTS = Object.freeze({
-  openai: { url: 'https://api.openai.com/v1/chat/completions', defaultModel: 'gpt-4.1-mini' },
+  openai: { url: 'https://api.openai.com/v1/chat/completions', defaultModel: 'gpt-4.1-nano' },
   groq: { url: 'https://api.groq.com/openai/v1/chat/completions', defaultModel: 'meta-llama/llama-4-scout-17b-16e-instruct' },
-  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'google/gemini-3.8-flash' },
+  openrouter: { url: 'https://openrouter.ai/api/v1/chat/completions', defaultModel: 'google/gemini-2.5-flash-lite' },
   sambanova: { url: 'https://api.sambanova.ai/v1/chat/completions', defaultModel: 'Llama-3.2-11B-Vision-Instruct' },
-  nvidia: { url: 'https://integrate.api.nvidia.com/v1/chat/completions', defaultModel: 'meta/llama-3.2-90b-vision-instruct' },
+  nvidia: { url: 'https://integrate.api.nvidia.com/v1/chat/completions', defaultModel: 'meta/llama-3.2-11b-vision-instruct' },
 });
 
 function splitKeys(val) {
@@ -33,15 +33,18 @@ export function buildProviderPoolV2(env = process.env, opts = {}) {
   const mode = String(opts.mode || 'note').toLowerCase();
   const noteOnlyGemini = mode === 'note' || mode === 'auto';
   const defaultOrder = noteOnlyGemini
-    ? 'gemini'
-    : 'groq,sambanova,cloudflare';
+    ? 'gemini,openrouter,openai'
+    : 'gemini,openrouter,openai,groq,sambanova,nvidia,cloudflare';
   const allowedSet = noteOnlyGemini
-    ? new Set(['gemini'])
-    : new Set(['groq', 'sambanova', 'cloudflare']);
+    ? new Set(['gemini', 'openrouter', 'openai'])
+    : new Set(Object.keys(PROVIDER_CAPABILITIES));
   const order = String(env.AI_PROVIDER_ORDER || defaultOrder)
     .split(',')
     .map((s) => s.trim().toLowerCase())
     .filter((p) => (p in PROVIDER_CAPABILITIES) && allowedSet.has(p));
+  if (noteOnlyGemini) {
+    order.sort((a, b) => (a === 'gemini' ? -1 : b === 'gemini' ? 1 : 0));
+  }
 
   const requireStructured = Boolean(opts.requireStructured);
   const pool = [];
@@ -52,7 +55,7 @@ export function buildProviderPoolV2(env = process.env, opts = {}) {
 
     if (provider === 'gemini') {
       const keys = splitKeys(env.GEMINI_API_KEYS || env.GEMINI_API_KEY);
-      const model = env.GEMINI_MODEL || 'gemini-3.8-flash';
+      const model = env.GEMINI_MODEL || 'gemini-2.5-flash-lite';
       keys.forEach((key, idx) => pool.push({ slotId: `gemini#${idx + 1}`, provider, key, model, caps }));
     } else if (provider === 'cloudflare') {
       const keys = splitKeys(env.CLOUDFLARE_API_TOKENS || env.CLOUDFLARE_API_TOKEN);

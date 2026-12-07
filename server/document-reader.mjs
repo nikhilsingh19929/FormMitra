@@ -25,7 +25,7 @@ export function makeVisionRequest(images, model) {
   };
 }
 
-export function createReaderServer({ apiKey = process.env.OPENAI_API_KEY, model = process.env.OPENAI_DOCUMENT_MODEL || 'gpt-4.1-mini', fetchImpl = fetch,
+export function createReaderServer({ apiKey = process.env.OPENAI_API_KEY, model = process.env.OPENAI_DOCUMENT_MODEL || 'gpt-4.1-nano', fetchImpl = fetch,
   extensionId = process.env.FORMMITRA_EXTENSION_ID || '',
   appOrigin = process.env.FORMMITRA_APP_ORIGIN || 'http://localhost:5173',
   token = process.env.FORMMITRA_READER_TOKEN || '',
