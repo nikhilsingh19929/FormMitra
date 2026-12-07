@@ -14,4 +14,4 @@ Each browser/extension installation automatically receives an anonymous UUID. Th
 
 The website and extension use separate browser storage origins, so their anonymous IDs are independent unless the user manually uses the same browser origin. This avoids registration and does not claim cross-device identity.
 
-If Redis is not configured, AI requests fail closed with HTTP 503 rather than exposing provider credits. Local/offline processing remains available.
+Until Redis is configured, the existing AI request flow remains available and the legacy in-memory rate limits continue to apply; the 10-scan trial is not enforced yet. Add both Redis values to Vercel to activate persistent trial enforcement. Local/offline processing remains available either way.
