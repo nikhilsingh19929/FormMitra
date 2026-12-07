@@ -21,6 +21,7 @@ export default function WorkspaceTop({
   onCropFile = null,
   onOpenCamera,
   isBusy,
+  busyTools = {},
 }) {
   const fileInputRef = useRef(null);
   const pdfInputRef = useRef(null);
@@ -142,17 +143,17 @@ export default function WorkspaceTop({
         />
 
         <div className="grid grid-cols-3 gap-2">
-          <button type="button" disabled={isBusy} onClick={openFilePicker}
+          <button type="button" disabled={isBusy} title={isBusy ? 'Wait for the current task to finish before uploading' : undefined} onClick={openFilePicker}
             className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]">
             <Upload className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickGalleryBtn || 'Gallery'}</span>
           </button>
-          <button type="button" disabled={isBusy} onClick={() => {
+          <button type="button" disabled={isBusy} title={isBusy ? 'Wait for the current task to finish before uploading' : undefined} onClick={() => {
               if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
             }}
             className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#0F766E] to-[#0D9488] hover:from-[#0D9488] hover:to-[#0F766E] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(13,148,136,0.35)]">
             <FileText className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickPdfBtn || 'PDF / Files'}</span>
           </button>
-          <button type="button" disabled={isBusy} onClick={handleCameraClick}
+          <button type="button" disabled={isBusy} title={isBusy ? 'Wait for the current task to finish before uploading' : undefined} onClick={handleCameraClick}
             className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]">
             <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
           </button>
@@ -167,11 +168,11 @@ export default function WorkspaceTop({
                 {t.trayLabel} ({customerFiles.length})
               </span>
               <div className="flex items-center gap-3">
-                <button type="button" disabled={isBusy} onClick={handleCameraClick}
+                <button type="button" disabled={isBusy} title={isBusy ? 'Wait for the current task to finish before uploading' : undefined} onClick={handleCameraClick}
                   className="text-[11px] font-bold text-[#D97706] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
                   <Camera className="w-3 h-3" /> {t.quickNextPageBtn || 'Add next page'}
                 </button>
-                <button type="button" disabled={isBusy} onClick={openFilePicker}
+                <button type="button" disabled={isBusy} title={isBusy ? 'Wait for the current task to finish before uploading' : undefined} onClick={openFilePicker}
                   className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
                   <Plus className="w-3 h-3" /> {t.addMoreFiles}
                 </button>
@@ -260,6 +261,7 @@ export default function WorkspaceTop({
                 <div className="text-xs font-extrabold text-[#0F172A] mt-0.5 truncate leading-tight">
                   {act.title}
                 </div>
+                {busyTools[act.id] && <span className="mt-1 inline-flex items-center gap-1 text-[9px] font-extrabold text-[#B45309]" role="status"><span aria-hidden="true">●</span> running</span>}
               </div>
             </button>
           );
