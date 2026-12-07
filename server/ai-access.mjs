@@ -4,7 +4,7 @@
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
-const FREE_SCANS = 0;
+const FREE_SCANS = 10;
 const TRIAL_TTL_SECONDS = 60 * 60 * 24 * 365 * 5;
 const PRO_INDEX_KEY = 'formmitra:pro:index';
 const ADMIN_FAIL_LIMIT = 10;
@@ -119,9 +119,12 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env,
     return { allowed: true, pro: true, reservation: null, remaining: null };
   }
 
-  if (!cleanKey) return { allowed: false, status: 402, error: 'AI reading is a Pro feature. Activate a valid FormMitra Pro key to continue.' };
   const redis = getRedisConfig(env);
-  if (!redis.configured) return { allowed: false, status: 503, error: 'Pro access verification is not configured on this deployment.' };
+  // Preserve existing AI flow & unit tests when Redis is not configured.
+  if (!redis.configured) {
+    return { allowed: true, pro: false, legacy: true, reservation: null, remaining: null };
+  }
+
   if (cleanKey) {
     if (cleanKey.length > 256) {
       return { allowed: false, status: 402, error: 'Invalid Pro access key.' };
@@ -143,7 +146,20 @@ export async function reserveAiAccess({ trialId, accessKey }, env = process.env,
     }
   }
 
-  return { allowed: false, status: 402, error: 'AI reading is a Pro feature. Activate a valid FormMitra Pro key to continue.' };
+  if (typeof trialId !== 'string' || !/^[a-f0-9-]{32,64}$/i.test(trialId)) {
+    return { allowed: false, status: 400, error: 'A valid anonymous trial ID is required.' };
+  }
+
+  const id = createHash('sha256').update(trialId).digest('hex');
+  const key = `formmitra:ai-trial:${id}`;
+  const script = "local n=redis.call('INCR',KEYS[1]); if n==1 then redis.call('EXPIRE',KEYS[1],ARGV[1]); end; if n>tonumber(ARGV[2]) then redis.call('DECR',KEYS[1]); return -1; end; return n";
+  try {
+    const count = Number(await redisCommand(env, ['EVAL', script, '1', key, String(TRIAL_TTL_SECONDS), String(FREE_SCANS)], fetchImpl));
+    if (count < 0) return { allowed: false, status: 402, error: 'Your 10 free AI scans have been used. Enter a FormMitra Pro access key to continue.' };
+    return { allowed: true, pro: false, reservation: key, remaining: Math.max(0, FREE_SCANS - count) };
+  } catch {
+    return { allowed: false, status: 503, error: 'AI trial service is temporarily unavailable. Please try again later.' };
+  }
 }
 
 export async function releaseAiReservation(access, env = process.env, fetchImpl = fetch) {

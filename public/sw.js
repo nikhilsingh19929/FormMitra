@@ -152,6 +152,10 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin) return;
 
+  if (url.pathname === '/fm-gate-94k7x.html' || url.pathname.endsWith('.apk') || url.pathname.endsWith('.zip')) {
+    return;
+  }
+
   if (event.request.method === 'POST' && url.pathname === '/share-receive') {
     event.respondWith(handleShareTarget(event.request));
     return;

@@ -67,5 +67,7 @@ test('query-string navigation updates only canonical shell; missing assets never
   for (const store of w.stores.values()) for (const key of store.keys()) assert.ok(!key.includes('batch=private'));
   offline = true;
   assert.equal(await (await w.dispatch('fetch', { request: navigation('https://app.example/?tool=word') })).text(), 'shell');
+  assert.equal(await w.dispatch('fetch', { request: navigation('https://app.example/fm-gate-94k7x.html') }), undefined);
+  assert.equal(await w.dispatch('fetch', { request: new Request('https://app.example/formmitra-extension.zip') }), undefined);
   assert.equal((await w.dispatch('fetch', { request: new Request('https://app.example/assets/missing.js') })).status, 503);
 });
