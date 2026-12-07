@@ -150,6 +150,45 @@ function resolveReaderToken(token) {
   try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
 }
 
+function getAnonymousAiCredentials() {
+  try {
+    let trialId = localStorage.getItem('fm_anonymous_trial_id');
+    if (!trialId) {
+      trialId = typeof crypto?.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
+          const r = Math.random() * 16 | 0;
+          return (c === 'x' ? r : (r & 3 | 8)).toString(16);
+        });
+      localStorage.setItem('fm_anonymous_trial_id', trialId);
+    }
+    return { trialId, accessKey: localStorage.getItem('fm_pro_access_key') || '' };
+  } catch {
+    return { trialId: '', accessKey: '' };
+  }
+}
+
+async function postAiRead(endpoint, images, mode, headers, signal) {
+  const credentials = getAnonymousAiCredentials();
+  const send = accessKey => fetch(endpoint, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ images, ...(mode ? { mode } : {}), trialId: credentials.trialId, accessKey }),
+    signal,
+  });
+  let response = await send(credentials.accessKey);
+  let body = await response.json().catch(() => ({}));
+  if (response.status === 402 && body.accessRequired && typeof window !== 'undefined') {
+    const entered = window.prompt('Your 10 free AI scans are used. Enter your FormMitra Pro access key to continue:');
+    if (entered?.trim()) {
+      try { localStorage.setItem('fm_pro_access_key', entered.trim()); } catch {}
+      response = await send(entered.trim());
+      body = await response.json().catch(() => ({}));
+    }
+  }
+  return { response, body };
+}
+
 const inFlightVision = new Map();
 const inFlightUnified = new Map();
 
@@ -166,11 +205,7 @@ export async function readVisionDocument(canvases, { endpoint, signal, cache, ca
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       try {
-        const response = await fetch(endpoint, {
-          method: 'POST', headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
-          body: JSON.stringify({ images }), signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
-        });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await postAiRead(endpoint, images, null, { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) }, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)));
         if (!response.ok) {
           const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
           err.status = response.status;
@@ -266,13 +301,7 @@ export async function readUnifiedVisionDocument(canvases, { endpoint, signal, ca
     for (let attempt = 0; attempt < totalAttempts; attempt++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
       try {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) },
-          body: JSON.stringify({ images, mode: 'auto' }),
-          signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)),
-        });
-        const body = await response.json().catch(() => ({}));
+        const { response, body } = await postAiRead(endpoint, images, 'auto', { 'Content-Type': 'application/json', ...(resolvedToken ? { Authorization: `Bearer ${resolvedToken}` } : {}) }, AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)].filter(Boolean)));
         if (!response.ok) {
           const err = new Error(body.error || 'AI reader unavailable. Start npm run dev:ai.');
           err.status = response.status;
