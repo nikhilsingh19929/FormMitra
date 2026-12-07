@@ -270,6 +270,11 @@ export default function App() {
       return { ...prev, [toolId]: Boolean(busy) };
     });
   }, []);
+  const handlePhotoBusyChange = useCallback((busy) => handleToolBusyChange('photo', busy), [handleToolBusyChange]);
+  const handlePvcBusyChange = useCallback((busy) => handleToolBusyChange('pvc', busy), [handleToolBusyChange]);
+  const handlePdfBusyChange = useCallback((busy) => handleToolBusyChange('pdf', busy), [handleToolBusyChange]);
+  const handleScannerBusyChange = useCallback((busy) => handleToolBusyChange('scanner', busy), [handleToolBusyChange]);
+  const handleNoteBusyChange = useCallback((busy) => handleToolBusyChange('note_excel', busy), [handleToolBusyChange]);
   const [pwdPrompt, setPwdPrompt] = useState(null); // { fileId, fileName, incorrect, retryAction }
   const [pwdInput, setPwdInput] = useState('');
   const jobIdRef = useRef(0);
@@ -2538,7 +2543,7 @@ export default function App() {
             isExtension={isExtension}
             requestedBatchId={activeBatchId}
             onBatchChange={setActiveBatchId}
-            onBusyChange={(busy) => handleToolBusyChange('scanner', busy)}
+            onBusyChange={handleScannerBusyChange}
             onIntakeFiles={(files) => intakeFiles(files, { targetTool: 'scanner', source: 'scanner' })}
             onSendToTool={handleSendScannedToTool}
             onExitFullTab={() => setIsFullTabScanner(false)}
@@ -2784,7 +2789,7 @@ export default function App() {
             setSelectedPresetId={setExamPreset}
             customSpec={customSpec}
             setCustomSpec={setCustomSpec}
-            onBusyChange={(busy) => handleToolBusyChange('photo', busy)}
+            onBusyChange={handlePhotoBusyChange}
             onPreparedFiles={(kind, fileObj) =>
               setPreparedAttachments((prev) => ({ ...prev, [kind]: fileObj }))
             }
@@ -2799,7 +2804,7 @@ export default function App() {
             customerFiles={customerFiles}
             triggerKey={pvcTriggerKey}
             getPreparedFile={(fileId) => croppedFilesRef.current.get(fileId) || null}
-            onBusyChange={(busy) => handleToolBusyChange('pvc', busy)}
+            onBusyChange={handlePvcBusyChange}
             onPreparedFile={(fileId, preparedFile) =>
               croppedFilesRef.current.set(fileId, preparedFile);
               localFileCacheRef.current.delete(fileId);
@@ -2820,7 +2825,7 @@ export default function App() {
             triggerKey={pdfTriggerKey}
             targetKB={pdfTargetKB}
             setTargetKB={setPdfTargetKB}
-            onBusyChange={(busy) => handleToolBusyChange('pdf', busy)}
+            onBusyChange={handlePdfBusyChange}
             onNeedPassword={(fileId, fileName, incorrect) =>
               setPwdPrompt({ fileId, fileName, incorrect, retryAction: 'pdf' })
             }
@@ -2853,7 +2858,7 @@ export default function App() {
             mode={converterMode}
             setMode={setConverterMode}
             precomputedByEntryId={precomputedNoteByEntry}
-            onBusyChange={(busy) => handleToolBusyChange('note_excel', busy)}
+            onBusyChange={handleNoteBusyChange}
             savedEditsByDocKey={noteEditsByDocKey}
             onUpdateEdits={(docKey, editState) =>
               setNoteEditsByDocKey((prev) => ({ ...prev, [docKey]: editState }))
