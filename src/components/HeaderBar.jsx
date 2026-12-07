@@ -1,18 +1,37 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Trash2, ShieldCheck, PauseCircle, PlayCircle } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
+import { getClearNextAction } from '../utils/workspaceGuards';
 
 export default function HeaderBar({
   lang,
   setLang,
   t,
   onClearAll,
+  isBusy = false,
+  hasWork = false,
   aiEnabled,
   canPark = false,
   parkedList = [],
   onParkCurrent,
   onResumeParked,
 }) {
+  const [confirmArmed, setConfirmArmed] = useState(false);
+  useEffect(() => {
+    if (!confirmArmed) return undefined;
+    const timer = setTimeout(() => setConfirmArmed(false), 3000);
+    return () => clearTimeout(timer);
+  }, [confirmArmed]);
+  const handleClearClick = () => {
+    const action = getClearNextAction({ hasWork, isBusy, armed: confirmArmed });
+    if (action === 'confirm') {
+      setConfirmArmed(true);
+      return;
+    }
+    setConfirmArmed(false);
+    onClearAll?.();
+  };
+
   return (
     <header className="bg-white/90 backdrop-blur-xl border-b border-black/[0.06] sticky top-0 z-30">
       <div className="max-w-4xl mx-auto px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
@@ -73,13 +92,13 @@ export default function HeaderBar({
 
           <button
             type="button"
-            onClick={onClearAll}
-            title={t.clearNote}
+            onClick={handleClearClick}
+            title={isBusy ? 'Stop the current task and erase this customer session' : confirmArmed ? 'Tap again within 3 seconds to erase this customer session' : t.clearNote}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFE4E6] hover:bg-[#FECDD3] active:scale-95 text-[#BE123C] text-xs font-bold transition-all cursor-pointer"
           >
             <Trash2 className="w-3.5 h-3.5" />
-            <span className="sm:hidden">{t.clearMobile}</span>
-            <span className="hidden sm:inline">{t.clearSession}</span>
+            <span className="sm:hidden">{isBusy ? 'Stop & erase' : confirmArmed ? 'Tap again to erase' : t.clearMobile}</span>
+            <span className="hidden sm:inline">{isBusy ? 'Stop & erase' : confirmArmed ? 'Tap again to erase' : t.clearSession}</span>
           </button>
         </div>
       </div>
