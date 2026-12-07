@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Zap, Lock, AlertCircle, Loader2, X, Download } from 'lucide-react';
 import { STRINGS } from './i18n/strings';
 import HeaderBar from './components/HeaderBar';
@@ -42,6 +42,7 @@ import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithC
 import { resolveStartupRoute } from './utils/startupRoute';
 import { classifyDocument } from './utils/classifyDocument';
 import { isFlagOn } from './config/flags';
+import { isWorkspaceBusy } from './utils/workspaceGuards';
 import { classifyPageV2 } from './pipeline/classifyV2';
 import { buildUnifiedCacheKey } from './pipeline/cache';
 import { detectDualCardRegions } from './utils/docPrep';
@@ -261,6 +262,14 @@ export default function App() {
 
   // Persistent background job state
   const [job, setJob] = useState({ active: false, stage: '', progress: 0, error: '' });
+  const [toolBusy, setToolBusy] = useState({});
+  const workspaceBusy = isWorkspaceBusy(job.active, toolBusy);
+  const handleToolBusyChange = useCallback((toolId, busy) => {
+    setToolBusy((prev) => {
+      if (Boolean(prev[toolId]) === Boolean(busy)) return prev;
+      return { ...prev, [toolId]: Boolean(busy) };
+    });
+  }, []);
   const [pwdPrompt, setPwdPrompt] = useState(null); // { fileId, fileName, incorrect, retryAction }
   const [pwdInput, setPwdInput] = useState('');
   const jobIdRef = useRef(0);
@@ -2517,6 +2526,8 @@ export default function App() {
           setLang={setLang}
           t={t}
           onClearAll={handleClearAll}
+          isBusy={workspaceBusy}
+          hasWork={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim() || Object.keys(noteEditsByDocKey).length)}
           canPark={false}
           parkedList={[]}
         />
@@ -2527,6 +2538,7 @@ export default function App() {
             isExtension={isExtension}
             requestedBatchId={activeBatchId}
             onBatchChange={setActiveBatchId}
+            onBusyChange={(busy) => handleToolBusyChange('scanner', busy)}
             onIntakeFiles={(files) => intakeFiles(files, { targetTool: 'scanner', source: 'scanner' })}
             onSendToTool={handleSendScannedToTool}
             onExitFullTab={() => setIsFullTabScanner(false)}
@@ -2549,6 +2561,8 @@ export default function App() {
         setLang={setLang}
         t={t}
         onClearAll={handleClearAll}
+        isBusy={workspaceBusy}
+        hasWork={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim() || Object.keys(noteEditsByDocKey).length)}
         canPark={Boolean(customerFiles.length || aadhaarState.data || whatsAppText.trim() || Object.keys(noteEditsByDocKey).length)}
         parkedList={parkedCustomers}
         onParkCurrent={handleParkCurrent}
@@ -2599,7 +2613,8 @@ export default function App() {
           onRemoveFile={handleRemoveFile}
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
           onOpenCamera={openCamera}
-          isBusy={job.active}
+          isBusy={workspaceBusy}
+          busyTools={toolBusy}
         />
 
         {detectedKindInfo && customerFiles.length > 0 && (
@@ -2769,6 +2784,7 @@ export default function App() {
             setSelectedPresetId={setExamPreset}
             customSpec={customSpec}
             setCustomSpec={setCustomSpec}
+            onBusyChange={(busy) => handleToolBusyChange('photo', busy)}
             onPreparedFiles={(kind, fileObj) =>
               setPreparedAttachments((prev) => ({ ...prev, [kind]: fileObj }))
             }
@@ -2783,7 +2799,8 @@ export default function App() {
             customerFiles={customerFiles}
             triggerKey={pvcTriggerKey}
             getPreparedFile={(fileId) => croppedFilesRef.current.get(fileId) || null}
-            onPreparedFile={(fileId, preparedFile) => {
+            onBusyChange={(busy) => handleToolBusyChange('pvc', busy)}
+            onPreparedFile={(fileId, preparedFile) =>
               croppedFilesRef.current.set(fileId, preparedFile);
               localFileCacheRef.current.delete(fileId);
               setCroppedFileIds((prev) => (prev.includes(fileId) ? prev : [...prev, fileId]));
@@ -2803,6 +2820,7 @@ export default function App() {
             triggerKey={pdfTriggerKey}
             targetKB={pdfTargetKB}
             setTargetKB={setPdfTargetKB}
+            onBusyChange={(busy) => handleToolBusyChange('pdf', busy)}
             onNeedPassword={(fileId, fileName, incorrect) =>
               setPwdPrompt({ fileId, fileName, incorrect, retryAction: 'pdf' })
             }
@@ -2835,6 +2853,7 @@ export default function App() {
             mode={converterMode}
             setMode={setConverterMode}
             precomputedByEntryId={precomputedNoteByEntry}
+            onBusyChange={(busy) => handleToolBusyChange('note_excel', busy)}
             savedEditsByDocKey={noteEditsByDocKey}
             onUpdateEdits={(docKey, editState) =>
               setNoteEditsByDocKey((prev) => ({ ...prev, [docKey]: editState }))
