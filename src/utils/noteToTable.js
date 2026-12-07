@@ -585,7 +585,7 @@ function withTimeout(signal, ms) {
   return signal || timeout || undefined;
 }
 
-async function callAiReaderOnce(images, signal, lastSection) {
+async function callAiReaderOnce(images, signal, lastSection, translateToEnglish = false) {
   const credentials = getAnonymousAiCredentials();
   let resp;
   try {
@@ -597,6 +597,7 @@ async function callAiReaderOnce(images, signal, lastSection) {
         images,
         mime: 'image/jpeg',
         lastSection,
+        translateToEnglish,
         trialId: credentials.trialId,
         accessKey: credentials.accessKey,
       }),
@@ -633,13 +634,13 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
   let images = list.map((c) => canvasToBase64Jpeg(c, 1500, 0.84));
   if (images.reduce((n, x) => n + x.length, 0) > 3_800_000) images = list.map((c) => canvasToBase64Jpeg(c, 1250, 0.78));
 
-  const maxAttempts = isFlagOn('FM_PERF_V2', readerOpts?.flags) ? 2 : 3;
+  const maxAttempts = 2;
   let reply = null;
   let lastErr = null;
   for (let attempt = 0; attempt < maxAttempts && !reply; attempt++) {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     try {
-      const r = await callAiReaderOnce(images, signal, lastSection);
+      const r = await callAiReaderOnce(images, signal, lastSection, readerOpts.translateToEnglish === true);
       const d = r?.data;
       const hasText = Array.isArray(d?.paragraphs) && d.paragraphs.some((x) => String(x?.text ?? x ?? '').trim());
       if (!d || (!Array.isArray(d.rows) && !hasText)) throw Object.assign(new Error('AI reader returned no table'), { status: 502 });

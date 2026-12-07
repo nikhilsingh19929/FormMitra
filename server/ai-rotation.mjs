@@ -15,12 +15,12 @@ const BASE_PROMPT = [
   '{"kind":"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
   'Sections: notes are often split into groups under an underlined, circled, or numbered sub-heading such as a room, floor, or work category (for example "मास्टर बेडरूम", "किचन", "12) इलेक्ट्रिक वर्क -"). Read EVERY such sub-heading, copy it in row.section on every row that sits under it (and its English meaning in row.sectionEn). Use "" only when the note has no groups. A sub-heading is never an empty item row, and a subtotal written under a group is never a row either; the row numbering may restart in each group.',
-  'Measurements: sizes are feet and inches (9\'-6" = 9.5 ft). Put the size exactly as written (e.g. 9\'-6" x 2\'-6" or 58\'-6") in row.measure. qty = the result written after the = sign, converted to decimal feet (23\'-9" = 23.75, 35\'-9" = 35.75, 58\'-6" = 58.5); if no result is written, multiply the size out yourself. The number after the following x is the rate. amount = the LAST number at the right end of the row; if several numbers are written there, the struck-through ones are old and the clean one is current.',
+  'Measurements: copy sizes exactly into row.measure. Copy qty only when it is explicitly written on the page; otherwise use null. Do not calculate dimensions, quantities, rates, or totals. The local application validates and calculates these values. The number after the following x is the rate. amount = the LAST number at the right end of the row; if several numbers are written there, the struck-through ones are old and the clean one is current.',
   'sectionTotals: the subtotal written under or beside a group (for example 96250 under "मास्टर बेडरूम"), one entry per group that has one, with the group name copied exactly as in row.section. These are not rows. Use [] when none are written.',
   'Corrections: ignore struck-through (crossed-out) numbers or words and use the corrected value written beside them. Read every line down to the bottom of the page, including lines after the last group.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
-  'English fields (*En & textEn): ALWAYS fill invocationEn, titleEn, subtitleEn, sectionEn, itemEn (and paragraphs[].textEn for letters) whenever the matching original field is non-empty. Translate the meaning of item names, headings, and letter text into plain trade English; transliterate blessings and proper names into English letters (for example "Shri Ganeshaya Namah", "Infinity Fincorp Nanded Branch", "Furniture & Electric Work", "Cabin Partition"). Leave "*En" empty only when the original field is empty.',
+  'Keep all transcription in the document’s original language. Leave every *En and textEn field empty unless the request explicitly asks for English translation.',
   'Read each handwritten word carefully and use the rest of the page as context for unclear letters. header.date is only a date written in digits; never put other words there.',
   'Put the written date in header.date and any phone number in footer.phone. footer.grandTotal only when a total is written.',
   'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
@@ -30,7 +30,7 @@ const BASE_PROMPT = [
 ].join('\n');
 
 /** Extra instructions when several photos are pages of ONE note, plus the section a previous batch ended in. */
-export function buildNotePrompt(pageCount = 1, lastSection = '') {
+export function buildNotePrompt(pageCount = 1, lastSection = '', translateToEnglish = false) {
   const parts = [BASE_PROMPT];
   if (pageCount > 1) {
     parts.push(
@@ -38,6 +38,9 @@ export function buildNotePrompt(pageCount = 1, lastSection = '') {
       'A later page continues the earlier ones: if it starts with rows that have no heading of their own, they belong to the LAST section of the previous page (copy that section name). A later page often has no title, date or phone; take header and footer only from the page where they are actually written. Never repeat a row that is written once.'
     );
   }
+  parts.push(translateToEnglish
+    ? 'The user requested English: fill the *En and textEn fields with concise English translations while preserving all original-language fields exactly.'
+    : 'No English translation was requested: leave all *En and textEn fields empty and preserve original-language text only.');
   const hint = String(lastSection || '').replace(/[\r\n"\\]/g, ' ').trim().slice(0, 80);
   if (hint) parts.push(`These pages continue an earlier part of the same document whose last section was "${hint}": rows at the top that have no heading of their own belong to that section.`);
   return parts.join('\n');
@@ -67,11 +70,17 @@ const UNIFIED_PROMPT = [
   '- Set note.kind = "letter" for running text (NOC, application, affidavit, notice, letter) with rows=[] and paragraphs=[{"page":1,"text":"","textEn":""}]; set note.kind = "table" for estimates/quotations/bills with paragraphs=[].',
   '- Schema for "note": {"kind":"letter"|"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}.',
   '- Keep Hindi original fields in Unicode Devanagari and digits 0-9.',
-  '- English fields (*En & textEn): ALWAYS fill invocationEn, titleEn, subtitleEn, sectionEn, itemEn (and paragraphs[].textEn for letters) whenever the original field is non-empty. Translate headings, items, and letter text into plain trade English; transliterate blessings and proper names into English letters (e.g. "Shri Ganeshaya Namah", "Infinity Fincorp Nanded Branch", "Furniture & Electric Work", "Cabin Partition").',
+  '- Preserve the original language. Leave all *En and textEn fields empty unless the request explicitly asks for English translation.',
   '- Sections & Subtotals: group items under their underlined/circled/numbered category heading (e.g. "12) इलेक्ट्रिक वर्क -") in row.section / row.sectionEn; never emit a category subheading or subtotal as an empty item row. Put group subtotals in sectionTotals.',
   '- Units & Numbers: unit is ONLY a unit word (SFT, RFT, L/S, NOS, नग) when written, e.g. "4 नग" -> qty: 4, unit: "नग", else "". NEVER put a quantity number into unit. Ignore struck-through numbers and keep the final corrected total in footer.grandTotal.',
   'If unreadable or conflicting, use kind "unknown" (and explain in document.issues if ID conflict). Return JSON only.',
 ].join('\n');
+ 
+function buildUnifiedPrompt(translateToEnglish = false) {
+  return `${UNIFIED_PROMPT}\n${translateToEnglish
+    ? 'The user requested English translation: populate the *En and textEn fields while preserving original-language fields.'
+    : 'No English translation was requested: leave *En and textEn fields empty; return original-language transcription only.'}`;
+}
 
 import { recordAttempt, recordRequest } from './ai-telemetry.mjs';
 import { reserveAiAccess, releaseAiReservation, verifyProKey } from './ai-access.mjs';
@@ -396,9 +405,10 @@ async function runWithRotation(task, env, fetchImpl) {
       for (const entry of entries) candidates.push({ entry, model });
     }
   }
-  const defaultCap = Math.max(4, Math.min(12, candidates.length));
-  const maxAttempts = Math.max(1, Math.min(Number(env.AI_MAX_ATTEMPTS) || defaultCap, candidates.length));
-  const hedgeMs = Number(env.AI_HEDGE_MS ?? task.hedgeMs ?? 0) || 0;
+  const defaultCap = Math.min(2, candidates.length);
+  const configuredAttempts = Number(env.AI_MAX_ATTEMPTS) || defaultCap;
+  const maxAttempts = Math.max(1, Math.min(configuredAttempts, 2, candidates.length));
+  const hedgeMs = Math.max(0, Number(env.AI_HEDGE_MS ?? 0) || 0);
 
   const controller = new AbortController();
   const pending = new Map();
@@ -610,7 +620,7 @@ function rateLimited(ip, env) {
   return false;
 }
 
-export function readNoteWithRotation({ image, images, mime, lastSection = '' }, env = process.env, fetchImpl = fetch) {
+export function readNoteWithRotation({ image, images, mime, lastSection = '', translateToEnglish = false }, env = process.env, fetchImpl = fetch) {
   const list = (images && images.length ? images : [image]).filter(Boolean).map((data) => ({ mime, data }));
   const extra = Math.max(0, list.length - 1);
   return runWithRotation({
@@ -618,7 +628,7 @@ export function readNoteWithRotation({ image, images, mime, lastSection = '' }, 
     allowedProviders: NOTES_ALLOWED_PROVIDERS,
     preferProvidersFirst: ['gemini'],
     retryTransient: true,
-    prompt: buildNotePrompt(list.length, lastSection),
+    prompt: buildNotePrompt(list.length, lastSection, translateToEnglish),
     images: list,
     parse: parseModelJson,
     timeoutMs: 22_000 + extra * 6_000,
@@ -643,13 +653,13 @@ export function readDocumentWithRotation(images, env = process.env, fetchImpl = 
   }, env, fetchImpl);
 }
 
-export function readUnifiedWithRotation(images, env = process.env, fetchImpl = fetch) {
+export function readUnifiedWithRotation(images, env = process.env, fetchImpl = fetch, translateToEnglish = false) {
   return runWithRotation({
     name: 'unified',
     allowedProviders: NOTES_ALLOWED_PROVIDERS,
     preferProvidersFirst: ['gemini'],
     retryTransient: true,
-    prompt: UNIFIED_PROMPT,
+    prompt: buildUnifiedPrompt(translateToEnglish),
     images,
     parse: parseUnifiedDocumentJson,
     hedgeMs: 24_000,
@@ -680,7 +690,11 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
   const access = await reserveAiAccess({ trialId: body?.trialId, accessKey: body?.accessKey }, env, fetchImpl);
   if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
   try {
-    const result = await readNoteWithRotation({ image, images: pages, mime, lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '' }, env, fetchImpl);
+    const result = await readNoteWithRotation({
+      image, images: pages, mime,
+      lastSection: typeof body?.lastSection === 'string' ? body.lastSection : '',
+      translateToEnglish: body?.translateToEnglish === true,
+    }, env, fetchImpl);
     if (!result.ok) {
       await releaseAiReservation(access, env, fetchImpl);
       return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
@@ -716,7 +730,7 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
   if (!access.allowed) return { status: access.status, headers, json: { error: access.error, accessRequired: access.status === 402 } };
   try {
     const result = body?.mode === 'auto'
-      ? await readUnifiedWithRotation(parsed, env, fetchImpl)
+      ? await readUnifiedWithRotation(parsed, env, fetchImpl, body?.translateToEnglish === true)
       : await readDocumentWithRotation(parsed, env, fetchImpl);
     if (!result.ok) {
       await releaseAiReservation(access, env, fetchImpl);

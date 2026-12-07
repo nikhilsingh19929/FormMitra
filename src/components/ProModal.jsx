@@ -21,6 +21,7 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
   if (!open) return null;
 
   const isHi = lang === 'hi';
+  const paymentUrl = import.meta.env?.VITE_PRO_PAYMENT_URL || '';
 
   const handleActivate = async (e) => {
     e.preventDefault();
@@ -169,14 +170,11 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
           >
             {isHi ? 'फ्री में जारी रखें' : 'Continue Free'}
           </button>
-          <a
-            href="https://wa.me/971502384197?text=Hi%2C%20I%20use%20FormMitra%20and%20want%20early%20access%20to%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."
-            target="_blank"
-            rel="noreferrer"
-            className="flex-1 py-2.5 px-3 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5"
-          >
-            <MessageSquare className="w-4 h-4" />
-            <span>{isHi ? 'WhatsApp से शुरू करें' : 'Get ₹99/mo Access'}</span>
+          <a href={paymentUrl || "https://wa.me/971502384197?text=Hi%2C%20I%20use%20FormMitra%20and%20want%20early%20access%20to%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."}
+            target="_blank" rel="noreferrer"
+            className="flex-1 py-2.5 px-3 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5">
+            {paymentUrl ? <KeyRound className="w-4 h-4" /> : <MessageSquare className="w-4 h-4" />}
+            <span>{paymentUrl ? (isHi ? 'Pro भुगतान करें' : 'Pay ₹99/mo') : (isHi ? 'WhatsApp से शुरू करें' : 'Get ₹99/mo Access')}</span>
           </a>
         </div>
       </div>

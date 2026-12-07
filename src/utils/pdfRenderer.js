@@ -190,87 +190,93 @@ export async function renderPdfToCanvases(file, password = '', scale = 2.5, limi
 }
 
 /**
- * Loads an Image File into an HTMLCanvasElement.
- *
- * Prefer createImageBitmap's decode-time resize so large phone photos do not
- * need to be fully decoded into memory before being scaled down. Keep the
- * Image/object-URL path as a compatibility fallback for older browsers.
+ * Read pixel dimensions from common image headers without decoding the full
+ * image. JPEG EXIF orientation is included for orientation-aware bitmap resize.
+ */
+async function readImageHeaderDimensions(file) {
+  const bytes = new Uint8Array(await file.slice(0, 2 * 1024 * 1024).arrayBuffer());
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = (o, le = false) => view.getUint16(o, le);
+  const u32 = (o, le = false) => view.getUint32(o, le);
+  if (bytes.length >= 24 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return { width: u32(16), height: u32(20) };
+  if (bytes.length >= 10 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return { width: u16(6, true), height: u16(8, true) };
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let width = 0, height = 0, orientation = 1, offset = 2;
+    while (offset + 4 < bytes.length && bytes[offset] === 0xff) {
+      const marker = bytes[offset + 1]; offset += 2;
+      if (marker === 0xd9 || marker === 0xda) break;
+      const length = u16(offset);
+      if (length < 2 || offset + length > bytes.length) break;
+      const data = offset + 2;
+      if (marker === 0xe1 && length >= 14 && bytes[data] === 0x45 && bytes[data + 1] === 0x78 && bytes[data + 2] === 0x69 && bytes[data + 3] === 0x66) {
+        const tiff = data + 6, little = bytes[tiff] === 0x49 && bytes[tiff + 1] === 0x49;
+        if (little || (bytes[tiff] === 0x4d && bytes[tiff + 1] === 0x4d)) {
+          const ifd = tiff + u32(tiff + 4, little);
+          if (ifd + 2 <= bytes.length) {
+            const count = u16(ifd, little);
+            for (let i = 0; i < count; i++) {
+              const entry = ifd + 2 + i * 12;
+              if (entry + 12 > bytes.length) break;
+              if (u16(entry, little) === 0x0112) { orientation = u16(entry + 8, little); break; }
+            }
+          }
+        }
+      }
+      if ([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker) && length >= 7) { height = u16(data + 1); width = u16(data + 3); }
+      offset += length;
+    }
+    if (width && height) return orientation >= 5 && orientation <= 8 ? { width: height, height: width } : { width, height };
+  }
+  return null;
+}
+
+/**
+ * Loads an image into a canvas. Decode-time resizing is used when header
+ * dimensions are available; unsupported formats use the compatibility path.
  */
 export async function loadImageFileToCanvas(file, maxDimension = 2600) {
-  const limit = Number.isFinite(maxDimension) && maxDimension > 0
-    ? Math.floor(maxDimension)
-    : 2600;
-
+  const limit = Number.isFinite(maxDimension) && maxDimension > 0 ? Math.floor(maxDimension) : 2600;
   const createCanvas = (width, height) => {
     const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
+    canvas.width = width; canvas.height = height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Unable to create image canvas');
     return { canvas, ctx };
   };
-
-  // Prefer decode-time resizing where supported. Release the dimension-probe
-  // bitmap before requesting the resized bitmap to avoid holding both at once.
   if (typeof createImageBitmap === 'function') {
-    let bitmap;
+    let bitmap = null;
     try {
-      bitmap = await createImageBitmap(file);
-      const sourceWidth = bitmap.width;
-      const sourceHeight = bitmap.height;
-      const ratio = Math.min(1, limit / Math.max(sourceWidth, sourceHeight));
-      const targetWidth = Math.max(1, Math.round(sourceWidth * ratio));
-      const targetHeight = Math.max(1, Math.round(sourceHeight * ratio));
-
-      if (ratio < 1) {
-        bitmap.close();
-        bitmap = null;
-        bitmap = await createImageBitmap(file, {
-          resizeWidth: targetWidth,
-          resizeHeight: targetHeight,
-          resizeQuality: 'high',
-        });
-        if (bitmap.width > limit || bitmap.height > limit) {
-          throw new Error('Browser did not apply image decode resizing');
+      const dimensions = await readImageHeaderDimensions(file);
+      if (dimensions?.width > 0 && dimensions?.height > 0) {
+        const ratio = Math.min(1, limit / Math.max(dimensions.width, dimensions.height));
+        const options = ratio < 1
+          ? { resizeWidth: Math.max(1, Math.round(dimensions.width * ratio)), resizeHeight: Math.max(1, Math.round(dimensions.height * ratio)), resizeQuality: 'high', imageOrientation: 'from-image' }
+          : { imageOrientation: 'from-image' };
+        bitmap = await createImageBitmap(file, options);
+        if (bitmap.width <= limit && bitmap.height <= limit) {
+          const { canvas, ctx } = createCanvas(bitmap.width, bitmap.height);
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          return canvas;
         }
       }
-
-      const { canvas, ctx } = createCanvas(bitmap.width, bitmap.height);
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      return canvas;
-    } catch {
-      // Fall through to the broadly supported Image path if bitmap decoding
-      // or resize options are unavailable in this browser.
-    } finally {
-      bitmap?.close?.();
-    }
+    } catch { /* use the established Image fallback */ }
+    finally { bitmap?.close?.(); }
   }
-
   return new Promise((resolve, reject) => {
-    const url = URL.createObjectURL(file);
-    const img = new Image();
+    const url = URL.createObjectURL(file), img = new Image();
     const cleanup = () => URL.revokeObjectURL(url);
     img.onload = () => {
       try {
         let { width, height } = img;
         if (width > limit || height > limit) {
           const ratio = Math.min(limit / width, limit / height);
-          width = Math.max(1, Math.round(width * ratio));
-          height = Math.max(1, Math.round(height * ratio));
+          width = Math.max(1, Math.round(width * ratio)); height = Math.max(1, Math.round(height * ratio));
         }
         const { canvas, ctx } = createCanvas(width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        cleanup();
-        resolve(canvas);
-      } catch (error) {
-        cleanup();
-        reject(error);
-      }
+        ctx.drawImage(img, 0, 0, width, height); cleanup(); resolve(canvas);
+      } catch (error) { cleanup(); reject(error); }
     };
-    img.onerror = () => {
-      cleanup();
-      reject(new Error(`Failed to load image: ${file.name}`));
-    };
+    img.onerror = () => { cleanup(); reject(new Error(`Failed to load image: ${file.name}`)); };
     img.src = url;
   });
 }

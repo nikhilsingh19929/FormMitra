@@ -33,6 +33,9 @@ export const STRINGS = {
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'Upload / Drop Files',
+    quickGalleryBtn: 'Gallery',
+    quickPdfBtn: 'PDF / Files',
+    quickNextPageBtn: 'Add next page',
     quickCameraBtn: 'Camera',
     quickPasteHint: 'Upload, drop, snap, or Ctrl+V paste. Runs only your selected action below.',
     trayLabel: 'Customer Files:',
@@ -350,6 +353,9 @@ export const STRINGS = {
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'फाइल / फोटो डालें',
+    quickGalleryBtn: 'गैलरी',
+    quickPdfBtn: 'PDF / फाइलें',
+    quickNextPageBtn: 'अगला पेज जोड़ें',
     quickCameraBtn: 'कैमरा',
     quickPasteHint: 'फोटो डालें, ड्रॉप करें या Ctrl+V पेस्ट करें। सिर्फ नीचे चुना गया काम ही होगा।',
     trayLabel: 'कस्टमर फाइलें:',

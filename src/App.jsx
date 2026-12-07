@@ -920,34 +920,24 @@ export default function App() {
     if (opts.converterMode) setConverterMode(opts.converterMode);
     setRecoverySnapshot(null);
 
-    const newEntries = await Promise.all(
-      valid.map(async (file, idx) => {
-        const isPdf = file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
-        let contentHash = '';
-        try {
-          contentHash = await computeContentSha256(file);
-        } catch {
-          contentHash = `${file.name}-${file.size}`;
-        }
-        return {
-          id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-          file,
-          name: file.name,
-          isPdf,
-          contentHash,
-          previewUrl: isPdf ? '' : URL.createObjectURL(file),
-          password: '',
-          source,
-        };
-      })
-    );
-
-    if (generation !== getCustomerGeneration()) {
-      newEntries.forEach(entry => entry.previewUrl && URL.revokeObjectURL(entry.previewUrl));
-      return;
-    }
-    // Read the tray as it is NOW (not as it was when the upload started).
+    // Intake is serialized, so this is the current tray for duplicate detection.
     const currentTray = customerFilesRef.current;
+    const seenHashes = new Set(currentTray.map((entry) => entry.contentHash).filter(Boolean));
+    const candidates = await Promise.all(valid.map(async (file, idx) => {
+      const isPdf = file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
+      let contentHash = '';
+      try { contentHash = await computeContentSha256(file); } catch { /* don't guess from filename/size */ }
+      return { id: `${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`, file, name: file.name, isPdf, contentHash, password: '', source };
+    }));
+    if (generation !== getCustomerGeneration()) return;
+    const newEntries = [];
+    for (const entry of candidates) {
+      if (entry.contentHash && seenHashes.has(entry.contentHash)) continue;
+      if (entry.contentHash) seenHashes.add(entry.contentHash);
+      entry.previewUrl = entry.isPdf ? '' : URL.createObjectURL(entry.file);
+      newEntries.push(entry);
+    }
+    if (!newEntries.length) return;
     const currentSelected = selectedFileIdsRef.current;
     const nextTray = [...currentTray, ...newEntries];
     const newIds = newEntries.map((e) => e.id);
@@ -1814,7 +1804,7 @@ export default function App() {
             }
 
             const classCacheKey = entry.contentHash || entry.id;
-            const unifiedPersistKey = isFlagOn('FM_CACHE_V2')
+            const unifiedPersistKey = entry.contentHash
               ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 3 })
               : null;
             const persistedUnified = unifiedPersistKey && !forceFresh

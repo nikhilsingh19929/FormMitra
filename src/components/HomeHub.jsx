@@ -25,13 +25,6 @@ export default function WorkspaceTop({
   const fileInputRef = useRef(null);
   const pdfInputRef = useRef(null);
   const cameraInputRef = useRef(null);
-  // Phones: `accept="image/*,.pdf"` makes Android open the generic Files browser (an extra screen).
-  // An image-only input opens the gallery / camera sheet directly; PDFs get their own small button.
-  const isTouch =
-    typeof window !== 'undefined' &&
-    (window.matchMedia?.('(pointer: coarse)')?.matches ||
-      /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ''));
-
   const openFilePicker = () => {
     const input = fileInputRef.current;
     if (!input) return;
@@ -113,7 +106,7 @@ export default function WorkspaceTop({
         <input
           ref={fileInputRef}
           type="file"
-          accept={isTouch ? 'image/*' : 'image/*,.pdf'}
+          accept="image/*"
           multiple
           className="hidden"
           onChange={(e) => {
@@ -149,43 +142,22 @@ export default function WorkspaceTop({
         />
 
         <div className="grid grid-cols-3 gap-2">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={openFilePicker}
-            className="col-span-2 py-3 px-3 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]"
-          >
-            <Upload className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t.quickUploadBtn}</span>
+          <button type="button" disabled={isBusy} onClick={openFilePicker}
+            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]">
+            <Upload className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickGalleryBtn || 'Gallery'}</span>
           </button>
-
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={handleCameraClick}
-            className="col-span-1 py-3 px-2.5 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]"
-          >
-            <Camera className="w-4 h-4 shrink-0" />
-            <span className="truncate">{t.quickCameraBtn}</span>
+          <button type="button" disabled={isBusy} onClick={() => {
+              if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
+            }}
+            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#0F766E] to-[#0D9488] hover:from-[#0D9488] hover:to-[#0F766E] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(13,148,136,0.35)]">
+            <FileText className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickPdfBtn || 'PDF / Files'}</span>
+          </button>
+          <button type="button" disabled={isBusy} onClick={handleCameraClick}
+            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]">
+            <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
           </button>
         </div>
-
-        <p className="text-[10px] sm:text-[11px] text-center font-medium text-[#64748B]">
-          {t.quickPasteHint}
-          {isTouch && (
-            <>
-              {' · '}
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => pdfInputRef.current?.click()}
-                className="font-extrabold text-[#2563EB] underline cursor-pointer"
-              >
-                PDF
-              </button>
-            </>
-          )}
-        </p>
+        <p className="text-[10px] sm:text-[11px] text-center font-medium text-[#64748B]">{t.quickPasteHint}</p>
 
         {/* Persistent Customer File Tray */}
         {customerFiles.length > 0 && (
@@ -194,14 +166,16 @@ export default function WorkspaceTop({
               <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
                 {t.trayLabel} ({customerFiles.length})
               </span>
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={openFilePicker}
-                className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer"
-              >
-                <Plus className="w-3 h-3" /> {t.addMoreFiles}
-              </button>
+              <div className="flex items-center gap-3">
+                <button type="button" disabled={isBusy} onClick={handleCameraClick}
+                  className="text-[11px] font-bold text-[#D97706] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
+                  <Camera className="w-3 h-3" /> {t.quickNextPageBtn || 'Add next page'}
+                </button>
+                <button type="button" disabled={isBusy} onClick={openFilePicker}
+                  className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
+                  <Plus className="w-3 h-3" /> {t.addMoreFiles}
+                </button>
+              </div>
             </div>
             <div className="flex gap-2 overflow-x-auto pb-1">
               {customerFiles.map((item) => {
