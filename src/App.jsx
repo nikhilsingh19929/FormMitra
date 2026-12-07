@@ -1062,19 +1062,6 @@ export default function App() {
       wasAadhaarActive: activeTool === 'aadhaar',
     };
     setTrayUndo(snapshot);
-    trayUndoTimerRef.current = setTimeout(() => {
-      setTrayUndo((current) => {
-        if (current?.file?.id === id) {
-          if (current.file.previewUrl && !customerFilesRef.current.some((f) => f.id === id)) {
-            URL.revokeObjectURL(current.file.previewUrl);
-          }
-          return null;
-        }
-        return current;
-      });
-      trayUndoTimerRef.current = null;
-    }, 6000);
-
     visionAbortRef.current?.abort();
     jobIdRef.current += 1;
     localFileCacheRef.current.delete(id);
@@ -2729,6 +2716,8 @@ export default function App() {
           onToggleSelectFile={handleToggleSelectFile}
           onUploadFiles={handleIncomingFiles}
           onRemoveFile={handleRemoveFile}
+          trayUndo={trayUndo}
+          onUndoRemoveFile={handleUndoRemoveFile}
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
           onOpenCamera={openCamera}
           isBusy={workspaceBusy}
