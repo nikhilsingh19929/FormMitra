@@ -40,19 +40,11 @@ export default function WorkspaceTop({
   };
 
   const handleCameraClick = () => {
-    // On phones/tablets, launch the real native device Camera app directly so autofocus,
-    // manual focus, HDR, and flash (Auto/On/Off) all work natively instead of a cramped web box.
-    if (isTouch && cameraInputRef.current) {
-      cameraInputRef.current.value = '';
-      cameraInputRef.current.click();
-      return;
-    }
-    const hasGetUserMedia = Boolean(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
-    if (!hasGetUserMedia) {
-      cameraInputRef.current?.click();
-      return;
-    }
-    onOpenCamera(() => cameraInputRef.current?.click());
+    // Use the browser's native file-capture flow so phones can launch the system Camera app.
+    // Clear the input first so taking the same file again still triggers onChange.
+    if (!cameraInputRef.current) return;
+    cameraInputRef.current.value = '';
+    cameraInputRef.current.click();
   };
 
   const actions = [
