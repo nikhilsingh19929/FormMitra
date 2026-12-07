@@ -109,7 +109,8 @@ export default function AdminConsole() {
       });
       if (data.item) {
         setLastCreated(data.item);
-        const { code: oneTimeCode, ...safeItem } = data.item;
+        const safeItem = { ...data.item };
+        delete safeItem.code;
         setItems((prev) => [safeItem, ...prev]);
         setLabel('');
         setCustomCode('');
