@@ -58,6 +58,7 @@ export default function NoteExcelTool({
   onUpdateEdits = null,
   onClearDocEdits = null,
   precomputedByEntryId = {},
+  onBusyChange = () => {},
 }) {
   const [localMode, setLocalMode] = useState(mode || 'excel');
   const activeMode = setMode ? mode : localMode;
@@ -82,6 +83,10 @@ export default function NoteExcelTool({
 
   const [wordText, setWordText] = useState('');
   const [busyMsg, setBusyMsg] = useState('');
+  useEffect(() => {
+    onBusyChange(Boolean(busyMsg));
+    return () => onBusyChange(false);
+  }, [busyMsg, onBusyChange]);
   const [errorMsg, setErrorMsg] = useState('');
   // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
   const ocrLang = 'eng+hin';
