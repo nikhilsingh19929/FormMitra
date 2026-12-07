@@ -12,6 +12,7 @@ export default function AadhaarTool({
   formFields,
   activePageMeta = null,
   isExtension,
+  canDirectFill = false,
   aadhaarState,
   setAadhaarState,
   customerFiles,
@@ -482,7 +483,7 @@ export default function AadhaarTool({
               <div className="space-y-2 pb-1">
                 <p className="text-xs text-slate-600">{t.singleReviewHint}</p>
                 <div className="flex flex-wrap gap-2">
-                  {isExtension ? (
+                  {(isExtension || canDirectFill) ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -535,7 +536,7 @@ export default function AadhaarTool({
                   )}
                 </div>
 
-                {isExtension && (
+                {(isExtension || canDirectFill) && (
                   <label className="flex items-center gap-2 text-[11px] font-semibold text-[#475569] cursor-pointer select-none px-1">
                     <input
                       type="checkbox"
@@ -552,7 +553,7 @@ export default function AadhaarTool({
                     {fillStatus}
                   </div>
                 )}
-                {!isExtension && (
+                {!(isExtension || canDirectFill) && (
                   <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
                 )}
               </div>

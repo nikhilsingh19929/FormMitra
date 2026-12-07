@@ -724,28 +724,30 @@
   window.__formMitraHandle = handleFormMitraMessage;
   window.__formMitraHandleAsync = handleFormMitraMessageAsync;
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    const isSubFrame = typeof window !== 'undefined' && Boolean(window.top) && window !== window.top;
-    if (msg?.async) {
-      handleFormMitraMessageAsync(msg).then((res) => {
-        if (!res) return;
-        if (isSubFrame) {
-          const hasFill = (res.filledCount || 0) > 0 || (res.attachedCount || 0) > 0 || (res.preservedCount || 0) > 0;
-          if (!hasFill && msg?.type === 'FORMMITRA_FILL') return;
-        }
-        sendResponse(res);
-      });
-      return true;
-    }
+  if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      const isSubFrame = typeof window !== 'undefined' && Boolean(window.top) && window !== window.top;
+      if (msg?.async) {
+        handleFormMitraMessageAsync(msg).then((res) => {
+          if (!res) return;
+          if (isSubFrame) {
+            const hasFill = (res.filledCount || 0) > 0 || (res.attachedCount || 0) > 0 || (res.preservedCount || 0) > 0;
+            if (!hasFill && msg?.type === 'FORMMITRA_FILL') return;
+          }
+          sendResponse(res);
+        });
+        return true;
+      }
 
-    const res = handleFormMitraMessage(msg);
-    if (!res) return;
-    if (isSubFrame) {
-      const hasInspect = msg?.type === 'FORMMITRA_INSPECT' && ((res.fields?.length || 0) > 0 || (res.unmatched?.length || 0) > 0);
-      const hasFill = msg?.type === 'FORMMITRA_FILL' && ((res.filledCount || 0) > 0 || (res.attachedCount || 0) > 0 || (res.preservedCount || 0) > 0);
-      const hasUndo = msg?.type === 'FORMMITRA_UNDO' && (res.undoneCount || 0) > 0;
-      if (!hasInspect && !hasFill && !hasUndo) return;
-    }
-    sendResponse(res);
-  });
+      const res = handleFormMitraMessage(msg);
+      if (!res) return;
+      if (isSubFrame) {
+        const hasInspect = msg?.type === 'FORMMITRA_INSPECT' && ((res.fields?.length || 0) > 0 || (res.unmatched?.length || 0) > 0);
+        const hasFill = msg?.type === 'FORMMITRA_FILL' && ((res.filledCount || 0) > 0 || (res.attachedCount || 0) > 0 || (res.preservedCount || 0) > 0);
+        const hasUndo = msg?.type === 'FORMMITRA_UNDO' && (res.undoneCount || 0) > 0;
+        if (!hasInspect && !hasFill && !hasUndo) return;
+      }
+      sendResponse(res);
+    });
+  }
 })();

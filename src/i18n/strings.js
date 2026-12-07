@@ -23,8 +23,13 @@ export const STRINGS = {
     proSub: 'Launch offer ₹99/month • Standard tools stay free',
     shareWhatsApp: 'Share on WhatsApp',
     extGuideTitle: 'Load Chrome Side-Panel Extension (Desktop / Laptop):',
+    extStep0: 'Download & unzip formmitra-extension.zip on your computer',
     extStep1: 'Open chrome://extensions in Google Chrome',
-    extStep2: 'Turn on Developer mode → Load unpacked → select dist-extension folder.',
+    extStep2: 'Turn on Developer mode → Load unpacked → select the unzipped folder.',
+    downloadExtBtn: 'Download Extension (.zip)',
+    downloadApkBtn: 'Download Android App (.apk)',
+    mobileAppHint: 'Android App: Floating FM button & 1-click portal autofill (minimal internet-only permission).',
+    extActiveBadge: 'Extension Connected',
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'Upload / Drop Files',
@@ -335,8 +340,13 @@ export const STRINGS = {
     proSub: 'लॉन्च ऑफर सिर्फ ₹99/महीना • सामान्य टूल हमेशा फ्री',
     shareWhatsApp: 'WhatsApp पर शेयर करें',
     extGuideTitle: 'लैपटॉप में Chrome एक्सटेंशन ऐसे जोड़ें:',
+    extStep0: 'कंप्यूटर पर formmitra-extension.zip डाउनलोड करें और अनज़िप (Unzip) करें',
     extStep1: 'Google Chrome में chrome://extensions खोलें',
-    extStep2: 'Developer mode चालू करें → Load unpacked दबाएं → dist-extension फोल्डर चुनें।',
+    extStep2: 'Developer mode चालू करें → Load unpacked दबाएं → अनज़िप किया गया फोल्डर चुनें।',
+    downloadExtBtn: 'एक्सटेंशन डाउनलोड (.zip)',
+    downloadApkBtn: 'Android ऐप डाउनलोड (.apk)',
+    mobileAppHint: 'Android ऐप: फ्लोटिंग FM बटन और 1-क्लिक फॉर्म भरने की सुविधा (न्यूनतम अनुमति के साथ)।',
+    extActiveBadge: 'एक्सटेंशन जुड़ा हुआ है',
 
     // Top Persistent Upload Bar & Tray
     quickUploadBtn: 'फाइल / फोटो डालें',

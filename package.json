@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build:web": "vite build",
     "build:ext": "vite build --mode extension",
-    "build:all": "npm run build && npm run build:ext",
+    "build": "npm run build:ext && npm run build:web && node scripts/package-extension.mjs",
+    "build:all": "npm run build",
     "preview": "vite preview",
     "test:unit": "node --test tests/unit/*.test.mjs",
     "test:e2e": "python tests/e2e_verify.py",

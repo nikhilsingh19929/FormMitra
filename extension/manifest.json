@@ -40,6 +40,17 @@
         "whatsappContent.js"
       ],
       "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://form-mitra-three.vercel.app/*",
+        "http://localhost:*/*",
+        "http://127.0.0.1:*/*"
+      ],
+      "js": [
+        "websiteBridge.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "optional_host_permissions": ["http://*/*", "https://*/*"],

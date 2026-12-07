@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Zap, Lock, AlertCircle, Loader2, X } from 'lucide-react';
+import { Zap, Lock, AlertCircle, Loader2, X, Download } from 'lucide-react';
 import { STRINGS } from './i18n/strings';
 import HeaderBar from './components/HeaderBar';
 import WorkspaceTop from './components/HomeHub';
@@ -279,12 +279,103 @@ export default function App() {
 
   const isExtension =
     typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.runtime.id);
+  const isAndroidApp =
+    typeof window !== 'undefined' && Boolean(window.FormMitraAndroid);
+  const [webBridgeReady, setWebBridgeReady] = useState(false);
+  const pendingBridgeCallsRef = useRef(new Map());
+  const incomingFilesRef = useRef(null);
   const t = STRINGS[lang] || STRINGS.en;
 
   useEffect(() => {
     document.documentElement.classList.toggle('fm-webapp', !isExtension);
     document.documentElement.lang = lang === 'hi' ? 'hi' : 'en';
   }, [isExtension, lang]);
+
+  // Website <-> Extension bridge detection & RPC response listener (Desktop web)
+  useEffect(() => {
+    if (isExtension || isAndroidApp || typeof window === 'undefined') return undefined;
+    const onMessage = (event) => {
+      if (event.source !== window || event.data?.channel !== 'FORMMITRA_EXT_BRIDGE') return;
+      if (event.data?.event === 'BRIDGE_READY') {
+        setWebBridgeReady(true);
+        return;
+      }
+      const { id, response } = event.data || {};
+      if (id && pendingBridgeCallsRef.current.has(id)) {
+        const resolver = pendingBridgeCallsRef.current.get(id);
+        pendingBridgeCallsRef.current.delete(id);
+        resolver(response);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    const pingId = `ping-${Date.now()}`;
+    const timer = setTimeout(() => {
+      window.postMessage({ channel: 'FORMMITRA_WEB_BRIDGE', action: 'PING', id: pingId }, window.location.origin);
+    }, 150);
+    pendingBridgeCallsRef.current.set(pingId, (resp) => {
+      if (resp?.ok) setWebBridgeReady(true);
+    });
+    return () => {
+      clearTimeout(timer);
+      window.removeEventListener('message', onMessage);
+    };
+  }, [isExtension, isAndroidApp]);
+
+  const callExtensionBridge = (action, payload) => new Promise((resolve) => {
+    if (typeof window === 'undefined' || !webBridgeReady) {
+      resolve({ ok: false, reason: 'bridge_unavailable' });
+      return;
+    }
+    const id = `fm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const timeout = setTimeout(() => {
+      pendingBridgeCallsRef.current.delete(id);
+      resolve({ ok: false, reason: 'bridge_timeout' });
+    }, 6000);
+    pendingBridgeCallsRef.current.set(id, (resp) => {
+      clearTimeout(timeout);
+      resolve(resp || { ok: false, reason: 'bridge_no_response' });
+    });
+    window.postMessage({ channel: 'FORMMITRA_WEB_BRIDGE', action, payload, id }, window.location.origin);
+  });
+
+  // Android Native App hooks: sync live extracted profile to Floating FM Assistant + accept Share intents
+  useEffect(() => {
+    if (!isAndroidApp || !aadhaarState?.data) return;
+    try {
+      const d = aadhaarState.data;
+      const syncPayload = {
+        ...d,
+        fatherName: d.fatherName || (aadhaarState.coRole === 'father' ? d.careOf : ''),
+        husbandName: aadhaarState.coRole === 'husband' ? d.careOf : d.husbandName || '',
+        learnedMap: learnedSiteMap,
+      };
+      window.FormMitraAndroid.setProfileJson(JSON.stringify(syncPayload));
+    } catch {
+      // Non-fatal bridge sync error
+    }
+  }, [isAndroidApp, aadhaarState.data, aadhaarState.coRole, learnedSiteMap]);
+
+  useEffect(() => {
+    if (!isAndroidApp || typeof window === 'undefined') return undefined;
+    window.__fmReceiveSharedFiles = (items) => {
+      try {
+        const files = (Array.isArray(items) ? items : []).map((it) => {
+          const bin = atob(it.base64 || '');
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          return new File([bytes], it.name || `shared-${Date.now()}.jpg`, { type: it.mime || 'image/jpeg' });
+        });
+        if (files.length && incomingFilesRef.current) {
+          incomingFilesRef.current(files);
+        }
+      } catch {
+        // Ignore malformed share payload
+      }
+    };
+    return () => {
+      try { delete window.__fmReceiveSharedFiles; } catch { window.__fmReceiveSharedFiles = undefined; }
+    };
+  }, [isAndroidApp]);
 
   // URL Navigation sync (tool, workspace, batch, layout) + Back/Forward history listener
   const popstateNavRef = useRef(false);
@@ -903,6 +994,7 @@ export default function App() {
   };
 
   const handleIncomingFiles = (fileList) => intakeFiles(fileList, { ...(autoRouteRef.current ? {} : { targetTool: activeTool }), source: 'upload' });
+  incomingFilesRef.current = handleIncomingFiles;
 
   const handleToggleSelectFile = (fileId) => {
     setSelectedFileIds((prev) => {
@@ -2308,8 +2400,49 @@ export default function App() {
       preparedFiles: preparedAttachments,
       learnedMap: learnedSiteMap,
     };
-    const { fillActiveChromeTab } = await loadTabAutofill();
-    const resp = await fillActiveChromeTab(payload, replaceExisting);
+    if (isAndroidApp && window.FormMitraAndroid?.fillInPortal) {
+      window.FormMitraAndroid.fillInPortal(JSON.stringify(payload), Boolean(replaceExisting), '');
+      if (jobIdRef.current !== fillJobId) return;
+      setAadhaarState((prev) => ({
+        ...prev,
+        fillStatus: 'Opened Portal Browser — tap floating FM button anytime to fill or copy.',
+      }));
+      return;
+    }
+
+    if (!isExtension && webBridgeReady) {
+      const bResp = await callExtensionBridge('FILL_PORTAL_TAB', {
+        profile: payload,
+        replaceExisting: Boolean(replaceExisting),
+      });
+      if (jobIdRef.current !== fillJobId) return;
+      let bMsg = '';
+      if (bResp?.ok) {
+        const parts = [];
+        if (bResp.filledCount > 0) parts.push(`${bResp.filledCount} ${t.fillStatusDone}`);
+        if (bResp.attachedCount > 0) parts.push(`${bResp.attachedCount} ${t.fillStatusAttached}`);
+        if (bResp.preservedCount > 0) parts.push(`${bResp.preservedCount} ${t.fillStatusPreserved}`);
+        if (skippedCheckCount > 0) parts.push(`${skippedCheckCount} ${t.unverifiedSkipped}`);
+        bMsg = parts.join(' • ');
+      } else if (bResp?.reason === 'no_portal_tab') {
+        bMsg = 'Open the portal tab in this Chrome window first, then click Confirm & Fill.';
+      } else if (bResp?.reason === 'permission_required') {
+        bMsg = 'Click the FormMitra Chrome extension icon once on that portal tab to allow access, then fill again.';
+      } else {
+        bMsg = t.fillNoMatch;
+      }
+      setAadhaarState((prev) => ({ ...prev, fillStatus: bMsg, canUndo: Boolean(bResp?.canUndo) }));
+      return;
+    }
+
+    const { fillActiveChromeTab, requestActiveTabAccess } = await loadTabAutofill();
+    let resp = await fillActiveChromeTab(payload, replaceExisting);
+    if (resp?.reason === 'permission_required') {
+      const granted = await requestActiveTabAccess();
+      if (granted) {
+        resp = await fillActiveChromeTab(payload, replaceExisting);
+      }
+    }
     if (jobIdRef.current !== fillJobId) return;
     let msg = '';
     if (resp.ok) {
@@ -2336,6 +2469,17 @@ export default function App() {
   };
 
   const handleUndoFill = async () => {
+    if (!isExtension && webBridgeReady) {
+      const bResp = await callExtensionBridge('UNDO_PORTAL_TAB', {});
+      if (bResp?.ok) {
+        setAadhaarState((prev) => ({
+          ...prev,
+          fillStatus: `${t.fillStatusUndone} (${bResp.undoneCount})`,
+          canUndo: false,
+        }));
+      }
+      return;
+    }
     const { undoActiveChromeTab } = await loadTabAutofill();
     const resp = await undoActiveChromeTab();
     if (resp.ok) {
@@ -2592,6 +2736,7 @@ export default function App() {
             formFields={formFields}
             activePageMeta={activePageMeta}
             isExtension={isExtension}
+            canDirectFill={isExtension || isAndroidApp || webBridgeReady}
             aadhaarState={aadhaarState}
             setAadhaarState={setAadhaarState}
             customerFiles={customerFiles}
@@ -2703,39 +2848,74 @@ export default function App() {
           </div>
         )}
 
-        {/* Bottom Extension / Mobile / Pro / WhatsApp Bar */}
+        {/* Bottom Extension / Mobile App Download / Pro / WhatsApp Bar */}
         <div className="space-y-2.5 pt-1">
-          {!isExtension && isMobileViewport && (
-            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center gap-2.5 text-xs font-semibold text-[#1E293B]">
-              <WhatsAppIcon className="w-5 h-5 shrink-0" />
-              <span className="leading-snug">{t.mobileShareHint}</span>
+          {!isExtension && !isAndroidApp && isMobileViewport && (
+            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
+                <WhatsAppIcon className="w-5 h-5 shrink-0" />
+                <span className="leading-snug">{t.mobileAppHint || t.mobileShareHint}</span>
+              </div>
+              <a
+                href="/formmitra-mobile.apk"
+                download="formmitra-mobile.apk"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{t.downloadApkBtn}</span>
+              </a>
             </div>
           )}
 
-          {!isExtension && !isMobileViewport && (
-            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+          {!isExtension && !isAndroidApp && !isMobileViewport && (
+            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
               <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
                 <ChromeLogoIcon className="w-6 h-6 shrink-0" />
                 <span className="leading-snug">{t.desktopWaHint || t.installExtBanner}</span>
+                {webBridgeReady && (
+                  <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10px] font-extrabold shrink-0">
+                    {t.extActiveBadge}
+                  </span>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setExtNotice((v) => !v)}
-                className="px-3 py-1.5 rounded-full bg-[#0F172A] text-white text-[11px] font-bold cursor-pointer shrink-0"
-              >
-                {t.installExtBtn}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href="/formmitra-extension.zip"
+                  download="formmitra-extension.zip"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{t.downloadExtBtn}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setExtNotice((v) => !v)}
+                  className="px-3 py-1.5 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-[11px] font-bold cursor-pointer"
+                >
+                  {t.installExtBtn}
+                </button>
+              </div>
             </div>
           )}
 
-          {extNotice && !isExtension && !isMobileViewport && (
+          {extNotice && !isExtension && !isAndroidApp && !isMobileViewport && (
             <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-3.5 text-xs text-[#334155] space-y-1">
-              <div className="font-bold text-[#0F172A] flex items-center gap-2">
-                <ChromeLogoIcon className="w-4 h-4" />
-                <span>{t.extGuideTitle}</span>
+              <div className="font-bold text-[#0F172A] flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <ChromeLogoIcon className="w-4 h-4" />
+                  <span>{t.extGuideTitle}</span>
+                </span>
+                <a
+                  href="/formmitra-mobile.apk"
+                  download="formmitra-mobile.apk"
+                  className="text-[11px] text-[#0284C7] hover:underline font-bold"
+                >
+                  {t.downloadApkBtn}
+                </a>
               </div>
-              <p>1. {t.extStep1}</p>
-              <p>2. {t.extStep2}</p>
+              <p>1. {t.extStep0}</p>
+              <p>2. {t.extStep1}</p>
+              <p>3. {t.extStep2}</p>
             </div>
           )}
 

@@ -293,5 +293,76 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
+  if (msg.type === 'FM_WEB_BRIDGE') {
+    const action = msg.action;
+    if (action === 'FILL_PORTAL_TAB') {
+      const { profile, replaceExisting = false, targetUrl = '' } = msg.payload || {};
+      (async () => {
+        const tabs = await chrome.tabs.query({ currentWindow: true });
+        const portalTab = (tabs || [])
+          .filter((t) => {
+            const u = t?.url || '';
+            if (!/^https?:\/\//i.test(u)) return false;
+            if (u.startsWith('https://form-mitra-three.vercel.app')) return false;
+            if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u)) return false;
+            if (targetUrl) {
+              try {
+                return new URL(u).origin === new URL(targetUrl).origin;
+              } catch {
+                return false;
+              }
+            }
+            return true;
+          })
+          .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+
+        if (!portalTab?.id) {
+          sendResponse({ ok: false, reason: 'no_portal_tab' });
+          return;
+        }
+
+        try {
+          await chrome.scripting.executeScript({ target: { tabId: portalTab.id }, files: ['content.js'] });
+        } catch {
+          sendResponse({ ok: false, reason: 'permission_required' });
+          return;
+        }
+
+        const fillResp = await chrome.tabs.sendMessage(portalTab.id, {
+          type: 'FORMMITRA_FILL',
+          profile: profile || {},
+          replaceExisting: Boolean(replaceExisting),
+          async: true,
+        }).catch(() => null);
+
+        if (fillResp?.ok) {
+          await chrome.tabs.update(portalTab.id, { active: true }).catch(() => {});
+          sendResponse(fillResp);
+        } else {
+          sendResponse(fillResp || { ok: false, reason: 'no_matching_fields' });
+        }
+      })();
+      return true;
+    }
+
+    if (action === 'UNDO_PORTAL_TAB') {
+      (async () => {
+        const tabs = await chrome.tabs.query({ currentWindow: true });
+        const portalTab = (tabs || [])
+          .filter((t) => /^https?:\/\//i.test(t?.url || '') && !t.url.startsWith('https://form-mitra-three.vercel.app') && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(t.url))
+          .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
+        if (!portalTab?.id) {
+          sendResponse({ ok: false, reason: 'no_portal_tab' });
+          return;
+        }
+        const res = await chrome.tabs.sendMessage(portalTab.id, { type: 'FORMMITRA_UNDO' }).catch(() => null);
+        sendResponse(res || { ok: false, reason: 'no_matching_fields' });
+      })();
+      return true;
+    }
+
+    return false;
+  }
+
   return false;
 });

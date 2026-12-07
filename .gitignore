@@ -30,3 +30,9 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 public/tesseract/
+
+# Android Gradle local / build artifacts (source & public/formmitra-mobile.apk remain tracked)
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

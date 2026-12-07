@@ -53,7 +53,7 @@ function copyRuntimeAssets(isExt) {
             for (const item of readdirSync(dir, { withFileTypes: true })) {
               const rel = `${prefix}${item.name}`
               if (item.isDirectory()) collect(resolve(dir, item.name), `${rel}/`)
-              else if (!['sw.js', 'index.html', 'manifest.webmanifest'].includes(rel)) {
+              else if (!['sw.js', 'index.html', 'manifest.webmanifest'].includes(rel) && !rel.endsWith('.apk') && !rel.endsWith('.zip')) {
                 assets.push({ url: `/${rel}`, revision: createHash('sha256').update(readFileSync(resolve(dir, item.name))).digest('hex') })
               }
             }
@@ -66,12 +66,12 @@ function copyRuntimeAssets(isExt) {
         return
       }
 
-      // Keep web-only PWA files out of the Chrome extension bundle
-      for (const webOnly of ['manifest.webmanifest', 'sw.js']) {
+      // Keep web-only PWA files and installer archives out of the Chrome extension bundle
+      for (const webOnly of ['manifest.webmanifest', 'sw.js', 'formmitra-mobile.apk', 'formmitra-extension.zip']) {
         const stale = resolve(targetDir, webOnly)
         if (existsSync(stale)) unlinkSync(stale)
       }
-      for (const file of ['manifest.json', 'background.js', 'content.js', 'whatsappContent.js']) {
+      for (const file of ['manifest.json', 'background.js', 'content.js', 'whatsappContent.js', 'websiteBridge.js']) {
         const src = resolve(__dirname, 'extension', file)
         const dest = resolve(targetDir, file)
         if (!existsSync(src)) continue
