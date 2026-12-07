@@ -203,7 +203,7 @@ export default function WorkspaceTop({
                       onRemoveFile(item.id);
                     }}
                     aria-label={`Remove ${item.name}`}
-                    className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
+                    className="absolute -top-2 -right-2 min-w-9 min-h-9 rounded-full bg-[#0F172A] text-white flex items-center justify-center cursor-pointer shadow-md"
                   >
                     <X className="w-2.5 h-2.5" />
                   </button>
