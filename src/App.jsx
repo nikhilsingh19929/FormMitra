@@ -179,7 +179,7 @@ export default function App() {
   );
   // Auto-route: uploads are detected first (ID -> Read & Fill, anything else -> Note -> Excel).
   // Any manual tool tap, or a tool forced by the URL, turns it off until the next customer.
-  const autoRouteRef = useRef(!initialRoute.tool || initialRoute.reloaded);
+  const autoRouteRef = useRef(!initialRoute.tool || initialRoute.tool === 'note_excel' || initialRoute.reloaded);
   const autoRouteIntakeRef = useRef(false);
   const [routeNotice, setRouteNotice] = useState(null);
   const [detectedKindInfo, setDetectedKindInfo] = useState(null);
@@ -1503,16 +1503,17 @@ export default function App() {
             if (!qr && rawCanvases.canvases[0]) {
               const c0 = rawCanvases.canvases[0];
               const q0 = assessInputQuality(c0.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, c0.width, c0.height).data, c0.width, c0.height, { isPdf: entry.isPdf });
-              isRuledOrHw = Boolean(q0?.isRuled || Number(q0?.handwritingScore || 0) >= 0.45);
+              const isPortraitPage = c0.height > c0.width * 1.15;
+              isRuledOrHw = Boolean(Number(q0?.handwritingScore || 0) >= 0.45 || (q0?.isRuled && isPortraitPage));
             }
             decodedItems.push({ entry, raw: rawCanvases, qr, isRuledOrHw });
           }
 
+          const anyQrFound = decodedItems.some((d) => Boolean(d.qr));
           const batchTargets = decodedItems.filter((d) => !d.qr && !(d.raw.digitalText && d.raw.digitalText.trim().length >= 30));
-          const allSameKind = batchTargets.length >= 2 && batchTargets.every((d) => d.isRuledOrHw === batchTargets[0].isRuledOrHw);
-          const totalBatchPages = batchTargets.reduce((n, d) => n + d.raw.canvases.length, 0);
+          const allSameKind = batchTargets.length >= 2 && (anyQrFound || batchTargets.every((d) => d.isRuledOrHw === batchTargets[0].isRuledOrHw));
 
-          if (batchTargets.length >= 2 && totalBatchPages <= 4 && (!shouldAutoRoute || allSameKind)) {
+          if ((batchTargets.length >= 2 || (anyQrFound && batchTargets.length >= 1)) && (!shouldAutoRoute || allSameKind)) {
             for (const item of decodedItems) {
               if (item.qr) {
                 latestQrData = item.qr;
@@ -1526,12 +1527,16 @@ export default function App() {
             const camCanvases = [];
             const camPreviews = [];
             for (const item of batchTargets) {
-              const kind = shouldAutoRoute ? 'document-page' : 'id-card';
-              const maxDim = shouldAutoRoute ? 1500 : 1400;
-              const pagePreps = await Promise.all(item.raw.canvases.map((c) => prepareCamScannerPage(c, kind, { maxDim })));
+              const kind = shouldAutoRoute && !anyQrFound ? 'document-page' : 'id-card';
+              const maxDim = shouldAutoRoute && !anyQrFound ? 1500 : 1400;
+              // Keep 1 representative canvas per file when >4 total pages so all uploaded files fit in 1 request.
+              const rawSlices = item.raw.canvases.length > 1 && batchTargets.length >= 3
+                ? [item.raw.canvases[0]]
+                : item.raw.canvases;
+              const pagePreps = await Promise.all(rawSlices.map((c) => prepareCamScannerPage(c, kind, { maxDim })));
               pagePreps.forEach((p) => {
                 camPreps.push(p);
-                camCanvases.push(p.canvas);
+                if (camCanvases.length < 4) camCanvases.push(p.canvas);
               });
               const purl = pagePreps[0]?.canvas ? canvasToCompactUrl(pagePreps[0].canvas, 960) : '';
               camPreviews.push(purl);
@@ -1545,7 +1550,7 @@ export default function App() {
               }
             }
             const batchHash = batchTargets.map((d) => d.entry.contentHash || d.entry.id).join('|');
-            if (shouldAutoRoute) {
+            if (shouldAutoRoute && !anyQrFound) {
               const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 3 });
               const cachedBatch = !forceFresh ? await getCachedOcrResult(unifiedBatchKey).catch(() => null) : null;
               if (cachedBatch) unifiedCacheRef.current.set(unifiedBatchKey, cachedBatch);
@@ -1640,7 +1645,10 @@ export default function App() {
               }
               if (idBatchDoc) {
                 entryDocsList.push({ ...idBatchDoc, cropPreviewUrl: camPreviews[0] || '', entryId: batchTargets[0].entry.id, entryName: batchTargets.map((d) => d.entry.name).join(' + ') });
-                batchTargets.forEach((d) => handledBatchIds.add(d.entry.id));
+                batchTargets.forEach((d) => {
+                  entryClassifications.push({ id: d.entry.id, kind: idBatchDoc.docType || 'aadhaar', family: 'id', confidence: 0.9, needsAi: false });
+                  handledBatchIds.add(d.entry.id);
+                });
               }
             }
             camPreps.forEach((p) => p.release());
@@ -2148,10 +2156,17 @@ export default function App() {
       // An ID needs an actual identifier. A handwritten page that merely defaults to "aadhaar" is not an ID.
       const hasIdentity = (d) =>
         Boolean(d) &&
-        ID_TYPES.includes(d.docType) &&
-        (['birth_certificate', 'passing_certificate'].includes(d.docType) ||
-          d.aadhaarNumber || d.panNumber || d.passportNumber || d.maskedAadhaar || (d.dob && d.name));
-      const anyIdFound = hasIdentity(finalData) || latestPerEntryDocs.some(hasIdentity);
+        (d.aadhaarNumber ||
+          d.panNumber ||
+          d.passportNumber ||
+          d.maskedAadhaar ||
+          (ID_TYPES.includes(d.docType) &&
+            (['birth_certificate', 'passing_certificate'].includes(d.docType) || (d.dob && d.name))) ||
+          (d.fullAddress && d.pincode && d.name));
+      const anyIdFound =
+        hasIdentity(finalData) ||
+        latestPerEntryDocs.some(hasIdentity) ||
+        entryClassifications.some((c) => c.family === 'id');
       if (shouldAutoRoute && autoRouteRef.current) {
         if ((anyIdFound || isMixedAutoBatch) && activeTool !== 'aadhaar') {
           setActiveTool('aadhaar');

@@ -477,16 +477,110 @@ export default function AadhaarTool({
               </div>
             )}
 
+            {/* Top All-in-One Confirm + Fill + Copy All + Undo Bar */}
+            {(docType !== 'unknown' || data.name || data.aadhaarNumber || data.panNumber || data.passportNumber || data.fullAddress) && (
+              <div className="space-y-2 pb-1">
+                <p className="text-xs text-slate-600">{t.singleReviewHint}</p>
+                <div className="flex flex-wrap gap-2">
+                  {isExtension ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (data.identityConflict) return;
+                        const portalWantsSplit = formFields?.some((f) => f.subKey === 'givenName' || f.subKey === 'middleName' || f.subKey === 'surname');
+                        const suggested = portalWantsSplit && data.name ? splitPersonNameParts(data.name) : null;
+                        const withSplit = suggested
+                          ? {
+                              ...data,
+                              givenName: data.givenName ?? suggested.givenName,
+                              middleName: data.middleName ?? suggested.middleName,
+                              surname: data.surname ?? suggested.surname,
+                            }
+                          : data;
+                        const reviewed = confirmDisplayedFields(withSplit);
+                        setAadhaarState(prev => ({ ...prev, data: reviewed }));
+                        onFill(replaceExisting, reviewed);
+                      }}
+                      disabled={isBusy || Boolean(data.identityConflict)}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                    >
+                      <Zap className="w-4 h-4 fill-white" />
+                      <span>{t.confirmAndFill}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (data.identityConflict) return;
+                        setAadhaarState(prev => ({ ...prev, data: confirmDisplayedFields(data) }));
+                        handleCopyAll();
+                      }}
+                      disabled={isBusy || Boolean(data.identityConflict)}
+                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
+                    >
+                      {copiedAll ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                      <span>{copiedAll ? t.copiedAllBtn : t.copyAllBtn}</span>
+                    </button>
+                  )}
+
+                  {canUndo && (
+                    <button
+                      type="button"
+                      onClick={onUndo}
+                      className="px-3.5 py-3 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-95"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>{t.undoFill}</span>
+                    </button>
+                  )}
+                </div>
+
+                {isExtension && (
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#475569] cursor-pointer select-none px-1">
+                    <input
+                      type="checkbox"
+                      checked={replaceExisting}
+                      onChange={(e) => setReplaceExisting(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#0284C7] rounded"
+                    />
+                    <span>{t.replaceToggle}</span>
+                  </label>
+                )}
+
+                {fillStatus && (
+                  <div className="text-xs text-center font-extrabold text-[#059669] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl py-1.5 px-3">
+                    {fillStatus}
+                  </div>
+                )}
+                {!isExtension && (
+                  <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
+                )}
+              </div>
+            )}
+
             {/* PAN CARD SPECIFIC FIELDS (Also shows Aadhaar/Address if merged in same packet) */}
             {docType === 'pan' && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {renderField('name', t.fieldHolderName, data.name)}
-                {renderField('fatherName', t.fieldFatherName, data.fatherName)}
-                {renderField('motherName', t.fieldMotherName, data.motherName)}
-                {renderField('dob', t.fieldDob, data.dob)}
-                {renderField('panNumber', t.fieldPanNumber, data.panNumber, true)}
-                {data.aadhaarNumber && renderField('aadhaarNumber', t.fieldAadhaarNumber || 'Aadhaar Number', data.aadhaarNumber)}
-                {data.gender && renderField('gender', t.fieldGender, data.gender)}
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {renderField('name', t.fieldHolderName, data.name)}
+                  {renderField('fatherName', t.fieldFatherName, data.fatherName)}
+                  {renderField('motherName', t.fieldMotherName, data.motherName)}
+                  {renderField('dob', t.fieldDob, data.dob)}
+                  {renderField('panNumber', t.fieldPanNumber, data.panNumber, true)}
+                  {data.aadhaarNumber && renderField('aadhaarNumber', t.fieldAadhaarNumber || 'Aadhaar Number', data.aadhaarNumber)}
+                  {data.gender && renderField('gender', t.fieldGender, data.gender)}
+                </div>
+                {(data.careOf || data.fullAddress || data.pincode || data.district || data.state) && (
+                  <div className="space-y-2">
+                    {data.careOf && renderField('careOf', t.aadhaarCoPrompt || 'C/O', data.careOf)}
+                    {renderAddressField()}
+                    <div className="grid grid-cols-3 gap-2">
+                      {renderField('pincode', t.fieldPincode, data.pincode)}
+                      {renderField('district', t.fieldDistrict, data.district)}
+                      {renderField('state', t.fieldState, data.state)}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -755,86 +849,9 @@ export default function AadhaarTool({
                 )}
               </div>
             )}
-                {/* Top All-in-One Confirm + Fill + Copy All + Undo Bar */}
+            {/* 1-Click Missing-Document WhatsApp Reply Helper */}
             {docType !== 'unknown' && (
               <div className="space-y-2">
-                <p className="text-xs text-slate-600">{t.singleReviewHint}</p>
-                <div className="flex flex-wrap gap-2">
-                  {isExtension ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (data.identityConflict) return;
-                        const portalWantsSplit = formFields?.some((f) => f.subKey === 'givenName' || f.subKey === 'middleName' || f.subKey === 'surname');
-                        const suggested = portalWantsSplit && data.name ? splitPersonNameParts(data.name) : null;
-                        const withSplit = suggested
-                          ? {
-                              ...data,
-                              givenName: data.givenName ?? suggested.givenName,
-                              middleName: data.middleName ?? suggested.middleName,
-                              surname: data.surname ?? suggested.surname,
-                            }
-                          : data;
-                        const reviewed = confirmDisplayedFields(withSplit);
-                        setAadhaarState(prev => ({ ...prev, data: reviewed }));
-                        onFill(replaceExisting, reviewed);
-                      }}
-                      disabled={isBusy || Boolean(data.identityConflict)}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
-                    >
-                      <Zap className="w-4 h-4 fill-white" />
-                      <span>{t.confirmAndFill}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (data.identityConflict) return;
-                        setAadhaarState(prev => ({ ...prev, data: confirmDisplayedFields(data) }));
-                        handleCopyAll();
-                      }}
-                      disabled={isBusy || Boolean(data.identityConflict)}
-                      className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#10B981] to-[#059669] hover:from-[#059669] hover:to-[#047857] disabled:opacity-50 disabled:cursor-not-allowed text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(16,185,129,0.4)]"
-                    >
-                      {copiedAll ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                      <span>{copiedAll ? t.copiedAllBtn : t.copyAllBtn}</span>
-                    </button>
-                  )}
-
-                  {canUndo && (
-                    <button
-                      type="button"
-                      onClick={onUndo}
-                      className="px-3.5 py-3 rounded-2xl bg-[#FEF3C7] hover:bg-[#FDE68A] text-[#92400E] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-95"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>{t.undoFill}</span>
-                    </button>
-                  )}
-                </div>
-
-                {isExtension && (
-                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#475569] cursor-pointer select-none px-1">
-                    <input
-                      type="checkbox"
-                      checked={replaceExisting}
-                      onChange={(e) => setReplaceExisting(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#0284C7] rounded"
-                    />
-                    <span>{t.replaceToggle}</span>
-                  </label>
-                )}
-
-                {fillStatus && (
-                  <div className="text-xs text-center font-extrabold text-[#059669] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl py-1.5 px-3">
-                    {fillStatus}
-                  </div>
-                )}
-                {!isExtension && (
-                  <p className="text-[11px] text-center text-[#64748B] font-medium">{t.fillNoExt}</p>
-                )}
-
-                {/* 1-Click Missing-Document WhatsApp Reply Helper */}
                 <button
                   type="button"
                   onClick={() => {

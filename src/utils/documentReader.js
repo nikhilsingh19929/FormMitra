@@ -32,6 +32,9 @@ export function normalizeVisionReading(raw) {
   data.pincode = /^[1-8]\d{5}$/.test(data.pincode) ? data.pincode : '';
   data.aadhaarNumber = /^\d{12}$/.test(data.aadhaarNumber.replace(/\s/g, '')) ? data.aadhaarNumber.replace(/\s/g, '') : '';
   data.aadhaarLast4 = data.aadhaarNumber.slice(-4);
+  if (data.docType !== 'passport' && (data.aadhaarNumber || (data.fullAddress && data.pincode))) {
+    data.docType = 'aadhaar';
+  }
   data.gender = ({ m: 'Male', male: 'Male', f: 'Female', female: 'Female', transgender: 'Transgender' })[data.gender.toLowerCase()] || '';
   // C/O alone never establishes father/husband. Keep these as separate facts.
   data.careOfRaw = data.careOf ? ({ father: 'S/O', husband: 'W/O' }[raw.relationship] || 'C/O') : '';
