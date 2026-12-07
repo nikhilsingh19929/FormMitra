@@ -2839,6 +2839,7 @@ export default function App() {
             isExtension={isExtension}
             requestedBatchId={activeBatchId}
             onBatchChange={setActiveBatchId}
+            onBusyChange={handleScannerBusyChange}
             onIntakeFiles={(files) => intakeFiles(files, { targetTool: 'scanner', source: 'scanner' })}
             onSendToTool={handleSendScannedToTool}
             onEnterFullTab={(bId) => {
