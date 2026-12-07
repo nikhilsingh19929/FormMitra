@@ -109,7 +109,8 @@ export default function AdminConsole() {
       });
       if (data.item) {
         setLastCreated(data.item);
-        setItems((prev) => [data.item, ...prev]);
+        const { code: oneTimeCode, ...safeItem } = data.item;
+        setItems((prev) => [safeItem, ...prev]);
         setLabel('');
         setCustomCode('');
       }
@@ -181,7 +182,7 @@ export default function AdminConsole() {
     return items.filter(
       (it) =>
         (it.label || '').toLowerCase().includes(q) ||
-        (it.code || '').toLowerCase().includes(q)
+        (it.codeMasked || '').toLowerCase().includes(q)
     );
   }, [items, search]);
 
@@ -438,21 +439,13 @@ export default function AdminConsole() {
                         <span className="text-xs font-extrabold text-[#0F172A]">{it.label || 'Cafe User'}</span>
                         <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${st.cls}`}>{st.label}</span>
                       </div>
-                      <div className="font-mono text-xs font-bold text-[#334155] break-all">{it.code}</div>
+                      <div className="font-mono text-xs font-bold text-[#334155] break-all">{it.codeMasked || '••••••••'}</div>
                       <div className="text-[11px] text-[#64748B]">
                         Scans: {it.usedScans || 0}{it.maxScans != null ? ` / ${it.maxScans}` : ' (Unlimited)'} • Expires: {formatDate(it.expiresAt)}
                       </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => copyText(it.id, it.code)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-[11px] font-bold text-[#334155] cursor-pointer"
-                      >
-                        {copiedId === it.id ? <Check className="w-3 h-3 text-[#059669]" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedId === it.id ? 'Copied' : 'Copy'}</span>
-                      </button>
                       <button
                         type="button"
                         onClick={() => handleExtend(it, 30)}
