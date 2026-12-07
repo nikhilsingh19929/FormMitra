@@ -2705,6 +2705,7 @@ export default function App() {
             progress={job.progress}
             cancelLabel={t.cancelJob}
             onCancel={cancelJob}
+            hint="Uploads are paused until this task finishes."
           />
         )}
 
