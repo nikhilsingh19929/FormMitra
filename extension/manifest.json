@@ -43,7 +43,7 @@
     },
     {
       "matches": [
-        "https://form-mitra-three.vercel.app/*",
+        "https://docmitra1.vercel.app/*",
         "http://localhost:*/*",
         "http://127.0.0.1:*/*"
       ],
@@ -57,6 +57,6 @@
   "host_permissions": [
     "https://web.whatsapp.com/*",
     "http://127.0.0.1:8787/*",
-    "https://form-mitra-three.vercel.app/*"
+    "https://docmitra1.vercel.app/*"
   ]
 }

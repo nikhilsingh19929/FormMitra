@@ -514,7 +514,7 @@ const AI_READER_URL = (() => {
   const fromEnv = import.meta.env?.VITE_AI_PROXY_URL;
   if (fromEnv) return fromEnv;
   if (typeof location !== 'undefined' && location.protocol === 'chrome-extension:') {
-    return 'https://form-mitra-three.vercel.app/api/read-note';
+    return 'https://docmitra1.vercel.app/api/read-note';
   }
   return '/api/read-note';
 })();

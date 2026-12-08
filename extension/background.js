@@ -303,7 +303,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           .filter((t) => {
             const u = t?.url || '';
             if (!/^https?:\/\//i.test(u)) return false;
-            if (u.startsWith('https://form-mitra-three.vercel.app')) return false;
+            if (u.startsWith('https://docmitra1.vercel.app')) return false;
             if (/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(u)) return false;
             if (targetUrl) {
               try {
@@ -349,7 +349,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       (async () => {
         const tabs = await chrome.tabs.query({ currentWindow: true });
         const portalTab = (tabs || [])
-          .filter((t) => /^https?:\/\//i.test(t?.url || '') && !t.url.startsWith('https://form-mitra-three.vercel.app') && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(t.url))
+          .filter((t) => /^https?:\/\//i.test(t?.url || '') && !t.url.startsWith('https://docmitra1.vercel.app') && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(t.url))
           .sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0];
         if (!portalTab?.id) {
           sendResponse({ ok: false, reason: 'no_portal_tab' });

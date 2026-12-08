@@ -191,7 +191,7 @@ export async function verifyProKeyOnServer(accessKey, endpoint) {
   const clean = String(accessKey || '').trim();
   if (!clean) return { ok: false, error: 'Enter your Pro access key.' };
   const target = endpoint || (typeof location !== 'undefined' && location.protocol === 'chrome-extension:'
-    ? 'https://form-mitra-three.vercel.app/api/read-document'
+    ? 'https://docmitra1.vercel.app/api/read-document'
     : '/api/read-document');
   const resp = await fetch(target, {
     method: 'POST',

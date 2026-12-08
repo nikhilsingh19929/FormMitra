@@ -1523,7 +1523,7 @@ export default function App() {
                 };
               }
               const res = await readVisionDocument(aiCanvases, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
                 maxDim: 1280,
                 quality: 0.82,
@@ -1706,7 +1706,7 @@ export default function App() {
                 try {
                   if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
                   unifiedBatch = await readUnifiedVisionDocument(camCanvases, {
-                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
                     token: '',
                     maxDim: 1500,
                     quality: 0.84,
@@ -1767,7 +1767,7 @@ export default function App() {
                 try {
                   if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
                   idBatchDoc = await readVisionDocument(camCanvases, {
-                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
                     token: '',
                     maxDim: 1280,
                     quality: 0.82,
@@ -1875,7 +1875,7 @@ export default function App() {
             const readIdFastCached = async (pg, customCacheKey = idCacheKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readVisionDocument(pg.slice(0, 4), {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
                 maxDim: 1280,
                 quality: 0.82,
@@ -1892,7 +1892,7 @@ export default function App() {
             const readUnifiedCached = async (pg, customPersistKey = unifiedPersistKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readUnifiedVisionDocument(pg, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://form-mitra-three.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
                 token: '',
                 maxDim: 1500,
                 quality: 0.84,

@@ -53,7 +53,7 @@ import kotlin.math.abs
 class MainActivity : Activity() {
 
     companion object {
-        private const val FORMMITRA_URL = "https://form-mitra-three.vercel.app/"
+        private const val FORMMITRA_URL = "https://docmitra1.vercel.app/"
         private const val DEFAULT_PORTAL_URL = "https://myaadhaar.uidai.gov.in/"
         private const val FILE_CHOOSER_REQ = 4101
     }
