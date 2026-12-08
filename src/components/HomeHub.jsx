@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { Upload, Camera, Plus, FileText, X, Scissors } from 'lucide-react';
+import { Upload, Camera, Plus, FileText, X, Scissors, Check } from 'lucide-react';
 import {
   AadhaarCandyIcon,
   PhotoCandyIcon,
@@ -92,108 +92,102 @@ export default function WorkspaceTop({
     },
   ];
 
+  const pickFrom = (e) => {
+    // Copy before clearing: clearing `value` empties the live FileList on some browsers.
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (picked.length) onUploadFiles(picked);
+  };
+
   return (
-    <div className="space-y-2.5">
-      {/* Permanent Upload + Camera Bar */}
-      <div
+    <div className="space-y-3">
+      {/* Upload hero: gallery, PDF and camera, plus drag & drop */}
+      <section
         onDragOver={(e) => e.preventDefault()}
         onDrop={(e) => {
           e.preventDefault();
           if (isBusy) return;
           if (e.dataTransfer.files?.length) onUploadFiles(e.dataTransfer.files);
         }}
-        className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_8px_24px_-8px_rgba(15,23,42,0.08)] p-3 space-y-2"
+        className="relative overflow-hidden rounded-3xl p-4 sm:p-5 text-white bg-gradient-to-br from-[#2F5BFF] to-[#7A3BFF] shadow-[0_14px_32px_-14px_rgba(47,91,255,0.55)]"
       >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            // Copy before clearing: clearing `value` empties the live FileList on some browsers.
-            const picked = Array.from(e.target.files || []);
-            e.target.value = '';
-            if (picked.length) onUploadFiles(picked);
-          }}
-        />
-        <input
-          ref={pdfInputRef}
-          type="file"
-          accept="application/pdf,.pdf"
-          multiple
-          className="hidden"
-          onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            e.target.value = '';
-            if (picked.length) onUploadFiles(picked);
-          }}
-        />
-        <input
-          ref={cameraInputRef}
-          type="file"
-          accept="image/*"
-          capture="environment"
-          className="hidden"
-          onChange={(e) => {
-            const picked = Array.from(e.target.files || []);
-            e.target.value = '';
-            if (picked.length) onUploadFiles(picked);
-          }}
-        />
+        <div aria-hidden="true" className="pointer-events-none absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/15" />
+        <div aria-hidden="true" className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full bg-white/10" />
 
-        <div className="grid grid-cols-3 gap-2">
-          <button type="button" disabled={isBusy} onClick={openFilePicker}
-            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#1D4ED8] hover:to-[#1E40AF] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(37,99,235,0.4)]">
-            <Upload className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickGalleryBtn || 'Gallery'}</span>
-          </button>
-          <button type="button" disabled={isBusy} onClick={() => {
-              if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
-            }}
-            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#0F766E] to-[#0D9488] hover:from-[#0D9488] hover:to-[#0F766E] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(13,148,136,0.35)]">
-            <FileText className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickPdfBtn || 'PDF / Files'}</span>
-          </button>
-          <button type="button" disabled={isBusy} onClick={handleCameraClick}
-            className="py-3 px-2 rounded-2xl bg-gradient-to-r from-[#F59E0B] to-[#D97706] hover:from-[#D97706] hover:to-[#B45309] disabled:opacity-60 text-white font-extrabold text-xs sm:text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-[0_6px_16px_-4px_rgba(245,158,11,0.35)]">
-            <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
-          </button>
+        <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={pickFrom} />
+        <input ref={pdfInputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" onChange={pickFrom} />
+        <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={pickFrom} />
+
+        <div className="relative">
+          <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
+            {t.quickUploadBtn || 'Add documents'}
+          </h2>
+          <p className="mt-1 text-sm text-white/90 max-w-[28ch] sm:max-w-none">{t.privacyNote}</p>
+
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            <button type="button" disabled={isBusy} onClick={handleCameraClick}
+              className="min-h-[48px] px-2 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm">
+              <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
+            </button>
+            <button type="button" disabled={isBusy} onClick={openFilePicker}
+              className="min-h-[48px] px-2 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all">
+              <Upload className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickGalleryBtn || 'Gallery'}</span>
+            </button>
+            <button type="button" disabled={isBusy} onClick={() => {
+                if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
+              }}
+              className="min-h-[48px] px-2 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all">
+              <FileText className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickPdfBtn || 'PDF / Files'}</span>
+            </button>
+          </div>
+          <p className="mt-3 text-xs text-white/85">{t.quickPasteHint}</p>
         </div>
-        <p className="text-[10px] sm:text-[11px] text-center font-medium text-[#64748B]">{t.quickPasteHint}</p>
+      </section>
 
-        {/* Persistent Customer File Tray */}
-        {customerFiles.length > 0 && (
-          <div className="pt-2 border-t border-black/[0.06]">
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#475569]">
-                {t.trayLabel} ({customerFiles.length})
-              </span>
-              <div className="flex items-center gap-3">
-                <button type="button" disabled={isBusy} onClick={handleCameraClick}
-                  className="text-[11px] font-bold text-[#D97706] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
-                  <Camera className="w-3 h-3" /> {t.quickNextPageBtn || 'Add next page'}
-                </button>
-                <button type="button" disabled={isBusy} onClick={openFilePicker}
-                  className="text-[11px] font-bold text-[#2563EB] hover:underline inline-flex items-center gap-0.5 cursor-pointer">
-                  <Plus className="w-3 h-3" /> {t.addMoreFiles}
-                </button>
-              </div>
-            </div>
-            <div className="flex gap-2 overflow-x-auto pb-1">
-              {customerFiles.map((item) => {
-                const isSelected = !selectedFileIds?.length || selectedFileIds.includes(item.id);
-                return (
+      {/* Customer files */}
+      {customerFiles.length > 0 && (
+        <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_8px_24px_-12px_rgba(15,23,42,0.12)] p-3 sm:p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-[#0B1220]">
+              {t.trayLabel} {customerFiles.length}
+            </h3>
+            <button type="button" disabled={isBusy} onClick={handleCameraClick}
+              className="min-h-[40px] px-2 text-xs font-bold text-[#2F5BFF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60">
+              <Camera className="w-3.5 h-3.5" /> {t.quickNextPageBtn || 'Add next page'}
+            </button>
+          </div>
+
+          <div className="mt-2 flex gap-3 overflow-x-auto pt-2 pb-2 -mx-1 px-1">
+            {customerFiles.map((item) => {
+              const isSelected = !selectedFileIds?.length || selectedFileIds.includes(item.id);
+              return (
                 <div
                   key={item.id}
                   onClick={() => onToggleSelectFile?.(item.id)}
                   title={onToggleSelectFile ? 'Click to toggle selection' : item.name}
-                  className={`relative shrink-0 w-18 rounded-xl p-1 flex flex-col items-center transition-all ${
+                  className={`relative shrink-0 w-[84px] transition-opacity ${
                     onToggleSelectFile ? 'cursor-pointer' : ''
-                  } ${
-                    isSelected
-                      ? 'bg-[#EFF6FF] border-2 border-[#2563EB]'
-                      : 'bg-[#F8FAFC] border border-[#CBD5E1] opacity-60'
-                  }`}
+                  } ${isSelected ? '' : 'opacity-55'}`}
                 >
+                  <div
+                    className={`relative h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${
+                      isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'
+                    }`}
+                  >
+                    {item.previewUrl ? (
+                      <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
+                    ) : (
+                      <div className="w-full h-full bg-[#FEE2E2] text-[#E11D48] flex items-center justify-center">
+                        <FileText className="w-7 h-7" />
+                      </div>
+                    )}
+                    {isSelected && (
+                      <span className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-[#2F5BFF] text-white flex items-center justify-center">
+                        <Check className="w-3 h-3" strokeWidth={3} />
+                      </span>
+                    )}
+                  </div>
+
                   <button
                     type="button"
                     onClick={(e) => {
@@ -201,9 +195,9 @@ export default function WorkspaceTop({
                       onRemoveFile(item.id);
                     }}
                     aria-label={`Remove ${item.name}`}
-                    className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
+                    className="absolute -top-2 -right-2 z-10 w-8 h-8 rounded-full bg-white text-[#0B1220] border border-black/10 shadow-md flex items-center justify-center cursor-pointer"
                   >
-                    <X className="w-2.5 h-2.5" />
+                    <X className="w-4 h-4" />
                   </button>
                   {onCropFile && activeTool === 'aadhaar' && (
                     <button
@@ -214,31 +208,35 @@ export default function WorkspaceTop({
                       }}
                       aria-label={`Crop ${item.name}`}
                       title={t.adjustCropBtn || 'Crop'}
-                      className="absolute -top-1.5 -left-1.5 w-4 h-4 rounded-full bg-[#0284C7] text-white flex items-center justify-center cursor-pointer shadow-xs"
+                      className="absolute top-[52px] right-0 z-10 w-8 h-8 rounded-full bg-[#0284C7] text-white shadow-md flex items-center justify-center cursor-pointer"
                     >
-                      <Scissors className="w-2.5 h-2.5" />
+                      <Scissors className="w-4 h-4" />
                     </button>
                   )}
-                  {item.previewUrl ? (
-                    <img src={item.previewUrl} alt={item.name} className="w-14 h-10 object-cover rounded-lg" />
-                  ) : (
-                    <div className="w-14 h-10 rounded-lg bg-[#FEE2E2] text-[#E11D48] flex items-center justify-center">
-                      <FileText className="w-5 h-5" />
-                    </div>
-                  )}
-                  <span className="text-[9px] font-bold text-[#334155] truncate w-full text-center mt-1">
+                  <span className="block mt-1.5 text-xs font-semibold text-[#475569] truncate text-center">
                     {item.name}
                   </span>
                 </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
-      </div>
+              );
+            })}
 
-      {/* Quick Action Switcher (Always visible so operator never leaves workspace!) */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={openFilePicker}
+              aria-label={t.addMoreFiles}
+              title={t.addMoreFiles}
+              className="shrink-0 w-[84px] h-[84px] rounded-2xl border-2 border-dashed border-[#B9C2D6] text-[#64748B] hover:border-[#2F5BFF] hover:text-[#2F5BFF] flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-60 transition-colors"
+            >
+              <Plus className="w-6 h-6" />
+              <span className="text-xs font-bold">{t.addMoreFiles}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Tools: all six always visible, WA Scan third */}
+      <div className="grid grid-cols-3 lg:grid-cols-6 gap-2.5">
         {actions.map((act) => {
           const IconComp = act.IconComp;
           const isActive = activeTool === act.id;
@@ -247,21 +245,19 @@ export default function WorkspaceTop({
               key={act.id}
               type="button"
               onClick={() => onSelectAction(act.id)}
-              className={`text-left rounded-2xl border border-black/[0.06] p-2.5 transition-all cursor-pointer flex items-center gap-2 active:scale-95 ${
+              className={`min-h-[104px] rounded-3xl border border-black/[0.06] px-2 py-3 text-center transition-all cursor-pointer flex flex-col items-center justify-start gap-1.5 active:scale-[0.97] ${
                 isActive
-                  ? act.activeBorder + ' shadow-sm'
-                  : 'bg-white/90 hover:bg-white shadow-2xs'
+                  ? act.activeBorder + ' shadow-md'
+                  : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
               }`}
             >
-              <IconComp className="w-9 h-9 shrink-0 drop-shadow-2xs" />
-              <div className="min-w-0">
-                <span className={`inline-block px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${act.badgeStyle}`}>
-                  {act.badge}
-                </span>
-                <div className="text-xs font-extrabold text-[#0F172A] mt-0.5 truncate leading-tight">
-                  {act.title}
-                </div>
+              <IconComp className="w-11 h-11 shrink-0 drop-shadow-2xs" />
+              <div className="text-[13px] font-extrabold text-[#0B1220] leading-tight">
+                {act.title}
               </div>
+              <span className={`inline-block px-1.5 py-0.5 rounded-full text-xs font-bold ${act.badgeStyle}`}>
+                {act.badge}
+              </span>
             </button>
           );
         })}
