@@ -997,4 +997,247 @@ export default function ScannerTool({
                 <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
                   <div className="text-xs font-extrabold uppercase tracking-wider text-[#64748B]">
                     {t.scannerSendToTitle || 'Send Scanned Pages to FormMitra:'}
+                  </div>                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+                    {[
+                      { id: 'aadhaar', label: t.cardAadhaarTitle || 'Read & Fill' },
+                      { id: 'pvc', label: t.cardPvcTitle || 'PVC Print' },
+                      { id: 'photo', label: t.cardPhotoTitle || 'Photo & Sign' },
+                      { id: 'pdf', label: t.cardPdfTitle || 'Shrink PDF' },
+                      { id: 'note_excel', label: t.cardNoteExcelTitle || 'Word / Excel' },
+                    ].map((tool) => (
+                      <button
+                        key={tool.id}
+                        type="button"
+                        disabled={Boolean(busyMsg)}
+                        onClick={() => handleSendToFormMitraTool(tool.id)}
+                        className="py-2 min-h-[40px] px-2 rounded-xl bg-[#F8FAFC] hover:bg-[#E0F2FE] border border-[#CBD5E1] text-[#0F172A] text-xs font-bold cursor-pointer truncate"
+                      >
+                        {tool.label}
+                      </button>
+                    ))}
                   </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right / Bottom Column: Interactive Preview or Full-Tab 4-Corner Editor */}
+          <div className={fullTab ? 'lg:col-span-8 space-y-3' : 'space-y-3'}>
+            <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2.5 shadow-2xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-extrabold text-[#0F172A]">
+                    {activePage?.name || 'Document Page'}
+                  </span>
+                  {activePage?.detector && (
+                    <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#475569] text-xs font-bold">
+                      {activePage.detector}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => activePage && handleRotatePage(activePage.id, 90)}
+                    className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>{t.rotate90 || 'Rotate 90°'}</span>
+                  </button>
+
+                  {fullTab ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleAutoDetectActive}
+                        className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-bold cursor-pointer"
+                      >
+                        {t.scannerAutoDetectBtn || 'Auto-Detect'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistBatchUpdate((curr) => ({
+                            ...curr,
+                            pages: curr.pages.map((p) =>
+                              p.id === activePage?.id ? { ...p, corners: FULL_FRAME_CORNERS, detector: 'manual' } : p
+                            ),
+                          }))
+                        }
+                        className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] text-xs font-bold cursor-pointer"
+                      >
+                        {t.fullImageBtn || 'Full Image'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowEnhancedFull((v) => !v)}
+                        className={`px-2.5 py-2 min-h-[40px] rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer ${
+                          showEnhancedFull ? 'bg-[#059669] text-white' : 'bg-[#ECFDF5] text-[#047857]'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{showEnhancedFull ? (t.editCornersBtn || 'Edit Corners') : (t.previewScanBtn || 'Preview Scan')}</span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setCropModalOpen(true)}
+                      className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Scissors className="w-3.5 h-3.5" />
+                      <span>{t.adjustCropBtn || 'Adjust Corners / Crop'}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Canvas Area */}
+              {fullTab && !showEnhancedFull ? (
+                <div
+                  className="bg-[#0F172A] rounded-2xl p-3 flex items-center justify-center overflow-hidden"
+                  onPointerMove={(e) => {
+                    if (draggingIdx === -1) return;
+                    e.preventDefault();
+                    updateFullTabCornerFromPointer(e.clientX, e.clientY, draggingIdx);
+                  }}
+                >
+                  <div
+                    ref={editorContainerRef}
+                    className="relative inline-block touch-none max-w-full"
+                    style={{ maxHeight: '72vh' }}
+                  >
+                    {activeRawUrl && (
+                      <img
+                        src={activeRawUrl}
+                        alt={activePage?.name || 'Scan source'}
+                        draggable={false}
+                        className="block max-h-[70vh] max-w-full w-auto h-auto rounded-lg"
+                      />
+                    )}
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className="absolute inset-0 w-full h-full pointer-events-none"
+                    >
+                      <polygon
+                        points={polyPoints}
+                        fill="rgba(16, 185, 129, 0.16)"
+                        stroke="#34D399"
+                        strokeWidth="0.7"
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    </svg>
+                    {activeCorners.map((pt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        aria-label={`Corner ${idx + 1}`}
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDraggingIdx(idx);
+                        }}
+                        style={{
+                          left: `${pt.x * 100}%`,
+                          top: `${pt.y * 100}%`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                        className="absolute w-9 h-9 rounded-full bg-[#10B981] border-2 border-white shadow-lg cursor-grab active:cursor-grabbing flex items-center justify-center touch-none"
+                      >
+                        <span className="w-2 h-2 rounded-full bg-white" />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-[#0F172A] rounded-2xl p-2.5 flex items-center justify-center">
+                  {activeProcessedUrl ? (
+                    <img
+                      src={activeProcessedUrl}
+                      alt={activePage?.name || 'Enhanced scan'}
+                      className="max-h-[65vh] max-w-full w-auto h-auto rounded-lg shadow-md"
+                    />
+                  ) : (
+                    <div className="h-48 flex items-center justify-center text-xs text-slate-400">
+                      Rendering preview…
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Extracted OCR Text Box */}
+            {ocrPreviewText && (
+              <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-[#059669]" />
+                    <span>Extracted Text (300 DPI Local OCR)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(ocrPreviewText);
+                      setOcrCopied(true);
+                      setTimeout(() => setOcrCopied(false), 1800);
+                    }}
+                    className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                    <span>{ocrCopied ? 'Copied!' : 'Copy'}</span>
+                  </button>
+                </div>
+                <textarea
+                  value={ocrPreviewText}
+                  onChange={(e) => setOcrPreviewText(e.target.value)}
+                  rows={5}
+                  className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-2.5 text-xs font-mono text-[#0F172A] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Compact Side-Panel Modal Fallback for Quick 4-Corner Crop */}
+      {!fullTab && (
+        <CardCropModal
+          open={cropModalOpen}
+          title={t.adjustCropBtn || 'Adjust Corners / Crop'}
+          sourceCanvas={
+            activePage
+              ? rotatedCanvasCacheRef.current.get(`${activePage.id}:${((activePage.rotationDeg || 0) % 360 + 360) % 360}`) || null
+              : null
+          }
+          initialCorners={activePage?.corners || FULL_FRAME_CORNERS}
+          fixedAspect={null}
+          targetWidth={1800}
+          showEAadhaarShortcuts={false}
+          showScanModes={true}
+          defaultScanMode={activePage?.scanMode || SCAN_MODES.MAGIC_COLOR}
+          t={t}
+          onCancel={() => setCropModalOpen(false)}
+          onApply={async (_flatCanvas, meta) => {
+            setCropModalOpen(false);
+            if (!activePage) return;
+            await persistBatchUpdate((curr) => ({
+              ...curr,
+              pages: curr.pages.map((p) =>
+                p.id === activePage.id
+                  ? {
+                      ...p,
+                      corners: meta?.corners || p.corners,
+                      scanMode: meta?.scanMode || p.scanMode,
+                      detector: 'manual',
+                    }
+                  : p
+              ),
+            }));
+          }}
+        />
+      )}
+    </div>
+  );
+}
