@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Trash2, PauseCircle, PlayCircle, Mic, MoreHorizontal } from 'lucide-react';
+import { PauseCircle, PlayCircle, Mic, Sparkles, RotateCcw } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
 import { haptic } from '../utils/haptics';
 
@@ -33,7 +33,7 @@ export default function HeaderBar({
 
   return (
     <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-white/70 pt-[env(safe-area-inset-top)] backdrop-blur-2xl backdrop-saturate-150">
-      <div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1.5 sm:px-5 sm:py-2.5">
+      <div className="mx-auto flex max-w-5xl items-center gap-1.5 px-3 py-1.5 sm:px-5 sm:py-2.5">
         <div className="flex min-w-0 items-center gap-2">
           <FormMitraLogo className="h-8 w-8 shrink-0 sm:h-9 sm:w-9" />
           <div className="min-w-0">
@@ -49,16 +49,25 @@ export default function HeaderBar({
               className={`min-h-[32px] rounded-full px-2.5 text-[12px] font-bold transition ${lang === 'hi' ? 'bg-white text-black shadow-sm' : 'text-[#3C3C43]'}`}>हिंदी</button>
           </div>
           <button
+            type="button"
+            onClick={run(onClearAll)}
+            aria-label={t.clearSession}
+            className="flex h-[36px] items-center gap-1 rounded-full bg-[#FF3B30]/10 px-2.5 text-[#D70015] transition active:scale-95"
+          >
+            <RotateCcw className="h-4 w-4" />
+            <span className="hidden text-[12px] font-bold min-[400px]:inline">{lang === 'hi' ? 'अगला' : 'Next'}</span>
+          </button>
+          {(canPark || parkedList.length > 0 || (voiceSupported && onVoiceToggle)) && <button
             ref={btnRef}
             type="button"
             onClick={toggle}
             aria-haspopup="menu"
             aria-expanded={open}
-            className="relative flex h-[36px] w-[36px] items-center justify-center rounded-full bg-[#E5E5EA] text-[#3C3C43] transition active:scale-95"
+            className="relative flex h-[36px] w-[36px] items-center justify-center rounded-full bg-gradient-to-br from-[#007AFF] to-[#5E5CE6] text-white shadow-[0_4px_12px_-3px_rgba(0,122,255,0.6)] transition active:scale-95"
           >
-            <MoreHorizontal className="h-5 w-5" />
+            <Sparkles className="h-[18px] w-[18px]" />
             {attention && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-500" />}
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -85,9 +94,6 @@ export default function HeaderBar({
                 <Mic className={`h-4 w-4 shrink-0 ${voiceListening ? 'text-rose-600' : 'text-slate-500'}`} /><span>{voiceListening ? t.voiceListening : t.voiceBtn}</span>
               </button>
             )}
-            <button type="button" role="menuitem" onClick={run(onClearAll)} className={`${row} text-[#FF3B30]`}>
-              <Trash2 className="h-4 w-4 shrink-0" /><span>{t.clearSession || t.clearNote}</span>
-            </button>
           </div>
         </div>,
         document.body

@@ -29,7 +29,7 @@ export default function ProcessingNotice({
   if (!root) return null;
 
   const spinner = (
-    <svg className="h-4 w-4 shrink-0 animate-spin text-[#2563EB]" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <svg className="h-7 w-7 shrink-0 animate-spin text-[#007AFF]" viewBox="0 0 24 24" fill="none" aria-hidden="true">
       <circle className="opacity-20" cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="2.5" />
       <path d="M21.5 12a9.5 9.5 0 0 0-9.5-9.5" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
     </svg>
@@ -41,10 +41,10 @@ export default function ProcessingNotice({
         <button
           type="button"
           onClick={() => { haptic(8); setOpen(true); }}
-          className="mx-auto flex max-w-full items-center gap-2 rounded-full border border-slate-200/90 bg-white px-3.5 py-2 shadow-[0_8px_28px_-8px_rgba(15,23,42,0.3)] transition active:scale-95"
+          className="mx-auto flex max-w-full items-center gap-3 rounded-full border-2 border-[#007AFF] bg-white px-5 py-3 shadow-[0_12px_36px_-8px_rgba(0,122,255,0.45)] transition active:scale-95"
         >
           {spinner}
-          <span className="min-w-0 max-w-[62vw] truncate text-[12px] font-bold text-slate-900">{title}</span>
+          <span className="min-w-0 max-w-[70vw] truncate text-[17px] font-bold text-black">{title}</span>
           {pct > 0 && <span className="shrink-0 text-[11px] font-semibold tabular-nums text-slate-500">{pct}%</span>}
         </button>
       ) : (

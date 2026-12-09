@@ -148,3 +148,5 @@ html body { background-color: var(--fm-canvas); color: var(--fm-label); }
 .text-slate-600, .text-slate-700, .text-\[\#334155\] { color: var(--fm-label-2); }
 input, textarea, select { color: var(--fm-label); }
 input::placeholder, textarea::placeholder { color: #8E8E93; }
+
+#root > .min-h-screen { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
