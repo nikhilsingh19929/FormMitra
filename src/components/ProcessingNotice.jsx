@@ -16,8 +16,8 @@ function getRoot() {
 
 /** Floating status capsule; tap to expand into the full progress card. */
 export default function ProcessingNotice({
-  title = 'Please wait — good things take time',
-  subtitle = 'Preparing your document',
+  title = 'Processing document…',
+  subtitle = 'Preparing your files',
   progress = 0,
   cancelLabel = '',
   onCancel = null,

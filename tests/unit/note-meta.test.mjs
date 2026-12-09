@@ -57,4 +57,6 @@ test('English download uses the English text and file name; Hindi stays as writt
   assert.equal(cleanUnit('नग'), 'नग');
   const letterEn = localizeNote({ docBlocks: [{ id: 'p1-ai-text-0', type: 'paragraph', text: 'मैं अनापत्ति देता हूँ', textEn: 'I give no objection' }] }, 'en');
   assert.equal(letterEn.docBlocks[0].text, 'I give no objection');
+  const headingEn = localizeNote({ docBlocks: [{ id: 'p1-ai-text-1', type: 'heading', text: 'अनापत्ति प्रमाण पत्र', textEn: 'No Objection Certificate' }] }, 'en');
+  assert.equal(headingEn.docBlocks[0].text, 'No Objection Certificate');
 });

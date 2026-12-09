@@ -179,12 +179,6 @@ export default function PdfShrinkTool({
           )}
         </button>
 
-        {error && (
-          <div className="p-3 bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl text-xs font-bold text-[#BE123C]">
-            {error}
-          </div>
-        )}
-
         {result && (
           <ResultSheet><div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">

@@ -11,6 +11,7 @@ import {
   normalizeUnifiedKind,
   routeWithConfidenceGate,
   createExtractionCoordinator,
+  isAiServiceError,
 } from '../../src/utils/documentReader.js';
 import { createReaderServer, makeVisionRequest } from '../../server/document-reader.mjs';
 
@@ -350,4 +351,14 @@ test('in-flight deduplication coalesces concurrent AI calls for the same cacheKe
   assert.equal(fetchCalls, 1);
   assert.equal(a.name, 'DEDUPED PERSON');
   assert.equal(b.name, 'DEDUPED PERSON');
+});
+
+test('isAiServiceError surfaces only AI unavailability and demo-expired errors', () => {
+  assert.equal(isAiServiceError({ status: 402, accessRequired: true }), true);
+  assert.equal(isAiServiceError({ status: 503, message: 'AI reader unavailable' }), true);
+  assert.equal(isAiServiceError('Free AI trial scans finished. Enter a Pro access key to continue.'), true);
+  assert.equal(isAiServiceError('No internet / AI server unreachable'), true);
+  assert.equal(isAiServiceError('Could not auto-read text. Enter missing fields below (×):'), false);
+  assert.equal(isAiServiceError('Failed to read image.'), false);
+  assert.equal(isAiServiceError(''), false);
 });

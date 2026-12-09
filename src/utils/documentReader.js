@@ -194,6 +194,16 @@ export function notifyProAccessRequired(message = '') {
   window.dispatchEvent(new CustomEvent('formmitra:pro-required', { detail: { message } }));
 }
 
+export function isAiServiceError(errOrMsg) {
+  if (!errOrMsg) return false;
+  if (typeof errOrMsg === 'object') {
+    if (errOrMsg.accessRequired === true) return true;
+    if ([0, 402, 429, 500, 502, 503, 504].includes(errOrMsg.status)) return true;
+  }
+  const msg = typeof errOrMsg === 'string' ? errOrMsg : String(errOrMsg?.message || '');
+  return /\b(402|429|502|503|504)\b|ai reader|ai server|no internet|unavailable|timed out|too many requests|free ai trial|pro access key|demo|quota|rate.?limit|document reader busy|automatic reading/i.test(msg);
+}
+
 export async function verifyProKeyOnServer(accessKey, endpoint) {
   const clean = String(accessKey || '').trim();
   if (!clean) return { ok: false, error: 'Enter your Pro access key.' };

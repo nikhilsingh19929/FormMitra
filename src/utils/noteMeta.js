@@ -193,7 +193,7 @@ export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
     if (String(b.id || '').endsWith('-ai-table')) {
       return { ...b, rows: aiTableRows(outRows.filter((r) => (r.pageNum || 1) === (b.pageNum || 1)), lang) };
     }
-    if (en && b.type === 'paragraph' && text(b.textEn)) {
+    if (en && b.type !== 'table' && text(b.textEn)) {
       return { ...b, text: text(b.textEn) };
     }
     return b;

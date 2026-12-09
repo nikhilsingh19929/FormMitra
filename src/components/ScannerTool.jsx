@@ -703,7 +703,6 @@ export default function ScannerTool({
       </header>
 
       {busy && <ProcessingNotice title={busyMsg || (t.processingWaitTitle || 'Preparing your scan')} subtitle={t.processingWaitSub || 'Your files stay on this device'} />}
-      {errorMsg && <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm font-medium text-rose-800"><span>{errorMsg}</span><button type="button" onClick={() => setErrorMsg('')} className="shrink-0 text-rose-700 underline underline-offset-2">Dismiss</button></div>}
 
       {!pageCount ? (
         <section onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files?.length) handleAddFiles(e.dataTransfer.files); }} className="relative overflow-hidden rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm sm:p-8">

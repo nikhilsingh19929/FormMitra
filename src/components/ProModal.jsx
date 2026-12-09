@@ -55,12 +55,12 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
         <div className="flex items-start justify-between gap-2">
           <div>
             <span className="inline-block px-2.5 py-0.5 text-[11px] font-extrabold bg-[#FEF3C7] text-[#92400E] rounded-full">
-              {isHi ? 'वैकल्पिक PRO प्लान • ₹99/महीना' : 'OPTIONAL PRO PLAN • ₹99/MONTH'}
+              {isHi ? 'PRO प्लान • ₹99/माह' : 'PRO PLAN • ₹99/MONTH'}
             </span>
             <h3 className="text-lg font-extrabold text-[#0F172A] mt-2 leading-snug">
               {isHi
-                ? 'सुपर-फास्ट प्रोसेसिंग और मुश्किल डॉक्यूमेंट रीडर'
-                : 'Super-Fast Processing & Complex Form Docs'}
+                ? 'क्लाउड दस्तावेज़ एवं हस्तलेखन रीडर'
+                : 'Cloud Document & Handwriting Reader'}
             </h3>
           </div>
           <button
@@ -82,13 +82,13 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
         <p className="text-xs sm:text-sm text-[#475569] mt-2.5 leading-relaxed">
           {isHi ? (
             <>
-              आधार QR/ज़ेरॉक्स, पैन, पासपोर्ट MRZ, फोटो/साइन, PVC प्रिंट और PDF छोटा करना{' '}
-              <strong className="text-[#0F172A]">बिना किसी AI के हमेशा 100% फ्री</strong> रहेगा। Pro प्लान सिर्फ तब काम आता है जब आपको धीमे PC पर भी तुरंत रफ्तार या बड़ी मार्कशीट के नंबर पढ़ने हों:
+              आधार QR, पैन, पासपोर्ट MRZ, फ़ोटो/हस्ताक्षर, PVC प्रिंट और PDF संपीड़न{' '}
+              <strong className="text-[#0F172A]">आपके डिवाइस पर स्थानीय रूप से चलते हैं</strong>। Pro प्लान इन कार्यों के लिए अधिक क्लाउड AI सीमा प्रदान करता है:
             </>
           ) : (
             <>
-              Aadhaar QR/Xerox, PAN, Passport MRZ, Photo/Sign, PVC Print & PDF Shrink{' '}
-              <strong className="text-[#0F172A]">run 100% offline & free without AI</strong>. Upgrade only when you want instant speed on slow PCs or complex tables:
+              Aadhaar QR, PAN, Passport MRZ, Photo/Sign, PVC Print, and PDF compression{' '}
+              <strong className="text-[#0F172A]">run locally on your device</strong>. Pro provides higher cloud AI scan limits for:
             </>
           )}
         </p>
@@ -98,23 +98,23 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
             <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
             <span>
               {isHi
-                ? '10वीं / 12वीं मार्कशीट के सभी विषयों के नंबर और रोल नंबर ऑटो-रीड'
-                : '10th / 12th Marksheet subject-wise marks & board roll number extraction'}
+                ? '10वीं / 12वीं मार्कशीट के विषयवार अंक और रोल नंबर निकालना'
+                : '10th / 12th Marksheet subject-wise marks and roll number extraction'}
             </span>
           </li>
           <li className="flex items-start gap-2">
             <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
             <span>
               {isHi
-                ? 'जाति, आय और निवास प्रमाण पत्र नंबर और तारीख पढ़ना'
-                : 'Caste, Income & Domicile certificate number & issue date parsing'}
+                ? 'जाति, आय और निवास प्रमाणपत्र संख्या एवं जारी दिनांक निकालना'
+                : 'Caste, Income, and Domicile certificate number and issue date parsing'}
             </span>
           </li>
           <li className="flex items-start gap-2">
             <Check className="w-4 h-4 text-[#059669] shrink-0 mt-0.5" />
             <span>
-              <strong>{isHi ? 'लॉन्च ऑफर:' : 'Launch Offer:'}</strong>{' '}
-              {isHi ? 'सिर्फ ₹99/महीना (कोई सालाना बंधन नहीं)' : 'Just ₹99/month (start or pause anytime)'}
+              <strong>{isHi ? 'सदस्यता:' : 'Subscription:'}</strong>{' '}
+              {isHi ? '₹99/माह (कभी भी रद्द करें)' : '₹99/month (cancel anytime)'}
             </span>
           </li>
         </ul>
@@ -168,13 +168,13 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
             onClick={onClose}
             className="flex-1 py-2.5 px-3 rounded-2xl border border-[#CBD5E1] text-xs sm:text-sm font-bold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
           >
-            {isHi ? 'फ्री में जारी रखें' : 'Continue Free'}
+            {isHi ? 'ऑफ़लाइन जारी रखें' : 'Continue Offline'}
           </button>
-          <a href={paymentUrl || "https://wa.me/971502384197?text=Hi%2C%20I%20use%20FormMitra%20and%20want%20early%20access%20to%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."}
+          <a href={paymentUrl || "https://wa.me/971502384197?text=Hi%2C%20I%20use%20FormMitra%20and%20would%20like%20to%20activate%20the%20%E2%82%B999%2Fmonth%20Pro%20plan."}
             target="_blank" rel="noreferrer"
             className="flex-1 py-2.5 px-3 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5">
             {paymentUrl ? <KeyRound className="w-4 h-4" /> : <MessageSquare className="w-4 h-4" />}
-            <span>{paymentUrl ? (isHi ? 'Pro भुगतान करें' : 'Pay ₹99/mo') : (isHi ? 'WhatsApp से शुरू करें' : 'Get ₹99/mo Access')}</span>
+            <span>{paymentUrl ? (isHi ? 'Pro भुगतान करें' : 'Pay ₹99/mo') : (isHi ? 'सदस्यता लें (₹99/माह)' : 'Subscribe (₹99/mo)')}</span>
           </a>
         </div>
     </SheetFrame>

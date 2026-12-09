@@ -20,7 +20,6 @@ const BASE_PROMPT = [
   'Corrections: ignore struck-through (crossed-out) numbers or words and use the corrected value written beside them. Read every line down to the bottom of the page, including lines after the last group.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
-  'Keep all transcription in the document’s original language. Leave every *En and textEn field empty unless the request explicitly asks for English translation.',
   'Read each handwritten word carefully and use the rest of the page as context for unclear letters. header.date is only a date written in digits; never put other words there.',
   'Put the written date in header.date and any phone number in footer.phone. footer.grandTotal only when a total is written.',
   'Rates like "550TO-650/-" or "550 T0 650" mean rateMin 550, rateMax 650; "/-" is only a rupee suffix; a single rate sets rateMin only and rateMax null.',
@@ -39,7 +38,7 @@ export function buildNotePrompt(pageCount = 1, lastSection = '', translateToEngl
     );
   }
   parts.push(translateToEnglish
-    ? 'The user requested English: fill the *En and textEn fields with concise English translations while preserving all original-language fields exactly.'
+    ? 'IMPORTANT: English output is selected. You MUST populate EVERY *En field (header.invocationEn, header.titleEn, header.subtitleEn, row.sectionEn, row.itemEn) and paragraph.textEn with concise, natural English translations (never leave them empty and never put Devanagari script in *En/textEn fields), while preserving original-language fields exactly.'
     : 'No English translation was requested: leave all *En and textEn fields empty and preserve original-language text only.');
   const hint = String(lastSection || '').replace(/[\r\n"\\]/g, ' ').trim().slice(0, 80);
   if (hint) parts.push(`These pages continue an earlier part of the same document whose last section was "${hint}": rows at the top that have no heading of their own belong to that section.`);
@@ -70,7 +69,6 @@ const UNIFIED_PROMPT = [
   '- Set note.kind = "letter" for running text (NOC, application, affidavit, notice, letter) with rows=[] and paragraphs=[{"page":1,"text":"","textEn":""}]; set note.kind = "table" for estimates/quotations/bills with paragraphs=[].',
   '- Schema for "note": {"kind":"letter"|"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}.',
   '- Keep Hindi original fields in Unicode Devanagari and digits 0-9.',
-  '- Preserve the original language. Leave all *En and textEn fields empty unless the request explicitly asks for English translation.',
   '- Sections & Subtotals: group items under their underlined/circled/numbered category heading (e.g. "12) इलेक्ट्रिक वर्क -") in row.section / row.sectionEn; never emit a category subheading or subtotal as an empty item row. Put group subtotals in sectionTotals.',
   '- Units & Numbers: unit is ONLY a unit word (SFT, RFT, L/S, NOS, नग) when written, e.g. "4 नग" -> qty: 4, unit: "नग", else "". NEVER put a quantity number into unit. Ignore struck-through numbers and keep the final corrected total in footer.grandTotal.',
   'If unreadable or conflicting, use kind "unknown" (and explain in document.issues if ID conflict). Return JSON only.',
@@ -78,7 +76,7 @@ const UNIFIED_PROMPT = [
  
 function buildUnifiedPrompt(translateToEnglish = false) {
   return `${UNIFIED_PROMPT}\n${translateToEnglish
-    ? 'The user requested English translation: populate the *En and textEn fields while preserving original-language fields.'
+    ? 'IMPORTANT: English output is selected. For note/letter/quotation/bill, you MUST populate EVERY *En field (header.invocationEn, header.titleEn, header.subtitleEn, row.sectionEn, row.itemEn) and paragraph.textEn with natural English translations (never leave them empty and never put Devanagari script in *En/textEn fields), while preserving original-language fields.'
     : 'No English translation was requested: leave *En and textEn fields empty; return original-language transcription only.'}`;
 }
 

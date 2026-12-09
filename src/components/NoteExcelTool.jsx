@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import ProcessingNotice from './ProcessingNotice';
 import { loadImageFileToCanvas } from '../utils/pdfRenderer';
-import { extractStructuredDocumentFromFiles, validateTableTotals } from '../utils/noteToTable';
+import { extractStructuredDocumentFromFiles, formatPrecomputedAiNote, validateTableTotals } from '../utils/noteToTable';
+import { isAiServiceError } from '../utils/documentReader';
 import { exportTableToXlsx, exportTableToDocx, exportTableToPdf } from '../utils/tableExport';
 import {
   buildOcrCacheKey,
@@ -26,7 +27,6 @@ import {
 import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName, sectionTotalMismatches } from '../utils/noteMeta';
 import { NoteExcelCandyIcon } from './AppIcons';
 import { isFlagOn } from '../config/flags';
-import { validateExtractionV2, VALIDATION_STATUS } from '../validation/validate';
 import { recommendOutputFormat } from '../pipeline/recommendOutput';
 
 const blocksToText = (blocks = []) =>
@@ -88,6 +88,7 @@ export default function NoteExcelTool({
   const ui = (en, hi) => (lang === 'hi' ? hi : en);
 
   const [wordText, setWordText] = useState('');
+  const [wordEdited, setWordEdited] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
@@ -119,6 +120,7 @@ export default function NoteExcelTool({
     setRows(savedEdit?.rows || raw.rows || []);
     setDocBlocks(savedEdit?.docBlocks || raw.docBlocks || []);
     setWordText(blocksToText(savedEdit?.docBlocks || raw.docBlocks || []));
+    setWordEdited(Boolean(savedEdit?.docBlocks));
     setFooter(
       savedEdit?.footer || {
         phone: raw.footer?.phone || '',
@@ -155,7 +157,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v13', // v13: English (*En) translations requested by default when downloadLang=en
+        kind: 'doc-structured-v14', // v14: enforce English (*En) translations when downloadLang=en
       }),
     };
   };
@@ -175,11 +177,26 @@ export default function NoteExcelTool({
     if (!forceFresh) {
       const cached = await getCachedOcrResult(cacheKey);
       if (jobIdRef.current !== myJobId || controller.signal.aborted) return;
-      if (cached) {
+      if (cached && !(useAi && hasUntranslated(localizeNote(cached, 'en')))) {
         applyExtractedAndEdits(cached, combinedHash);
         return;
       }
     }
+
+    const effectivePrecomputed = forceFresh
+      ? {}
+      : Object.fromEntries(
+          Object.entries(precomputedByEntryId || {}).map(([k, v]) => {
+            if (v?.precomputedAi && useAi) {
+              const formatted = formatPrecomputedAiNote(v.precomputedAi, 1, v.croppedPreviewUrl || '');
+              if (hasUntranslated(localizeNote(formatted, 'en'))) {
+                const { precomputedAi: _drop, ...rest } = v;
+                return [k, rest];
+              }
+            }
+            return [k, v];
+          })
+        );
 
     setBusyMsg('Reading your note…');
     try {
@@ -187,7 +204,7 @@ export default function NoteExcelTool({
         ocrLang,
         useAi,
         translateToEnglish: true,
-        precomputedByEntryId: forceFresh ? {} : precomputedByEntryId,
+        precomputedByEntryId: effectivePrecomputed,
         signal: controller.signal,
         loadImageFn: loadImageFileToCanvas,
         onProgress: (msg) => {
@@ -197,11 +214,14 @@ export default function NoteExcelTool({
       if (jobIdRef.current !== myJobId || controller.signal.aborted) return;
 
       applyExtractedAndEdits(res, combinedHash);
-      // A page the AI could not read must be retried next time, so it is never cached.
-      if (!(res.pageReports || []).some((p) => p.aiNote || p.status === 'error')) await saveCachedOcrResult(cacheKey, res);
+      // Only cache complete English translations and readable pages so incomplete reads are retried cleanly.
+      const missingEnglish = useAi && hasUntranslated(localizeNote(res, 'en'));
+      if (!missingEnglish && !(res.pageReports || []).some((p) => p.aiNote || p.status === 'error')) {
+        await saveCachedOcrResult(cacheKey, res);
+      }
     } catch (err) {
       if (err?.name === 'AbortError' || jobIdRef.current !== myJobId) return;
-      setErrorMsg(err?.message || 'Could not extract document contents');
+      setErrorMsg(isAiServiceError(err) ? (err?.message || 'AI reader unavailable') : '');
     } finally {
       if (jobIdRef.current === myJobId) setBusyMsg('');
     }
@@ -321,7 +341,7 @@ export default function NoteExcelTool({
         downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       }
     } catch (err) {
-      setErrorMsg(err?.message || `Failed to export ${kind.toUpperCase()}`);
+      setErrorMsg(isAiServiceError(err) ? (err?.message || 'AI reader unavailable') : '');
     } finally {
       setBusyMsg('');
     }
@@ -329,9 +349,6 @@ export default function NoteExcelTool({
 
   const totals = computeTotals(rows, parsedFooter);
   const localized = localizeNote({ header, rows, docBlocks }, downloadLang);
-  // Until the Word text is edited by hand, it follows the chosen language.
-  const untouchedAiText = docBlocks.length > 0 && docBlocks.every((b) => String(b.id || '').endsWith('-ai-table'));
-  const needsEnglish = downloadLang === 'en' && hasUntranslated(activeMode === 'word' ? localized : { ...localized, docBlocks: [] });
 
   const activePreviewPageNum = focusedEvidence?.pageNum || Number(Object.keys(pagePreviews)[0] || 1);
   const activePreviewUrl = pagePreviews[activePreviewPageNum] || '';
@@ -397,18 +414,19 @@ export default function NoteExcelTool({
           </div>
         )}
 
-        {/* Page Status Pills (Explicit unsupported / locked / blank / digital PDF reuse feedback!) */}
+        {/* Page Status Pills (hide non-AI error pills) */}
         {pageReports.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
             {pageReports.map((pr, idx) => {
-              const bad = ['blank', 'locked', 'unsupported', 'error'].includes(pr.status);
+              const isAiErr = pr.status === 'error' && isAiServiceError(pr.message);
+              const bad = ['blank', 'locked', 'unsupported'].includes(pr.status) || isAiErr;
               return (
                 <button
                   key={`${pr.fileName}-${pr.pageNum}-${idx}`}
                   type="button"
                   onClick={() => setFocusedEvidence({ pageNum: pr.pageNum, bbox: null })}
                   aria-label={`Page ${pr.pageNum}: ${pr.status}`}
-                  title={pr.status === 'error' ? pr.message : `${ui('Page', 'पेज')} ${pr.pageNum}`}
+                  title={isAiErr ? pr.message : `${ui('Page', 'पेज')} ${pr.pageNum}`}
                   className={`px-2 py-1 rounded-xl text-[10px] font-bold border inline-flex items-center gap-1 cursor-pointer ${
                     bad
                       ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]'
@@ -419,7 +437,7 @@ export default function NoteExcelTool({
                 >
                   <span>
                     {ui('Page', 'पेज')} {pr.pageNum}:{' '}
-                    {pr.status === 'error'
+                    {isAiErr
                       ? ui('Needs retry', 'पुनः प्रयास')
                       : pr.status === 'blank'
                         ? ui('Blank', 'खाली')
@@ -433,11 +451,11 @@ export default function NoteExcelTool({
           </div>
         )}
 
-        {pageReports.some((pr) => pr.status === 'error') && !busyMsg && (
+        {pageReports.some((pr) => pr.status === 'error' && isAiServiceError(pr.message)) && !busyMsg && (
           <div role="alert" className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl px-3 py-2 text-xs text-[#BE123C] space-y-2">
-            {pageReports.filter((pr) => pr.status === 'error').map((pr, idx) => (
+            {pageReports.filter((pr) => pr.status === 'error' && isAiServiceError(pr.message)).map((pr, idx) => (
               <p key={`${pr.pageNum}-${idx}`} className="break-words">
-                <strong>{ui('Page', 'पेज')} {pr.pageNum}:</strong>{' '}{pr.message || ui('Could not read this page.', 'यह पेज पढ़ा नहीं जा सका।')}
+                <strong>{ui('Page', 'पेज')} {pr.pageNum}:</strong>{' '}{pr.message}
               </p>
             ))}
             <button type="button" onClick={() => runExtraction(supportedEntries, true)}
@@ -471,7 +489,7 @@ export default function NoteExcelTool({
           />
         )}
 
-        {errorMsg && (
+        {errorMsg && isAiServiceError(errorMsg) && (
           <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl px-3 py-2 text-xs font-semibold text-[#BE123C]">
             {errorMsg}
           </div>
@@ -538,9 +556,9 @@ export default function NoteExcelTool({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {[
-                  ['invocation', ui('Top line (श्री … नमः)', 'ऊपर की पंक्ति (श्री … नमः)'), ui('Blessing line, if any', 'यदि लिखी हो')],
-                  ['title', ui('Title', 'शीर्षक'), ui('No heading found - type one', 'शीर्षक नहीं मिला - लिखें')],
-                  ['subtitle', ui('Sub-heading', 'उप-शीर्षक'), ui('Second heading line, if any', 'दूसरी पंक्ति, यदि हो')],
+                  ['invocation', ui('Salutation / Header Line', 'अभिवादन / शीर्ष पंक्ति'), ui('Optional top line', 'वैकल्पिक शीर्ष पंक्ति')],
+                  ['title', ui('Title', 'शीर्षक'), ui('Enter document title', 'दस्तावेज़ शीर्षक दर्ज करें')],
+                  ['subtitle', ui('Sub-heading', 'उप-शीर्षक'), ui('Optional sub-heading', 'वैकल्पिक उप-शीर्षक')],
                   ['date', ui('Date', 'दिनांक'), 'DD/MM/YYYY'],
                 ].map(([key, label, hint]) => (
                   <div key={key}>
@@ -680,9 +698,10 @@ export default function NoteExcelTool({
               ) : (
                 /* Editable Word mode: one continuous text area (one line = one paragraph) */
                 <textarea
-                  value={untouchedAiText ? blocksToText(localized.docBlocks) : wordText}
+                  value={!wordEdited ? blocksToText(localized.docBlocks) : wordText}
                   onChange={(e) => {
                     const text = e.target.value;
+                    setWordEdited(true);
                     setWordText(text);
                     const nextBlocks = text
                       .split('\n')
@@ -733,9 +752,9 @@ export default function NoteExcelTool({
               {/* Export Bar */}
               <div className="rounded-2xl border-2 border-[#C4B5FD] bg-[#F5F3FF] p-2.5 space-y-2">
                 <div className="text-sm font-extrabold text-[#4C1D95]">
-                  {ui('Download language', 'डाउनलोड की भाषा')}
+                  {ui('Output Language', 'आउटपुट भाषा')}
                   <span className="block text-[11px] font-bold text-[#6D28D9]">
-                    {ui('Applies to the screen and to Excel / Word / PDF', 'स्क्रीन और Excel / Word / PDF दोनों पर लागू')}
+                    {ui('Applies to preview and Excel / Word / PDF downloads', 'प्रीव्यू और Excel / Word / PDF डाउनलोड दोनों पर लागू')}
                   </span>
                 </div>
                 <div role="group" aria-label={ui('Download language', 'डाउनलोड की भाषा')} className="grid grid-cols-2 gap-2">
@@ -762,44 +781,15 @@ export default function NoteExcelTool({
                   })}
                 </div>
               </div>
-              {needsEnglish && (
-                <p className="rounded-xl bg-[#FFFBEB] border border-[#FCD34D] px-3 py-2 text-[11px] font-bold text-[#92400E]">
-                  {ui('Some text has no English version yet and will download in Hindi. Press Re-Scan, or type the English yourself.', 'कुछ शब्दों का अंग्रेज़ी रूप नहीं है, वे हिंदी में ही डाउनलोड होंगे। Re-Scan दबाएँ या अंग्रेज़ी खुद लिखें।')}
-                </p>
-              )}
-              {(isFlagOn('FM_VALIDATOR_V2') || isFlagOn('FM_OUTPUT_RECO')) && (() => {
-                const v2Check = isFlagOn('FM_VALIDATOR_V2')
-                  ? validateExtractionV2({ header, rows, docBlocks, footer, sectionTotals, pageReports, kind: activeMode === 'word' ? 'letter' : 'estimate' })
-                  : null;
-                const reco = isFlagOn('FM_OUTPUT_RECO')
-                  ? recommendOutputFormat({ docKind: activeMode === 'word' ? 'letter' : 'estimate', rows, docBlocks })
-                  : null;
-                const pillClass = v2Check?.status === VALIDATION_STATUS.VERIFIED
-                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                  : v2Check?.status === VALIDATION_STATUS.WARNING
-                    ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#92400E]'
-                    : 'bg-[#FFF1F2] border-[#FECDD3] text-[#BE123C]';
-                const statusLabel = v2Check?.status === VALIDATION_STATUS.VERIFIED
-                  ? t.validatorVerified
-                  : v2Check?.status === VALIDATION_STATUS.WARNING
-                    ? t.validatorWarning
-                    : v2Check?.status === VALIDATION_STATUS.INCOMPLETE
-                      ? t.validatorIncomplete
-                      : t.validatorUncertain;
-                return (
+              {isFlagOn('FM_OUTPUT_RECO') && (() => {
+                const reco = recommendOutputFormat({ docKind: activeMode === 'word' ? 'letter' : 'estimate', rows, docBlocks });
+                return reco ? (
                   <div className="flex flex-wrap items-center gap-2 text-[11px] font-extrabold">
-                    {v2Check && (
-                      <span className={`px-2.5 py-1 rounded-xl border ${pillClass}`}>
-                        {statusLabel} ({v2Check.status})
-                      </span>
-                    )}
-                    {reco && (
-                      <span className="px-2.5 py-1 rounded-xl border border-[#CBD5E1] bg-white text-[#334155]">
-                        {t.recoOutputPrefix} {reco.recommended.toUpperCase()}
-                      </span>
-                    )}
+                    <span className="px-2.5 py-1 rounded-xl border border-[#CBD5E1] bg-white text-[#334155]">
+                      {t.recoOutputPrefix} {reco.recommended.toUpperCase()}
+                    </span>
                   </div>
-                );
+                ) : null;
               })()}
               {(onSaveAsQuotation || onSaveAsPurchaseBill) && activeMode === 'excel' && rows.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -808,9 +798,9 @@ export default function NoteExcelTool({
                       type="button"
                       onClick={() => {
                         onSaveAsQuotation({
-                          title: header.title || header.titleEn || '',
+                          title: localized.header.title || header.titleEn || header.title || '',
                           phone: footer.phone || '',
-                          rows,
+                          rows: localized.rows,
                           sourceDocKey: docKey,
                         });
                         setQuoteSavedFlash(true);
@@ -820,7 +810,7 @@ export default function NoteExcelTool({
                     >
                       {quoteSavedFlash
                         ? ui('Saved to Quotations', 'कोटेशन में सहेजा गया')
-                        : ui('Save as Business Quotation', 'व्यवसाय कोटेशन में सहेजें')}
+                        : ui('Save as Business Quotation', 'बिज़नेस कोटेशन में सहेजें')}
                     </button>
                   )}
                   {onSaveAsPurchaseBill && (
@@ -828,9 +818,9 @@ export default function NoteExcelTool({
                       type="button"
                       onClick={() => {
                         onSaveAsPurchaseBill({
-                          supplierName: header.title || header.titleEn || '',
+                          supplierName: localized.header.title || header.titleEn || header.title || '',
                           phone: footer.phone || '',
-                          items: rows,
+                          items: localized.rows,
                           sourceDocKey: docKey,
                         });
                         setPurchaseSavedFlash(true);
@@ -839,8 +829,8 @@ export default function NoteExcelTool({
                       className="w-full py-2.5 px-3 rounded-xl bg-[#123F32] hover:bg-[#0D2E25] text-white text-xs font-extrabold cursor-pointer transition"
                     >
                       {purchaseSavedFlash
-                        ? ui('Stock & Purchase Saved', 'स्टॉक व खरीद सहेजा गया')
-                        : ui('Save as Purchase Bill (Stock In)', 'खरीद बिल व स्टॉक जोड़ें')}
+                        ? ui('Saved to Purchases & Stock', 'परचेज़ व स्टॉक में सहेजा गया')
+                        : ui('Save as Purchase Bill (Stock In)', 'परचेज़ बिल (स्टॉक) में सहेजें')}
                     </button>
                   )}
                 </div>

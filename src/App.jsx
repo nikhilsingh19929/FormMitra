@@ -50,7 +50,7 @@ import { extractAadhaarFromCanvases } from './utils/aadhaarQr';
 import { extractAadhaarViaOcr, parseAadhaarOcrText, mergeDocumentExtractions, runSinglePageOcrPass } from './utils/aadhaarOcr';
 const loadTabAutofill = () => import('./utils/tabAutofill');
 import { resolveUnknownFormLabels, saveCachedSiteFieldMap } from './utils/nanoFieldMapper';
-import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithConfidenceGate } from './utils/documentReader';
+import { readDocument, readVisionDocument, readUnifiedVisionDocument, routeWithConfidenceGate, isAiServiceError } from './utils/documentReader';
 import { resolveStartupRoute } from './utils/startupRoute';
 import { classifyDocument } from './utils/classifyDocument';
 import { isFlagOn } from './config/flags';
@@ -887,7 +887,7 @@ export default function App() {
       if (typeof fallbackNativePicker === 'function') {
         fallbackNativePicker();
       } else {
-        setJob((j) => ({ ...j, error: 'Camera blocked or not available. Use Upload Files instead.' }));
+        setJob((j) => ({ ...j, error: '' }));
       }
     }
   };
@@ -1649,7 +1649,7 @@ export default function App() {
             }
             if (rawCanvases.needsPassword) {
               decodedItems.forEach((d) => d.raw.canvases.forEach((c) => { c.width = 0; c.height = 0; }));
-              setJob({ active: false, stage: '', progress: 0, error: rawCanvases.incorrect ? t.aadhaarWrongPass : '' });
+              setJob({ active: false, stage: '', progress: 0, error: '' });
               setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: rawCanvases.incorrect, retryAction: 'aadhaar' });
               return;
             }
@@ -1717,7 +1717,7 @@ export default function App() {
             }
             const batchHash = batchTargets.map((d) => d.entry.contentHash || d.entry.id).join('|');
             if (shouldAutoRoute && !anyQrFound) {
-              const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 3 });
+              const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 4 });
               const cachedBatch = !forceFresh ? await getCachedOcrResult(unifiedBatchKey).catch(() => null) : null;
               if (cachedBatch) unifiedCacheRef.current.set(unifiedBatchKey, cachedBatch);
               let unifiedBatch = cachedBatch || null;
@@ -1733,6 +1733,7 @@ export default function App() {
                     timeoutMs: 48_000,
                     retryTransient: true,
                     forceFresh,
+                    translateToEnglish: true,
                     signal: controller.signal,
                     cache: unifiedCacheRef.current,
                     cacheKey: unifiedBatchKey,
@@ -1850,7 +1851,7 @@ export default function App() {
             return;
           }
           if (rawCanvases.needsPassword) {
-            setJob({ active: false, stage: '', progress: 0, error: rawCanvases.incorrect ? t.aadhaarWrongPass : '' });
+            setJob({ active: false, stage: '', progress: 0, error: '' });
             setPwdPrompt({ fileId: entry.id, fileName: entry.name, incorrect: rawCanvases.incorrect, retryAction: 'aadhaar' });
             return;
           }
@@ -1877,7 +1878,7 @@ export default function App() {
 
             const classCacheKey = entry.contentHash || entry.id;
             const unifiedPersistKey = entry.contentHash
-              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 3 })
+              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 4 })
               : null;
             const persistedUnified = unifiedPersistKey && !forceFresh
               ? await getCachedOcrResult(unifiedPersistKey).catch(() => null)
@@ -1919,6 +1920,7 @@ export default function App() {
                 timeoutMs: 48_000,
                 retryTransient: true,
                 forceFresh,
+                translateToEnglish: true,
                 signal: controller.signal,
                 cache: unifiedCacheRef.current,
                 cacheKey: customPersistKey || entry.id,
@@ -2314,7 +2316,7 @@ export default function App() {
         active: false,
         stage: '',
         progress: 0,
-        error: hasData || extracted?.docType === 'unknown' ? '' : t.aadhaarNotFound,
+        error: '',
       });
 
       // Not an ID? Open Note -> Excel instead (unless the operator has picked a tool meanwhile or batch is mixed).
@@ -2349,7 +2351,7 @@ export default function App() {
       }
     } catch (err) {
       if (err?.name === 'AbortError' || err?.message === 'ABORTED' || jobIdRef.current !== myJobId) return;
-      setJob({ active: false, stage: '', progress: 0, error: err.message || 'Failed to read document.' });
+      setJob({ active: false, stage: '', progress: 0, error: isAiServiceError(err) ? (err.message || 'AI reader unavailable') : '' });
     }
   };
 
@@ -2844,8 +2846,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Global Error */}
-        {job.error && (
+        {/* Global Error (only shown when AI is unavailable or demo expires) */}
+        {job.error && isAiServiceError(job.error) && (
           <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl p-3 flex items-start gap-2 text-xs font-semibold text-[#BE123C]">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
             <span className="flex-1">{job.error}</span>
