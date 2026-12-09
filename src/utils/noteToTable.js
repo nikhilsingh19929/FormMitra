@@ -13,6 +13,7 @@ import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout
 import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
 import { getAnonymousAiCredentials, notifyProAccessRequired } from './documentReader.js';
+import { getApiEndpoint } from '../config/domains.js';
 
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
@@ -510,14 +511,9 @@ export function cropToInkRegion(srcCanvas) {
   return out;
 }
 
-const AI_READER_URL = (() => {
-  const fromEnv = import.meta.env?.VITE_AI_PROXY_URL;
-  if (fromEnv) return fromEnv;
-  if (typeof location !== 'undefined' && location.protocol === 'chrome-extension:') {
-    return 'https://docmitra1.vercel.app/api/read-note';
-  }
-  return '/api/read-note';
-})();
+const AI_READER_URL = getApiEndpoint('/api/read-note', {
+  overrideUrl: import.meta.env?.VITE_AI_PROXY_URL,
+});
 
 // Pages sent together as ONE request (the server accepts at most 4, and Vercel rejects bodies over ~4.5 MB).
 const AI_PAGES_PER_REQUEST = 4;
@@ -586,7 +582,7 @@ function withTimeout(signal, ms) {
 }
 
 async function callAiReaderOnce(images, signal, lastSection, translateToEnglish = true) {
-  const credentials = getAnonymousAiCredentials();
+  const credentials = getAnonymousAiCredentials({ createIfMissing: true });
   let resp;
   try {
     resp = await fetch(AI_READER_URL, {

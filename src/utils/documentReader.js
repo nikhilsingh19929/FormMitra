@@ -1,7 +1,8 @@
 import { ALLOWED_DOCUMENT_KINDS, classifyDocument, familyForKind } from './classifyDocument.js';
+import { getApiEndpoint } from '../config/domains.js';
 
-const FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality', 'mobile', 'email', 'category', 'qualification', 'income'];
-const USABLE_IDENTITY_FIELDS = ['name', 'givenName', 'fatherName', 'motherName', 'dob', 'aadhaarNumber', 'panNumber', 'passportNumber', 'passportExpiry', 'pincode', 'fullAddress', 'careOf', 'mobile', 'email'];
+const FIELDS = ['name', 'givenName', 'middleName', 'surname', 'fatherName', 'motherName', 'dob', 'gender', 'pincode', 'fullAddress', 'district', 'state', 'panNumber', 'passportNumber', 'passportExpiry', 'aadhaarNumber', 'careOf', 'nationality', 'mobile', 'email', 'category', 'qualification', 'income', 'seatNumber', 'boardName', 'passingYear', 'percentage', 'registrationNumber'];
+const USABLE_IDENTITY_FIELDS = ['name', 'givenName', 'fatherName', 'motherName', 'dob', 'aadhaarNumber', 'panNumber', 'passportNumber', 'passportExpiry', 'pincode', 'fullAddress', 'careOf', 'mobile', 'email', 'seatNumber', 'registrationNumber', 'boardName'];
 const clean = value => typeof value === 'string' ? value.trim().slice(0, 1500) : '';
 
 export function hasUsableReading(data) {
@@ -24,7 +25,13 @@ export function normalizeDate(value) {
 export function normalizeVisionReading(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Reader returned an invalid document.');
   const data = Object.fromEntries(FIELDS.map(key => [key, clean(raw[key])]));
-  data.docType = ['aadhaar', 'pan', 'passport'].includes(raw.docType) ? raw.docType : 'unknown';
+  if (!data.seatNumber && raw.rollNumber) data.seatNumber = clean(raw.rollNumber);
+  if (!data.boardName && raw.boardUniversity) data.boardName = clean(raw.boardUniversity);
+  if (!data.passingYear && raw.yearOfPassing) data.passingYear = clean(raw.yearOfPassing);
+  data.docType = ['aadhaar', 'pan', 'passport', 'birth_certificate', 'passing_certificate', 'marksheet', 'certificate'].includes(raw.docType) ? raw.docType : 'unknown';
+  data.confidence = typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
+    ? Math.max(0, Math.min(1, raw.confidence))
+    : null;
   data.dob = normalizeDate(data.dob);
   data.passportExpiry = normalizeDate(data.passportExpiry);
   data.panNumber = /^[A-Z]{5}\d{4}[A-Z]$/.test(data.panNumber.toUpperCase()) ? data.panNumber.toUpperCase() : '';
@@ -150,10 +157,10 @@ function resolveReaderToken(token) {
   try { return sessionStorage.getItem('fm_reader_token') || ''; } catch { return ''; }
 }
 
-export function getAnonymousAiCredentials() {
+export function getAnonymousAiCredentials({ createIfMissing = false } = {}) {
   try {
-    let trialId = localStorage.getItem('fm_anonymous_trial_id');
-    if (!trialId) {
+    let trialId = localStorage.getItem('fm_anonymous_trial_id') || '';
+    if (!trialId && createIfMissing) {
       trialId = typeof crypto?.randomUUID === 'function'
         ? crypto.randomUUID()
         : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -190,9 +197,7 @@ export function notifyProAccessRequired(message = '') {
 export async function verifyProKeyOnServer(accessKey, endpoint) {
   const clean = String(accessKey || '').trim();
   if (!clean) return { ok: false, error: 'Enter your Pro access key.' };
-  const target = endpoint || (typeof location !== 'undefined' && location.protocol === 'chrome-extension:'
-    ? 'https://docmitra1.vercel.app/api/read-document'
-    : '/api/read-document');
+  const target = endpoint || getApiEndpoint('/api/read-document');
   const resp = await fetch(target, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -207,7 +212,7 @@ export async function verifyProKeyOnServer(accessKey, endpoint) {
 }
 
 async function postAiRead(endpoint, images, mode, headers, signal, { translateToEnglish = false } = {}) {
-  const credentials = getAnonymousAiCredentials();
+  const credentials = getAnonymousAiCredentials({ createIfMissing: true });
   const response = await fetch(endpoint, {
     method: 'POST',
     headers,

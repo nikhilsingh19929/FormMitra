@@ -5,6 +5,11 @@ import HeaderBar from './components/HeaderBar';
 import WorkspaceTop from './components/HomeHub';
 import EmptyHint from './components/EmptyHint';
 import { isKnownMode } from './app/toolRegistry';
+import { isBusinessDeskVisible } from './app/modeRegistry';
+import { getApiEndpoint } from './config/domains';
+import { loadBizState, saveBizState, createQuotationFromNote, recordPurchaseBill } from './core/bizmitraStore';
+import BizMitraDesk from './components/BizMitraDesk';
+import OperatorUtilityFooter from './components/OperatorUtilityFooter';
 import AadhaarTool from './components/AadhaarTool';
 import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
@@ -225,8 +230,9 @@ export default function App() {
   const [zoomRange, setZoomRange] = useState(null);
   const imageCaptureRef = useRef(null);
 
-  // AI reading is an internal default (no user toggle). It is only used when local QR/OCR cannot read the document.
-  const aiEnabled = true;
+  // AI reading is enabled by default for smooth daily adoption; users can toggle to Local-only mode anytime.
+  const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_enabled', true));
+  const [bizState, setBizState] = useState(() => loadBizState());
   const [formFields, setFormFields] = useState(null);
   const [activePageMeta, setActivePageMeta] = useState(null);
   const [learnedSiteMap, setLearnedSiteMap] = useState({});
@@ -754,6 +760,8 @@ export default function App() {
 
   useEffect(() => writePref('fm_lang', lang), [lang]);
   useEffect(() => writePref('fm_mode', mode), [mode]);
+  useEffect(() => writePref('fm_ai_enabled', aiEnabled), [aiEnabled]);
+  useEffect(() => saveBizState(bizState), [bizState]);
   useEffect(() => writePref('fm_converter_mode', converterMode), [converterMode]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
@@ -1534,7 +1542,7 @@ export default function App() {
                 };
               }
               const res = await readVisionDocument(aiCanvases, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',
                 maxDim: 1280,
                 quality: 0.82,
@@ -1718,7 +1726,7 @@ export default function App() {
                 try {
                   if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
                   unifiedBatch = await readUnifiedVisionDocument(camCanvases, {
-                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
+                    endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                     token: '',
                     maxDim: 1500,
                     quality: 0.84,
@@ -1779,7 +1787,7 @@ export default function App() {
                 try {
                   if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
                   idBatchDoc = await readVisionDocument(camCanvases, {
-                    endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
+                    endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                     token: '',
                     maxDim: 1280,
                     quality: 0.82,
@@ -1887,7 +1895,7 @@ export default function App() {
             const readIdFastCached = async (pg, customCacheKey = idCacheKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readVisionDocument(pg.slice(0, 4), {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',
                 maxDim: 1280,
                 quality: 0.82,
@@ -1904,7 +1912,7 @@ export default function App() {
             const readUnifiedCached = async (pg, customPersistKey = unifiedPersistKey) => {
               if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
               const out = await readUnifiedVisionDocument(pg, {
-                endpoint: import.meta.env.VITE_DOCUMENT_READER_URL || (isExtension ? 'https://docmitra1.vercel.app/api/read-document' : '/api/read-document'),
+                endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',
                 maxDim: 1500,
                 quality: 0.84,
@@ -2582,6 +2590,7 @@ export default function App() {
       <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
         <HeaderBar
           aiEnabled={aiEnabled}
+          onToggleAi={() => setAiEnabled((v) => !v)}
           lang={lang}
           setLang={setLang}
           t={t}
@@ -2613,7 +2622,8 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col bg-gradient-to-b from-[#F4F7FB] to-[#EBF0F7] pb-6">
       <HeaderBar
-        aiEnabled={false}
+        aiEnabled={aiEnabled}
+        onToggleAi={() => setAiEnabled((v) => !v)}
         lang={lang}
         setLang={setLang}
         t={t}
@@ -2937,10 +2947,20 @@ export default function App() {
             customerFiles={activeCustomerFiles}
             triggerKey={noteTriggerKey}
             active={activeTool === 'note_excel' && !cameraOpen && !(autoRouteRef.current && job.active)}
+            aiEnabled={aiEnabled}
+            onToggleAi={(next) => setAiEnabled(Boolean(next))}
             mode={converterMode}
             setMode={setConverterMode}
             precomputedByEntryId={precomputedNoteByEntry}
             savedEditsByDocKey={noteEditsByDocKey}
+            onSaveAsQuotation={(payload) => {
+              setBizState((prev) => createQuotationFromNote(prev, payload).state);
+              if (!isBusinessDeskVisible(mode)) setMode('business');
+            }}
+            onSaveAsPurchaseBill={(payload) => {
+              setBizState((prev) => recordPurchaseBill(prev, payload).state);
+              if (!isBusinessDeskVisible(mode)) setMode('business');
+            }}
             onUpdateEdits={(docKey, editState) =>
               setNoteEditsByDocKey((prev) => ({ ...prev, [docKey]: editState }))
             }
@@ -2955,134 +2975,25 @@ export default function App() {
           </div>
         )}
 
-        {/* Bottom Extension / Mobile App Download / Pro / WhatsApp Bar */}
-        <div className="space-y-2.5 pt-1">
-          {!isExtension && !isAndroidApp && isMobileViewport && (
-            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
-                <WhatsAppIcon className="w-5 h-5 shrink-0" />
-                <span className="leading-snug">{t.mobileAppHint || t.mobileShareHint}</span>
-              </div>
-              <a
-                href="/formmitra-mobile.apk"
-                download="formmitra-mobile.apk"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold shrink-0"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>{t.downloadApkBtn}</span>
-              </a>
-            </div>
-          )}
+        {isBusinessDeskVisible(mode) && (
+          <BizMitraDesk state={bizState} setState={setBizState} lang={lang} />
+        )}
 
-          {!isExtension && !isAndroidApp && !isMobileViewport && (
-            <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
-                <ChromeLogoIcon className="w-6 h-6 shrink-0" />
-                <span className="leading-snug">{t.desktopWaHint || t.installExtBanner}</span>
-                {webBridgeReady && (
-                  <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10px] font-extrabold shrink-0">
-                    {t.extActiveBadge}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <a
-                  href="/formmitra-extension.zip"
-                  download="formmitra-extension.zip"
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{t.downloadExtBtn}</span>
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setExtNotice((v) => !v)}
-                  className="px-3 py-1.5 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-[11px] font-bold cursor-pointer"
-                >
-                  {t.installExtBtn}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {extNotice && !isExtension && !isAndroidApp && !isMobileViewport && (
-            <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-3.5 text-xs text-[#334155] space-y-1">
-              <div className="font-bold text-[#0F172A] flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2">
-                  <ChromeLogoIcon className="w-4 h-4" />
-                  <span>{t.extGuideTitle}</span>
-                </span>
-                <a
-                  href="/formmitra-mobile.apk"
-                  download="formmitra-mobile.apk"
-                  className="text-[11px] text-[#0284C7] hover:underline font-bold"
-                >
-                  {t.downloadApkBtn}
-                </a>
-              </div>
-              <p>1. {t.extStep0}</p>
-              <p>2. {t.extStep1}</p>
-              <p>3. {t.extStep2}</p>
-            </div>
-          )}
-
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setProOpen(true)}
-              className="flex-1 text-left inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border border-[#F59E0B]/40 shadow-xs hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer"
-            >
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-white flex items-center justify-center shrink-0">
-                <Zap className="w-4 h-4 fill-white" />
-              </div>
-              <div>
-                <div className="text-xs font-extrabold text-[#78350F] leading-tight">{t.proBtn}</div>
-                <div className="text-[11px] font-semibold text-[#B45309] mt-0.5">{t.proSub}</div>
-              </div>
-            </button>
-
-            {!isExtension && (
-              <button
-                type="button"
-                onClick={shareOnWhatsApp}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-white border border-black/[0.06] shadow-xs hover:-translate-y-0.5 active:scale-[0.98] text-[#0F172A] text-xs font-extrabold cursor-pointer transition-all"
-              >
-                <WhatsAppIcon className="w-5 h-5 shrink-0" />
-                <span>{t.shareWhatsApp}</span>
-              </button>
-            )}
-          </div>
-
-          {/* Operator Quick Utilities: Earnings Ledger & Deadline Radar */}
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => setLedgerOpen(true)}
-              className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <IndianRupee className="w-3.5 h-3.5 text-[#059669]" />
-                <span>{t.ledgerBtn}</span>
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] text-[10px] font-extrabold">
-                ₹{summarizeLedger(ledgerEntries).todayTotal}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setRadarOpen(true)}
-              className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <CalendarClock className="w-3.5 h-3.5 text-[#0284C7]" />
-                <span>{t.radarBtn}</span>
-              </span>
-              <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[10px] font-extrabold">
-                {customDeadlines.length > 0 ? `${customDeadlines.length} saved` : 'Portals'}
-              </span>
-            </button>
-          </div>
-        </div>
+        <OperatorUtilityFooter
+          t={t}
+          isExtension={isExtension}
+          isAndroidApp={isAndroidApp}
+          isMobileViewport={isMobileViewport}
+          webBridgeReady={webBridgeReady}
+          extNotice={extNotice}
+          setExtNotice={setExtNotice}
+          setProOpen={setProOpen}
+          shareOnWhatsApp={shareOnWhatsApp}
+          setLedgerOpen={setLedgerOpen}
+          setRadarOpen={setRadarOpen}
+          ledgerEntries={ledgerEntries}
+          customDeadlines={customDeadlines}
+        />
       </main>
 
       {/* Live Camera Modal (Desktop / Fallback) */}

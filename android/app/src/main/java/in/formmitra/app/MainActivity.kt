@@ -54,6 +54,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val FORMMITRA_URL = "https://docmitra1.vercel.app/"
+        private val TRUSTED_APP_HOSTS = setOf("docmitra1.vercel.app", "form-mitra-three.vercel.app")
         private const val DEFAULT_PORTAL_URL = "https://myaadhaar.uidai.gov.in/"
         private const val FILE_CHOOSER_REQ = 4101
     }
@@ -79,8 +80,31 @@ class MainActivity : Activity() {
     private var pendingAutoFillAfterLoad = false
     @Volatile
     private var pendingReplaceExisting = false
+    @Volatile
+    private var trustedAppOriginActive = false
     private var formPageReady = false
     private var portalLoadedOnce = false
+
+    private fun isTrustedAppUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return try {
+            val uri = Uri.parse(url)
+            uri.scheme?.equals("https", ignoreCase = true) == true &&
+                uri.host?.lowercase() in TRUSTED_APP_HOSTS
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isSafeHttpUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return try {
+            val scheme = Uri.parse(url).scheme?.lowercase()
+            scheme == "https" || scheme == "http"
+        } catch (_: Exception) {
+            false
+        }
+    }
     private val pendingSharedUris = mutableListOf<Uri>()
 
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
@@ -596,7 +620,7 @@ class MainActivity : Activity() {
                 domStorageEnabled = true
                 databaseEnabled = true
                 allowFileAccess = false
-                allowContentAccess = true
+                allowContentAccess = !isPortal
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = true
                 loadWithOverviewMode = true
@@ -609,10 +633,17 @@ class MainActivity : Activity() {
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (!isPortal) {
+                        trustedAppOriginActive = isTrustedAppUrl(url)
+                    }
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                     val url = request?.url?.toString() ?: return false
                     if (url.startsWith("http://") || url.startsWith("https://")) {
-                        if (!isPortal && !url.startsWith(FORMMITRA_URL)) {
+                        if (!isPortal && !isTrustedAppUrl(url)) {
                             navigatePortal(url)
                             return true
                         }
@@ -629,8 +660,9 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!isPortal) {
-                        formPageReady = true
-                        if (pendingSharedUris.isNotEmpty()) {
+                        trustedAppOriginActive = isTrustedAppUrl(url)
+                        formPageReady = trustedAppOriginActive
+                        if (trustedAppOriginActive && pendingSharedUris.isNotEmpty()) {
                             flushSharedUrisToWeb()
                         }
                     } else {
@@ -1066,6 +1098,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun setProfileJson(json: String?) {
+            if (!trustedAppOriginActive) return
             if (!json.isNullOrBlank()) {
                 profileJson = json
             }
@@ -1073,16 +1106,18 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun openPortalUrl(url: String?) {
-            if (url.isNullOrBlank()) return
-            runOnUiThread { navigatePortal(url) }
+            if (!trustedAppOriginActive || !isSafeHttpUrl(url)) return
+            runOnUiThread { navigatePortal(url!!) }
         }
 
         @JavascriptInterface
         fun fillInPortal(json: String?, replaceExisting: Boolean, targetUrl: String?) {
+            if (!trustedAppOriginActive) return
             if (!json.isNullOrBlank()) profileJson = json
             runOnUiThread {
                 val target = targetUrl?.trim().orEmpty()
                 if (target.isNotBlank()) {
+                    if (!isSafeHttpUrl(target)) return@runOnUiThread
                     pendingAutoFillAfterLoad = true
                     pendingReplaceExisting = replaceExisting
                     navigatePortal(target)
@@ -1099,6 +1134,7 @@ class MainActivity : Activity() {
 
         @JavascriptInterface
         fun saveOrShareFile(base64Data: String?, fileName: String?, mimeType: String?, shareNow: Boolean) {
+            if (!trustedAppOriginActive) return
             if (base64Data.isNullOrBlank()) return
             saveAndMaybeShare(
                 base64Data,

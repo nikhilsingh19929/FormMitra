@@ -13,6 +13,7 @@
     "test:unit": "node --test tests/unit/*.test.mjs",
     "test:e2e": "python tests/e2e_verify.py",
     "test:privacy": "python tests/e2e_privacy_verify.py",
+    "test:release": "npm run test:unit && npm run build:all && npm run test:privacy",
     "test": "npm run test:unit && npm run build:all && npm run test:e2e",
     "dev:ai": "node scripts/dev-ai.mjs",
     "reader": "node --env-file-if-exists=.env.local server/document-reader.mjs"

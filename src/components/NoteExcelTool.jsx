@@ -53,12 +53,18 @@ export default function NoteExcelTool({
   triggerKey = 0,
   mode = 'excel',
   active = true,
+  aiEnabled = true,
+  onToggleAi = null,
   setMode = null,
   savedEditsByDocKey = {},
   onUpdateEdits = null,
   onClearDocEdits = null,
   precomputedByEntryId = {},
+  onSaveAsQuotation = null,
+  onSaveAsPurchaseBill = null,
 }) {
+  const [quoteSavedFlash, setQuoteSavedFlash] = useState(false);
+  const [purchaseSavedFlash, setPurchaseSavedFlash] = useState(false);
   const [localMode, setLocalMode] = useState(mode || 'excel');
   const activeMode = setMode ? mode : localMode;
   const updateMode = (next) => {
@@ -85,8 +91,8 @@ export default function NoteExcelTool({
   const [errorMsg, setErrorMsg] = useState('');
   // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
   const ocrLang = 'eng+hin';
-  // AI is an internal default: no toggle shown. It still only fires when local OCR cannot read the page.
-  const useAi = true;
+  // AI assist is ON by default; user can switch to Local-only mode from the header toggle.
+  const useAi = aiEnabled !== false;
 
   const jobIdRef = useRef(0);
   const abortRef = useRef(null);
@@ -383,7 +389,23 @@ export default function NoteExcelTool({
       </div>
 
       <div className="p-3 sm:p-4 space-y-3">
-        {/* Honest Word Scope Notice + Optional Opt-In AI */}
+        {/* AI Assist Default Toggle (On by default; zero API key stored in browser) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-[11px]">
+          <label className="inline-flex items-center gap-2 font-bold text-[#1E293B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={useAi}
+              onChange={(e) => onToggleAi?.(e.target.checked)}
+              className="rounded accent-[#2F5BFF]"
+            />
+            <span>{ui('AI Reading Assist (Local OCR fallback)', 'AI रीडिंग सहायता (लोकल OCR विकल्प सहित)')}</span>
+          </label>
+          <span className="font-semibold text-[#64748B]">
+            {useAi ? ui('Active', 'सक्रिय') : ui('Local only', 'केवल लोकल')}
+          </span>
+        </div>
+
+        {/* Honest Word Scope Notice */}
         {activeMode === 'word' && (
           <div className="rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 text-[11px] font-semibold text-[#1E3A8A]">
             {t.wordScopeNote}
@@ -792,6 +814,50 @@ export default function NoteExcelTool({
                   <span>PDF</span>
                 </button>
               </div>
+              {(onSaveAsQuotation || onSaveAsPurchaseBill) && activeMode === 'excel' && rows.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {onSaveAsQuotation && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveAsQuotation({
+                          title: header.title || header.titleEn || '',
+                          phone: footer.phone || '',
+                          rows,
+                          sourceDocKey: docKey,
+                        });
+                        setQuoteSavedFlash(true);
+                        setTimeout(() => setQuoteSavedFlash(false), 2000);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#17212B] hover:bg-[#0F172A] text-white text-xs font-extrabold cursor-pointer transition"
+                    >
+                      {quoteSavedFlash
+                        ? ui('Saved to Quotations', 'कोटेशन में सहेजा गया')
+                        : ui('Save as Business Quotation', 'व्यवसाय कोटेशन में सहेजें')}
+                    </button>
+                  )}
+                  {onSaveAsPurchaseBill && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSaveAsPurchaseBill({
+                          supplierName: header.title || header.titleEn || '',
+                          phone: footer.phone || '',
+                          items: rows,
+                          sourceDocKey: docKey,
+                        });
+                        setPurchaseSavedFlash(true);
+                        setTimeout(() => setPurchaseSavedFlash(false), 2000);
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#123F32] hover:bg-[#0D2E25] text-white text-xs font-extrabold cursor-pointer transition"
+                    >
+                      {purchaseSavedFlash
+                        ? ui('Stock & Purchase Saved', 'स्टॉक व खरीद सहेजा गया')
+                        : ui('Save as Purchase Bill (Stock In)', 'खरीद बिल व स्टॉक जोड़ें')}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Right Column: Original Source Preview + Evidence Box Highlight */}
