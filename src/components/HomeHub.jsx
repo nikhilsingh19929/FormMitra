@@ -43,6 +43,8 @@ export default function WorkspaceTop({
   const actions = [
     {
       id: 'note_excel',
+      outcome: t.cardNoteExcelOutcome || 'Handwritten note to Excel',
+      example: t.cardNoteExcelExample || 'Estimates, bills, lists',
       title: t.cardNoteExcelTitle || 'Note → Excel',
       badge: t.cardNoteExcelBadge || 'XLS/DOC',
       IconComp: NoteExcelCandyIcon,
@@ -51,6 +53,8 @@ export default function WorkspaceTop({
     },
     {
       id: 'aadhaar',
+      outcome: t.cardAadhaarOutcome || 'Fill a form from an ID',
+      example: t.cardAadhaarExample || 'Aadhaar, PAN, Voter ID',
       title: t.cardAadhaarTitle,
       badge: t.cardAadhaarBadge,
       IconComp: AadhaarCandyIcon,
@@ -60,6 +64,8 @@ export default function WorkspaceTop({
 
     {
       id: 'scanner',
+      outcome: t.cardScannerOutcome || 'Scan from WhatsApp',
+      example: t.cardScannerExample || 'Many pages into one PDF',
       title: t.cardScannerTitle || 'WA Scan',
       badge: t.cardScannerBadge || 'Multi-PDF',
       IconComp: ScannerCandyIcon,
@@ -68,6 +74,8 @@ export default function WorkspaceTop({
     },
     {
       id: 'photo',
+      outcome: t.cardPhotoOutcome || 'Resize photo and signature',
+      example: t.cardPhotoExample || 'Exact KB for exam forms',
       title: t.cardPhotoTitle,
       badge: t.cardPhotoBadge,
       IconComp: PhotoCandyIcon,
@@ -76,6 +84,8 @@ export default function WorkspaceTop({
     },
     {
       id: 'pvc',
+      outcome: t.cardPvcOutcome || 'Print ID cards on A4',
+      example: t.cardPvcExample || 'Ready-to-cut sheet',
       title: t.cardPvcTitle,
       badge: t.cardPvcBadge,
       IconComp: PvcCandyIcon,
@@ -84,6 +94,8 @@ export default function WorkspaceTop({
     },
     {
       id: 'pdf',
+      outcome: t.cardPdfOutcome || 'Make a PDF smaller',
+      example: t.cardPdfExample || 'Get under an upload limit',
       title: t.cardPdfTitle,
       badge: t.cardPdfBadge,
       IconComp: PdfCandyIcon,
@@ -119,12 +131,18 @@ export default function WorkspaceTop({
         <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={pickFrom} />
 
         <div className="relative">
-          <h2 className="text-lg sm:text-xl font-extrabold tracking-tight">
-            {t.quickUploadBtn || 'Add documents'}
+          <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-tight">
+            {t.heroHeadline || 'Documents and forms, done in seconds'}
           </h2>
-          <p className="mt-1 text-sm text-white/90 max-w-[28ch] sm:max-w-none">{t.privacyNote}</p>
+          <p className="mt-1.5 text-sm text-white/95 leading-snug">
+            {t.heroSub || 'Fill forms from IDs, resize photos, shrink PDFs, turn notes into Excel.'}
+          </p>
+          <p className="mt-1 text-xs text-white/80">{t.privacyNote}</p>
+          <p className="mt-3 text-[11px] font-bold uppercase tracking-wide text-white/80">
+            {t.quickUploadBtn || 'Add documents'}
+          </p>
 
-          <div className="mt-4 grid grid-cols-3 gap-2">
+          <div className="mt-1.5 grid grid-cols-3 gap-2">
             <button type="button" disabled={isBusy} onClick={handleCameraClick}
               className="min-h-[48px] px-2 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm">
               <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
@@ -235,8 +253,8 @@ export default function WorkspaceTop({
         </section>
       )}
 
-      {/* Tools: all six always visible, WA Scan third */}
-      <div className="grid grid-cols-3 lg:grid-cols-6 gap-2.5">
+      {/* Tools: all six always visible. Each card says the job first; the tool name stays in the button. */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
         {actions.map((act) => {
           const IconComp = act.IconComp;
           const isActive = activeTool === act.id;
@@ -245,19 +263,27 @@ export default function WorkspaceTop({
               key={act.id}
               type="button"
               onClick={() => onSelectAction(act.id)}
-              className={`min-h-[104px] rounded-3xl border border-black/[0.06] px-2 py-3 text-center transition-all cursor-pointer flex flex-col items-center justify-start gap-1.5 active:scale-[0.97] ${
+              className={`min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${
                 isActive
                   ? act.activeBorder + ' shadow-md'
                   : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
               }`}
             >
-              <IconComp className="w-11 h-11 shrink-0 drop-shadow-2xs" />
-              <div className="text-[13px] font-extrabold text-[#0B1220] leading-tight">
+              <div className="flex w-full items-center justify-between gap-2">
+                <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
+                <span className={`inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold ${act.badgeStyle}`}>
+                  {act.badge}
+                </span>
+              </div>
+              <div className="text-[14px] font-extrabold text-[#0B1220] leading-tight break-words">
+                {act.outcome}
+              </div>
+              <div className="text-[12px] text-[#475569] leading-snug break-words">
+                {act.example}
+              </div>
+              <div className="mt-auto text-[11px] font-bold text-[#64748B] break-words">
                 {act.title}
               </div>
-              <span className={`inline-block px-1.5 py-0.5 rounded-full text-xs font-bold ${act.badgeStyle}`}>
-                {act.badge}
-              </span>
             </button>
           );
         })}
