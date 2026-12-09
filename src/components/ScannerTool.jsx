@@ -12,8 +12,6 @@ import {
   Upload,
   CheckCircle2,
   Copy,
-  Loader2,
-  Eye,
   ScanText,
   Share2,
 } from 'lucide-react';
