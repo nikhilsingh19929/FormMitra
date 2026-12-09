@@ -214,7 +214,7 @@ export default function WorkspaceTop({
 
       {/* Signature Gradient Intake Card — dynamically adapts to selected tool and compact vs full state */}
       <section
-        className={`relative overflow-hidden rounded-3xl text-white bg-gradient-to-br from-[#2F5BFF] to-[#7A3BFF] shadow-[0_14px_32px_-14px_rgba(47,91,255,0.55)] transition-all ${
+        className={`relative overflow-hidden rounded-3xl text-white bg-gradient-to-br from-[#007AFF] to-[#4F8CFF] shadow-[0_14px_32px_-14px_rgba(0,122,255,0.5)] transition-all ${
           isCompactMode ? 'p-3 sm:p-3.5' : 'p-4 sm:p-5'
         } ${isDragging ? 'ring-2 ring-white/80' : ''}`}
       >
@@ -248,7 +248,7 @@ export default function WorkspaceTop({
                   type="button"
                   disabled={isBusy}
                   onClick={handleCameraClick}
-                  className="min-h-[38px] px-3 rounded-xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
+                  className="min-h-[38px] px-3 rounded-xl bg-white text-[#007AFF] disabled:opacity-60 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
                 >
                   <Camera className="w-3.5 h-3.5 shrink-0" />
                   <span>{customerFiles.length > 0 && activeTool === 'scanner' ? (t.quickNextPageBtn || 'Next') : t.quickCameraBtn}</span>
@@ -272,7 +272,7 @@ export default function WorkspaceTop({
                   onClick={openPdfPicker}
                   className={`min-h-[38px] px-3 rounded-xl disabled:opacity-60 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all ${
                     currentSpec.primarySource === 'pdf'
-                      ? 'bg-white text-[#2F5BFF] shadow-sm'
+                      ? 'bg-white text-[#007AFF] shadow-sm'
                       : 'bg-white/20 hover:bg-white/30 border border-white/30 text-white'
                   }`}
                 >
@@ -320,7 +320,7 @@ export default function WorkspaceTop({
                 type="button"
                 disabled={isBusy}
                 onClick={handleCameraClick}
-                className="min-h-[54px] px-1.5 py-1.5 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
+                className="min-h-[54px] px-1.5 py-1.5 rounded-2xl bg-white text-[#007AFF] disabled:opacity-60 font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
               >
                 <Camera className="w-4 h-4 shrink-0" />
                 <span className="text-center break-words">{t.quickCameraBtn}</span>
@@ -364,7 +364,7 @@ export default function WorkspaceTop({
               type="button"
               disabled={isBusy}
               onClick={handleCameraClick}
-              className="min-h-[36px] px-2 text-xs font-bold text-[#2F5BFF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+              className="min-h-[36px] px-2 text-xs font-bold text-[#007AFF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
             >
               <Camera className="w-3.5 h-3.5" /> {t.quickNextPageBtn || 'Add next page'}
             </button>
@@ -380,7 +380,7 @@ export default function WorkspaceTop({
                   title={onToggleSelectFile ? ui('Click to select / deselect', 'चुनने या हटाने के लिए क्लिक करें') : item.name}
                   className={`relative shrink-0 w-[76px] sm:w-[84px] transition-opacity ${onToggleSelectFile ? 'cursor-pointer' : ''} ${isSelected ? '' : 'opacity-55'}`}
                 >
-                  <div className={`relative h-[76px] sm:h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'}`}>
+                  <div className={`relative h-[76px] sm:h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${isSelected ? 'ring-2 ring-[#007AFF]' : 'ring-1 ring-[#CBD5E1]'}`}>
                     {item.previewUrl ? (
                       <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
                     ) : (
@@ -389,7 +389,7 @@ export default function WorkspaceTop({
                       </div>
                     )}
                     {isSelected && (
-                      <span className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-[#2F5BFF] text-white flex items-center justify-center">
+                      <span className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-[#007AFF] text-white flex items-center justify-center">
                         <Check className="w-3 h-3" strokeWidth={3} />
                       </span>
                     )}
@@ -433,7 +433,7 @@ export default function WorkspaceTop({
               onClick={openFilePicker}
               aria-label={t.addMoreFiles}
               title={t.addMoreFiles}
-              className="shrink-0 w-[76px] sm:w-[84px] h-[76px] sm:h-[84px] rounded-2xl border-2 border-dashed border-[#B9C2D6] text-[#64748B] hover:border-[#2F5BFF] hover:text-[#2F5BFF] flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-60 transition-colors"
+              className="shrink-0 w-[76px] sm:w-[84px] h-[76px] sm:h-[84px] rounded-2xl border-2 border-dashed border-[#B9C2D6] text-[#64748B] hover:border-[#007AFF] hover:text-[#007AFF] flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-60 transition-colors"
             >
               <Plus className="w-6 h-6" />
               <span className="text-xs font-bold">{t.addMoreFiles}</span>
@@ -500,11 +500,11 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
               type="button"
               onClick={() => onSelect(id)}
               aria-current={active ? 'page' : undefined}
-              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 transition-all active:scale-95 ${active ? 'bg-[#2F5BFF]/10' : ''}`}
+              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 transition-all active:scale-95 ${active ? 'bg-[#007AFF]/10' : ''}`}
               style={{ transitionTimingFunction: SPRING, transitionDuration: '350ms' }}
             >
               <Icon className={`h-7 w-7 shrink-0 transition-transform ${active ? 'scale-110' : 'opacity-90'}`} />
-              <span className={`w-full truncate text-center text-[10px] leading-tight tracking-tight ${active ? 'font-bold text-[#2F5BFF]' : 'font-medium text-slate-500'}`}>
+              <span className={`w-full truncate text-center text-[10px] leading-tight tracking-tight ${active ? 'font-bold text-[#007AFF]' : 'font-medium text-slate-500'}`}>
                 {action.title}
               </span>
             </button>
@@ -619,7 +619,7 @@ function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, 
                   <button
                     type="button"
                     onClick={() => onSelect(id)}
-                    className={`flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors active:bg-slate-100 ${active ? 'bg-[#2F5BFF]/[0.06]' : ''}`}
+                    className={`flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors active:bg-slate-100 ${active ? 'bg-[#007AFF]/[0.06]' : ''}`}
                   >
                     <Icon className="h-11 w-11 shrink-0" />
                     <span className="min-w-0 flex-1">
@@ -629,7 +629,7 @@ function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, 
                       </span>
                       <span className="mt-0.5 line-clamp-2 block text-[12px] leading-snug text-slate-500">{ui(spec.scopeEn, spec.scopeHi)}</span>
                     </span>
-                    {active ? <Check className="h-5 w-5 shrink-0 text-[#2F5BFF]" strokeWidth={3} /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />}
+                    {active ? <Check className="h-5 w-5 shrink-0 text-[#007AFF]" strokeWidth={3} /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />}
                   </button>
                 </li>
               );
