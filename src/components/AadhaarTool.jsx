@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { ResultSheet } from './BottomSheet';
 import { Copy, Check, Zap, RotateCcw, RefreshCw, Scissors, ExternalLink, Target, MessageSquare, Download, Printer, FileSpreadsheet, ShieldCheck, AlertTriangle } from 'lucide-react';
 import { confirmDisplayedFields } from '../utils/documentReader';
 import { splitPersonNameParts } from '../utils/aadhaarOcr';
@@ -308,7 +309,7 @@ export default function AadhaarTool({
         )}
 
         {data && (
-          <>
+          <ResultSheet className="space-y-3">
             {data.readerNotice && <p role="status" className="rounded-xl bg-amber-50 p-2 text-xs text-amber-900">{t.aiFallbackLabel} {data.readerNotice}</p>}
             {data.readerIssues?.length > 0 && <p role="status" className="text-xs text-amber-900">{data.readerIssues.join(' ')}</p>}
             {data.identityConflict && (
@@ -1121,7 +1122,7 @@ export default function AadhaarTool({
               </div>
             </div>
 
-          </>
+          </ResultSheet>
         )}
       </div>
     </div>

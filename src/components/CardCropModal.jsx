@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { SheetFrame } from './BottomSheet';
 import { X, RotateCw, Check, Scissors, SlidersHorizontal, Eye, AlertTriangle } from 'lucide-react';
 import {
   proposeCardCorners,
@@ -163,12 +164,12 @@ export default function CardCropModal({
   const polyPoints = corners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ');
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5 select-none"
-      onPointerUp={() => setDraggingIdx(-1)}
-      onPointerCancel={() => setDraggingIdx(-1)}
+    <SheetFrame
+      onClose={onCancel}
+      overlayClassName="z-50 bg-black/75 backdrop-blur-xs p-0 sm:p-5 select-none"
+      overlayProps={{ onPointerUp: () => setDraggingIdx(-1), onPointerCancel: () => setDraggingIdx(-1) }}
+      panelClassName="bg-white rounded-t-3xl sm:rounded-3xl max-w-xl w-full p-4 space-y-2.5 shadow-2xl max-h-[95vh] flex flex-col"
     >
-      <div className="bg-white rounded-3xl max-w-xl w-full p-4 space-y-2.5 shadow-2xl max-h-[95vh] flex flex-col">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <Scissors className="w-4 h-4 text-[#0284C7] shrink-0" />
@@ -385,7 +386,6 @@ export default function CardCropModal({
             <span>{t?.applyCropBtn || 'Apply Straightened Crop'}</span>
           </button>
         </div>
-      </div>
-    </div>
+    </SheetFrame>
   );
 }

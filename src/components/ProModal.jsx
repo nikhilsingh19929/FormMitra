@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { SheetFrame } from './BottomSheet';
 import { X, Check, MessageSquare, KeyRound } from 'lucide-react';
 import { getSavedProAccessKey, saveProAccessKey, verifyProKeyOnServer } from '../utils/documentReader';
 
@@ -50,8 +51,7 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white border border-[#CBD5E1] rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl">
+    <SheetFrame onClose={onClose} overlayClassName="z-50 bg-black/50 backdrop-blur-xs p-0 sm:p-4" panelClassName="bg-white border border-[#CBD5E1] rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-2">
           <div>
             <span className="inline-block px-2.5 py-0.5 text-[11px] font-extrabold bg-[#FEF3C7] text-[#92400E] rounded-full">
@@ -177,7 +177,6 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
             <span>{paymentUrl ? (isHi ? 'Pro भुगतान करें' : 'Pay ₹99/mo') : (isHi ? 'WhatsApp से शुरू करें' : 'Get ₹99/mo Access')}</span>
           </a>
         </div>
-      </div>
-    </div>
+    </SheetFrame>
   );
 }

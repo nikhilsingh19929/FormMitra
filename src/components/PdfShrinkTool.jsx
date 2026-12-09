@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { ResultSheet } from './BottomSheet';
 import { FileDown, Download, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
 import { shrinkFilesToPdf } from '../utils/pdfShrinker';
 import { PdfCandyIcon } from './AppIcons';
@@ -185,7 +186,7 @@ export default function PdfShrinkTool({
         )}
 
         {result && (
-          <div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2.5">
+          <ResultSheet><div className="p-3.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-2xl space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#0F172A]">
                 {t.previewLabel}
@@ -224,7 +225,7 @@ export default function PdfShrinkTool({
                 {t.downloadShrunk} ({result.sizeKB} KB)
               </span>
             </a>
-          </div>
+          </div></ResultSheet>
         )}
       </div>
     </div>

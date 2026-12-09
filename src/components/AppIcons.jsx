@@ -26,20 +26,21 @@ export function WhatsAppIcon({ className = 'w-5 h-5' }) {
 }
 
 export function FormMitraLogo({ className = 'w-9 h-9' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 128 128" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="fmBg" x1="0" y1="0" x2="0.8" y2="1">
+        <linearGradient id={`fmBg${uid}`} x1="0" y1="0" x2="0.8" y2="1">
           <stop offset="0%" stopColor="#3B82F6" />
           <stop offset="100%" stopColor="#1D4ED8" />
         </linearGradient>
-        <linearGradient id="fmShine" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`fmShine${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.38" />
           <stop offset="55%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="4" y="4" width="120" height="120" rx="28" fill="url(#fmBg)" />
-      <rect x="4" y="4" width="120" height="60" rx="28" fill="url(#fmShine)" />
+      <rect x="4" y="4" width="120" height="120" rx="28" fill={`url(#fmBg${uid})`} />
+      <rect x="4" y="4" width="120" height="60" rx="28" fill={`url(#fmShine${uid})`} />
       <rect x="28" y="24" width="72" height="80" rx="14" fill="#FFFFFF" />
       <rect x="40" y="40" width="48" height="8" rx="4" fill="#1D4ED8" />
       <rect x="40" y="56" width="36" height="8" rx="4" fill="#60A5FA" />
@@ -54,20 +55,21 @@ export function FormMitraLogo({ className = 'w-9 h-9' }) {
  * Glossy Apple-like Squircle with Aadhaar-inspired Sunburst & Tricolor ID Card Emblem
  */
 export function AadhaarCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="aadBg" x1="0" y1="0" x2="0.5" y2="1">
+        <linearGradient id={`aadBg${uid}`} x1="0" y1="0" x2="0.5" y2="1">
           <stop offset="0%" stopColor="#38BDF8" />
           <stop offset="100%" stopColor="#0284C7" />
         </linearGradient>
-        <linearGradient id="aadTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`aadTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#aadBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#aadTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#aadBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#aadTop${uid})`} />
       {/* Mini White Card */}
       <rect x="10" y="15" width="44" height="34" rx="7" fill="#FFFFFF" />
       {/* Tricolor top accent bar */}
@@ -89,20 +91,21 @@ export function AadhaarCandyIcon({ className = 'w-12 h-12' }) {
  * Glossy Tangerine Candy Squircle for Photo & Sign
  */
 export function PhotoCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="phoBg" x1="0" y1="0" x2="0.6" y2="1">
+        <linearGradient id={`phoBg${uid}`} x1="0" y1="0" x2="0.6" y2="1">
           <stop offset="0%" stopColor="#FB923C" />
           <stop offset="100%" stopColor="#EA580C" />
         </linearGradient>
-        <linearGradient id="phoTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`phoTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#phoBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#phoTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#phoBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#phoTop${uid})`} />
       {/* Camera Body */}
       <path d="M19 20h6l2.5-3.5h9L39 20h6a5 5 0 0 1 5 5v18a5 5 0 0 1-5 5H19a5 5 0 0 1-5-5V25a5 5 0 0 1 5-5z" fill="#FFFFFF" />
       <circle cx="32" cy="34" r="9.5" fill="#1E293B" />
@@ -117,20 +120,21 @@ export function PhotoCandyIcon({ className = 'w-12 h-12' }) {
  * Glossy Mint-Emerald Candy Squircle for PVC Card Print
  */
 export function PvcCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="pvcBg" x1="0" y1="0" x2="0.6" y2="1">
+        <linearGradient id={`pvcBg${uid}`} x1="0" y1="0" x2="0.6" y2="1">
           <stop offset="0%" stopColor="#34D399" />
           <stop offset="100%" stopColor="#059669" />
         </linearGradient>
-        <linearGradient id="pvcTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`pvcTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#pvcBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#pvcTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#pvcBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#pvcTop${uid})`} />
       {/* Back Card */}
       <rect x="18" y="14" width="32" height="22" rx="4.5" fill="#A7F3D0" />
       {/* Front Laminated Card */}
@@ -148,20 +152,21 @@ export function PvcCandyIcon({ className = 'w-12 h-12' }) {
  * Glossy Berry-Red Candy Squircle for Shrink PDF
  */
 export function PdfCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="pdfBg" x1="0" y1="0" x2="0.6" y2="1">
+        <linearGradient id={`pdfBg${uid}`} x1="0" y1="0" x2="0.6" y2="1">
           <stop offset="0%" stopColor="#FB7185" />
           <stop offset="100%" stopColor="#E11D48" />
         </linearGradient>
-        <linearGradient id="pdfTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`pdfTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#pdfBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#pdfTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#pdfBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#pdfTop${uid})`} />
       {/* Document Sheet */}
       <path d="M18 14h19l11 11v24a4 4 0 0 1-4 4H18a4 4 0 0 1-4-4V18a4 4 0 0 1 4-4z" fill="#FFFFFF" />
       <path d="M37 14v11h11" fill="#FECDD3" />
@@ -178,20 +183,21 @@ export function PdfCandyIcon({ className = 'w-12 h-12' }) {
  * Glossy Apple-like Squircle with WhatsApp Document Scanner Corner Frame Emblem
  */
 export function ScannerCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="scBg" x1="0" y1="0" x2="0.6" y2="1">
+        <linearGradient id={`scBg${uid}`} x1="0" y1="0" x2="0.6" y2="1">
           <stop offset="0%" stopColor="#34D399" />
           <stop offset="100%" stopColor="#059669" />
         </linearGradient>
-        <linearGradient id="scTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`scTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#scBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#scTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#scBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#scTop${uid})`} />
       {/* Page */}
       <rect x="17" y="13" width="30" height="38" rx="4" fill="#FFFFFF" />
       <rect x="22" y="20" width="20" height="3.5" rx="1.7" fill="#059669" />
@@ -207,20 +213,21 @@ export function ScannerCandyIcon({ className = 'w-12 h-12' }) {
  * Glossy Apple-like Squircle for Note / Bill to Excel & Table Export
  */
 export function NoteExcelCandyIcon({ className = 'w-12 h-12' }) {
+  const uid = React.useId().replace(/[^a-zA-Z0-9]/g, "");
   return (
     <svg viewBox="0 0 64 64" className={className} aria-hidden="true">
       <defs>
-        <linearGradient id="neBg" x1="0" y1="0" x2="0.6" y2="1">
+        <linearGradient id={`neBg${uid}`} x1="0" y1="0" x2="0.6" y2="1">
           <stop offset="0%" stopColor="#8B5CF6" />
           <stop offset="100%" stopColor="#6D28D9" />
         </linearGradient>
-        <linearGradient id="neTop" x1="0" y1="0" x2="0" y2="1">
+        <linearGradient id={`neTop${uid}`} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.4" />
           <stop offset="60%" stopColor="#FFFFFF" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#neBg)" />
-      <rect x="2" y="2" width="60" height="30" rx="16" fill="url(#neTop)" />
+      <rect x="2" y="2" width="60" height="60" rx="16" fill={`url(#neBg${uid})`} />
+      <rect x="2" y="2" width="60" height="30" rx="16" fill={`url(#neTop${uid})`} />
       <rect x="13" y="14" width="38" height="36" rx="6" fill="#FFFFFF" />
       <path d="M13 25h38M13 34h38M13 42h38M28 14v36" stroke="#DDD6FE" strokeWidth="2.2" />
       <rect x="17" y="18" width="8" height="4" rx="1.5" fill="#7C3AED" />

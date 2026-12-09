@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { haptic } from '../utils/haptics';
 import {
   Upload,
   Camera,
@@ -180,6 +181,7 @@ export default function WorkspaceTop({
   };
 
   const handleSelectTool = (toolId) => {
+    haptic(8);
     setFocusedView(true);
     setSheetOpen(false);
     onSelectAction(toolId);
@@ -449,7 +451,7 @@ export default function WorkspaceTop({
         byId={byId}
         activeTool={activeTool}
         onSelect={handleSelectTool}
-        onMore={() => setSheetOpen(true)}
+        onMore={() => { haptic(8); setSheetOpen(true); }}
         moreLabel={ui('More', 'और')}
       />
       <ToolSheet
@@ -491,7 +493,7 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
       className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pointer-events-none"
       style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)' }}
     >
-      <div className="pointer-events-auto flex w-full max-w-md items-stretch gap-0.5 rounded-[28px] border border-white/60 bg-white/80 p-2 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150">
+      <div className="pointer-events-auto flex w-full max-w-md items-stretch gap-0.5 rounded-[28px] border border-white/70 bg-white/95 p-2 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150">
         {slots.map((id) => {
           const action = byId[id];
           const Icon = action.IconComp;
@@ -505,7 +507,7 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
               className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[22px] px-0.5 py-2 transition-all active:scale-95 ${active ? 'bg-[#007AFF]/10' : ''}`}
               style={{ transitionTimingFunction: SPRING, transitionDuration: '350ms' }}
             >
-              <Icon className={`h-9 w-9 shrink-0 transition-transform ${active ? 'scale-105' : 'opacity-90'}`} />
+              <Icon className={`h-9 w-9 shrink-0 transition-transform ${active ? 'scale-105' : ''}`} />
               <span className={`line-clamp-2 flex min-h-[26px] w-full items-center justify-center break-words text-center text-[11px] leading-[1.15] tracking-tight ${active ? 'font-bold text-[#007AFF]' : 'font-medium text-slate-600'}`}>
                 {action.title}
               </span>
@@ -561,7 +563,7 @@ function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, 
   const onUp = () => {
     if (startY.current == null) return;
     startY.current = null;
-    if (drag > 110) onClose(); else setDrag(0);
+    if (drag > 110) { haptic(10); onClose(); } else setDrag(0);
   };
 
   return createPortal(

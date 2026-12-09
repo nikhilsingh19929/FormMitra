@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { ResultSheet } from './BottomSheet';
 import {
   FileSpreadsheet,
   FileText,
@@ -482,7 +483,7 @@ export default function NoteExcelTool({
             <p>{t.noteEmptyHint}</p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+          <ResultSheet><div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
             {/* Left / Top Main Editor Column */}
             <div className="lg:col-span-8 space-y-3">
               {/* Header Title & Date + Separate User Edits Reset */}
@@ -891,7 +892,7 @@ export default function NoteExcelTool({
                 </div>
               )}
             </div>
-          </div>
+          </div></ResultSheet>
         )}
       </div>
     </div>
