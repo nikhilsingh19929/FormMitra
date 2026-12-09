@@ -778,6 +778,14 @@ export default function ScannerTool({
             <h3 className="text-sm font-extrabold text-[#0F172A]">{t.scannerEmptyTitle}</h3>
             <p className="text-xs font-medium text-[#64748B] leading-relaxed">{t.scannerEmptySub}</p>
           </div>
+          <ol className="text-left max-w-xs mx-auto space-y-1.5">
+            {[t.scannerStep1, t.scannerStep2, t.scannerStep3].map((label, i) => (
+              <li key={i} className="flex items-start gap-2 text-xs font-semibold text-[#334155]">
+                <span className="shrink-0 w-5 h-5 rounded-full bg-[#D1FAE5] text-[#047857] text-[11px] font-extrabold flex items-center justify-center">{i + 1}</span>
+                <span className="leading-snug">{label}</span>
+              </li>
+            ))}
+          </ol>
           <div className="flex flex-wrap items-center justify-center gap-2">
             <button
               type="button"
@@ -788,6 +796,9 @@ export default function ScannerTool({
               <span>{t.scannerDropBtn}</span>
             </button>
           </div>
+          {isExtension && t.scannerWaHint && (
+            <p className="text-[11px] font-semibold text-[#64748B]">{t.scannerWaHint}</p>
+          )}
         </div>
       ) : (
         <div className={fullTab ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : 'space-y-3'}>

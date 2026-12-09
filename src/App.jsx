@@ -1574,6 +1574,8 @@ export default function App() {
       let latestGenericQr = null;
       let latestPerEntryDocs = [];
       let isMixedAutoBatch = false;
+      // Declared here (not inside the else-block below) because the auto-route step after that block reads it too.
+      const entryClassifications = [];
 
       if (preCroppedCanvases) {
         const canvases = [...preCroppedCanvases];
@@ -1614,7 +1616,6 @@ export default function App() {
           setCroppedFileIds([]);
         }
         const entryDocsList = [];
-        const entryClassifications = [];
         // Industry fast-path: batch multi-file uploads (<= 4 files) into ONE API call instead of 1 call per file,
         // while keeping QR-decoded cards & digital PDFs at 0 API calls and running fast CamScanner prep first.
         const handledBatchIds = new Set();
@@ -2314,8 +2315,13 @@ export default function App() {
         latestPerEntryDocs.some(hasIdentity) ||
         entryClassifications.some((c) => c.family === 'id');
       if (shouldAutoRoute && autoRouteRef.current) {
-        if ((anyIdFound || isMixedAutoBatch) && activeTool !== 'aadhaar') {
-          setActiveTool('aadhaar');
+        if (anyIdFound || isMixedAutoBatch) {
+          if (activeTool !== 'aadhaar') setActiveTool('aadhaar');
+          if (!isMixedAutoBatch) {
+            // Tell the operator why this tool opened, with a way back (mixed batches have their own banner).
+            const idKind = entryClassifications.find((c) => c.family === 'id')?.kind || finalData?.docType || 'other_id';
+            setRouteNotice({ to: 'aadhaar', kind: idKind });
+          }
         } else if (!anyIdFound && !isMixedAutoBatch) {
           setActiveTool('note_excel');
           setNoteTriggerKey((k) => k + 1);
@@ -2665,7 +2671,7 @@ export default function App() {
           isBusy={job.active}
         />
 
-        {detectedKindInfo && customerFiles.length > 0 && (
+        {detectedKindInfo && customerFiles.length > 0 && !routeNotice && (
           <div className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-2xl px-3 py-1.5 flex items-center justify-between gap-2 text-xs">
             <span className="font-bold text-[#1E40AF]">
               {t.detectedPrefix || 'Detected:'}{' '}
@@ -2722,22 +2728,39 @@ export default function App() {
           </div>
         )}
 
-        {routeNotice && activeTool === 'note_excel' && (
-          <div className="bg-[#F5F3FF] border border-[#C4B5FD] rounded-2xl px-3 py-2 flex items-center justify-between gap-2">
-            <span className="text-xs font-extrabold text-[#5B21B6]">{t.routeNotIdNotice}</span>
-            <button
-              type="button"
-              onClick={() => {
-                autoRouteRef.current = false;
-                setRouteNotice(null);
-                setActiveTool('aadhaar');
-              }}
-              className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-[#7C3AED] text-[11px] font-extrabold text-[#6D28D9] cursor-pointer active:scale-95"
-            >
-              {t.routeBackToId}
-            </button>
-          </div>
-        )}
+        {routeNotice && activeTool === routeNotice.to && (() => {
+          const toId = routeNotice.to === 'aadhaar';
+          const kindLabel = ({
+            aadhaar: t.kindAadhaar,
+            pan: t.kindPan,
+            passport: t.kindPassport,
+            other_id: t.kindOtherId,
+          }[routeNotice.kind]) || t.kindOtherId;
+          return (
+            <div className={`rounded-2xl px-3 py-2 flex items-center justify-between gap-2 border ${toId ? 'bg-[#F0F9FF] border-[#BAE6FD]' : 'bg-[#F5F3FF] border-[#C4B5FD]'}`}>
+              <span className={`text-xs font-extrabold ${toId ? 'text-[#075985]' : 'text-[#5B21B6]'}`}>
+                {toId
+                  ? (t.routeIdNotice || 'We opened Read & Fill because this looks like: {kind}').replace('{kind}', kindLabel)
+                  : t.routeNotIdNotice}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  if (toId) {
+                    handleSelectAction('note_excel');
+                  } else {
+                    autoRouteRef.current = false;
+                    setRouteNotice(null);
+                    setActiveTool('aadhaar');
+                  }
+                }}
+                className={`shrink-0 px-2.5 py-1 min-h-[32px] rounded-lg bg-white border text-[11px] font-extrabold cursor-pointer active:scale-95 ${toId ? 'border-[#0284C7] text-[#0369A1]' : 'border-[#7C3AED] text-[#6D28D9]'}`}
+              >
+                {toId ? (t.routeChangeToNote || 'Change: use Note → Excel') : t.routeBackToId}
+              </button>
+            </div>
+          );
+        })()}
 
         {/* Persistent Live Background Job Indicator */}
         {job.active && (
