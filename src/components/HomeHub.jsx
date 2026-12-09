@@ -1,5 +1,6 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
 import { Upload, Camera, Plus, FileText, X, Scissors, Check } from 'lucide-react';
+import { orderForMode } from '../app/toolRegistry';
 import {
   AadhaarCandyIcon,
   PhotoCandyIcon,
@@ -21,7 +22,10 @@ export default function WorkspaceTop({
   onCropFile = null,
   onOpenCamera,
   isBusy,
+  mode = '',
+  onChangeMode = null,
 }) {
+  const [showMore, setShowMore] = useState(false);
   const fileInputRef = useRef(null);
   const pdfInputRef = useRef(null);
   const cameraInputRef = useRef(null);
@@ -144,18 +148,18 @@ export default function WorkspaceTop({
 
           <div className="mt-1.5 grid grid-cols-3 gap-2">
             <button type="button" disabled={isBusy} onClick={handleCameraClick}
-              className="min-h-[48px] px-2 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm">
-              <Camera className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickCameraBtn}</span>
+              className="min-h-[56px] px-1.5 py-1.5 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm">
+              <Camera className="w-4 h-4 shrink-0" /><span className="text-center break-words">{t.quickCameraBtn}</span>
             </button>
             <button type="button" disabled={isBusy} onClick={openFilePicker}
-              className="min-h-[48px] px-2 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all">
-              <Upload className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickGalleryBtn || 'Gallery'}</span>
+              className="min-h-[56px] px-1.5 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-all">
+              <Upload className="w-4 h-4 shrink-0" /><span className="text-center break-words">{t.quickGalleryBtn || 'Gallery'}</span>
             </button>
             <button type="button" disabled={isBusy} onClick={() => {
                 if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
               }}
-              className="min-h-[48px] px-2 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-sm inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all">
-              <FileText className="w-4 h-4 shrink-0" /><span className="truncate">{t.quickPdfBtn || 'PDF / Files'}</span>
+              className="min-h-[56px] px-1.5 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-all">
+              <FileText className="w-4 h-4 shrink-0" /><span className="text-center break-words">{t.quickPdfBtn || 'PDF / Files'}</span>
             </button>
           </div>
           <p className="mt-3 text-xs text-white/85">{t.quickPasteHint}</p>
@@ -253,41 +257,95 @@ export default function WorkspaceTop({
         </section>
       )}
 
-      {/* Tools: all six always visible. Each card says the job first; the tool name stays in the button. */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        {actions.map((act) => {
-          const IconComp = act.IconComp;
-          const isActive = activeTool === act.id;
-          return (
-            <button
-              key={act.id}
-              type="button"
-              onClick={() => onSelectAction(act.id)}
-              className={`min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${
-                isActive
-                  ? act.activeBorder + ' shadow-md'
-                  : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
-              }`}
-            >
-              <div className="flex w-full items-center justify-between gap-2">
-                <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
-                <span className={`inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold ${act.badgeStyle}`}>
-                  {act.badge}
-                </span>
-              </div>
-              <div className="text-[14px] font-extrabold text-[#0B1220] leading-tight break-words">
-                {act.outcome}
-              </div>
-              <div className="text-[12px] text-[#475569] leading-snug break-words">
-                {act.example}
-              </div>
-              <div className="mt-auto text-[11px] font-bold text-[#64748B] break-words">
-                {act.title}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+      {/* First launch: one tap to pick how the app is used. Never blocks the screen; "Both" keeps everything. */}
+      {!mode && onChangeMode && (
+        <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)] p-3">
+          <h3 className="text-sm font-extrabold text-[#0B1220]">{t.modeTitle || 'What do you do?'}</h3>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {[
+              ['cafe', t.modeCafe || 'Cyber cafe'],
+              ['business', t.modeBusiness || 'Shop or business'],
+              ['both', t.modeBoth || 'Both'],
+            ].map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onChangeMode(id)}
+                className="min-h-[48px] px-1.5 rounded-2xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0B1220] text-xs font-extrabold leading-tight cursor-pointer active:scale-[0.98] transition-transform break-words"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Tools: every tool stays reachable. The mode only decides order and what sits under "More tools". */}
+      {(() => {
+        const byId = Object.fromEntries(actions.map((a) => [a.id, a]));
+        const { primary, more } = orderForMode(mode);
+        const moreHasActive = more.includes(activeTool);
+        const visibleIds = showMore || moreHasActive ? [...primary, ...more] : primary;
+        return (
+          <>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {visibleIds.map((id, idx) => {
+                const act = byId[id];
+                // Odd number of cards: let the last one span the row on phones instead of sitting alone.
+                const lonelyLast = visibleIds.length % 2 === 1 && idx === visibleIds.length - 1;
+                const IconComp = act.IconComp;
+                const isActive = activeTool === act.id;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    onClick={() => onSelectAction(act.id)}
+                    className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${
+                      isActive
+                        ? act.activeBorder + ' shadow-md'
+                        : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
+                      <span className={`inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold ${act.badgeStyle}`}>
+                        {act.badge}
+                      </span>
+                    </div>
+                    <div className="text-[14px] font-extrabold text-[#0B1220] leading-tight break-words">
+                      {act.outcome}
+                    </div>
+                    <div className="text-[12px] text-[#475569] leading-snug break-words">
+                      {act.example}
+                    </div>
+                    <div className="mt-auto text-[11px] font-bold text-[#64748B] break-words">
+                      {act.title}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {more.length > 0 && !moreHasActive && (
+              <button
+                type="button"
+                onClick={() => setShowMore((v) => !v)}
+                className="w-full min-h-[44px] rounded-2xl bg-white border border-black/[0.06] text-xs font-extrabold text-[#2F5BFF] cursor-pointer"
+              >
+                {showMore ? (t.modeFewerTools || 'Show fewer') : `${t.modeMoreTools || 'More tools'} (${more.length})`}
+              </button>
+            )}
+            {mode && onChangeMode && (
+              <button
+                type="button"
+                onClick={() => { setShowMore(false); onChangeMode(''); }}
+                className="text-[11px] font-bold text-[#64748B] hover:underline cursor-pointer min-h-[32px]"
+              >
+                {({ cafe: t.modeCafe, business: t.modeBusiness, both: t.modeBoth }[mode] || '')} · {t.modeChange || 'Change'}
+              </button>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 }

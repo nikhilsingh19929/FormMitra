@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { parseRoute, sanitizeId } from '../../src/app/route.js';
 import {
-  TOOL_REGISTRY, TOOL_IDS, DEFAULT_TOOL, isKnownTool, resolveTool, toolsSurfacedIn,
+  TOOL_REGISTRY, TOOL_IDS, DEFAULT_TOOL, isKnownTool, resolveTool, toolsSurfacedIn, orderForMode, isKnownMode,
 } from '../../src/app/toolRegistry.js';
 import { resolveStartupRoute } from '../../src/utils/startupRoute.js';
 
@@ -62,4 +62,18 @@ test('drift guard: every tool ID used by the UI exists in the registry (and vice
   for (const id of used) assert.ok(isKnownTool(id), `App.jsx uses unregistered tool "${id}"`);
   const hubIds = [...hub.matchAll(/^\s*id:\s*'([a-z_]+)'/gm)].map((m) => m[1]);
   assert.deepEqual([...hubIds].sort(), [...TOOL_IDS].sort(), 'HomeHub tools must match registry exactly');
+});
+
+test('modes reorder the home screen but never remove a tool', () => {
+  for (const mode of ['cafe', 'business', 'both', '', 'junk', undefined]) {
+    const { primary, more } = orderForMode(mode);
+    assert.deepEqual([...primary, ...more].sort(), [...TOOL_IDS].sort(), `mode=${mode}`);
+  }
+  assert.equal(orderForMode('cafe').primary[0], 'aadhaar', 'cafe mode puts Read & Fill first');
+  assert.equal(orderForMode('business').primary[0], 'note_excel');
+  assert.deepEqual(orderForMode('business').more.sort(), ['aadhaar', 'photo', 'pvc']);
+  assert.equal(orderForMode('both').primary[0], 'note_excel');
+  assert.equal(orderForMode('').more.length, 0, 'no mode chosen keeps the original screen');
+  assert.equal(isKnownMode('cafe'), true);
+  assert.equal(isKnownMode('constructor'), false);
 });

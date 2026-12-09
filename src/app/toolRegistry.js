@@ -37,3 +37,28 @@ export function resolveTool(id, fallback = DEFAULT_TOOL) {
 export function toolsSurfacedIn(mode) {
   return TOOL_IDS.filter((id) => TOOL_REGISTRY[id].surfacedIn.includes(mode));
 }
+
+/**
+ * Operating modes (PR 5). A mode changes ORDER and what sits under "More tools" on the home screen.
+ * It never removes a tool. 'both' (and anything unknown or unset) keeps the original order, all tools up front.
+ */
+export const MODES = Object.freeze(['cafe', 'business', 'both']);
+
+const DEFAULT_ORDER = Object.freeze(['note_excel', 'aadhaar', 'scanner', 'photo', 'pvc', 'pdf']);
+const MODE_ORDER = Object.freeze({
+  cafe: Object.freeze(['aadhaar', 'photo', 'pvc', 'pdf', 'scanner', 'note_excel']),
+  business: Object.freeze(['note_excel', 'pdf', 'scanner', 'aadhaar', 'photo', 'pvc']),
+});
+
+export function isKnownMode(mode) {
+  return typeof mode === 'string' && MODES.includes(mode);
+}
+
+/** Returns { primary, more }: every tool exactly once. `more` is shown under "More tools". */
+export function orderForMode(mode) {
+  const order = MODE_ORDER[mode];
+  if (!order) return { primary: [...DEFAULT_ORDER], more: [] };
+  const primary = order.filter((id) => TOOL_REGISTRY[id].surfacedIn.includes(mode));
+  const more = order.filter((id) => !primary.includes(id));
+  return { primary, more };
+}

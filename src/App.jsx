@@ -3,6 +3,8 @@ import { Zap, Lock, AlertCircle, Loader2, X, Download, IndianRupee, CalendarCloc
 import { STRINGS } from './i18n/strings';
 import HeaderBar from './components/HeaderBar';
 import WorkspaceTop from './components/HomeHub';
+import EmptyHint from './components/EmptyHint';
+import { isKnownMode } from './app/toolRegistry';
 import AadhaarTool from './components/AadhaarTool';
 import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
@@ -175,7 +177,15 @@ export default function App() {
     globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.type || 'navigate'
   )).current;
   // Remembered operator preferences (kept across Next Customer!)
-  const [lang, setLang] = useState(() => readPref('fm_lang', 'en'));
+  // A phone set to Hindi starts in Hindi, but only until a language has been saved.
+  const [lang, setLang] = useState(() =>
+    readPref('fm_lang', (globalThis.navigator?.language || '').toLowerCase().startsWith('hi') ? 'hi' : 'en')
+  );
+  // Home-screen mode: '' = not chosen yet (original order), or 'cafe' | 'business' | 'both'.
+  const [mode, setMode] = useState(() => {
+    const saved = readPref('fm_mode', '');
+    return isKnownMode(saved) ? saved : '';
+  });
   const [workspaceId, setWorkspaceId] = useState(
     () => initialRoute.workspace || `ws-${Date.now().toString(36)}`
   );
@@ -743,6 +753,7 @@ export default function App() {
   }, [isExtension]);
 
   useEffect(() => writePref('fm_lang', lang), [lang]);
+  useEffect(() => writePref('fm_mode', mode), [mode]);
   useEffect(() => writePref('fm_converter_mode', converterMode), [converterMode]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
@@ -2669,6 +2680,8 @@ export default function App() {
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
           onOpenCamera={openCamera}
           isBusy={job.active}
+          mode={mode}
+          onChangeMode={setMode}
         />
 
         {detectedKindInfo && customerFiles.length > 0 && !routeNotice && (
@@ -2814,6 +2827,10 @@ export default function App() {
               <X className="w-4 h-4" />
             </button>
           </div>
+        )}
+
+        {customerFiles.length === 0 && !job.active && activeTool !== 'scanner' && (
+          <EmptyHint t={t} toolId={activeTool} />
         )}
 
         {/* Active Working Area (Same Single Page, Shared Customer Tray!) */}
