@@ -38,38 +38,92 @@ function safeStorage() {
   }
 }
 
-export function loadBizState(storage = safeStorage()) {
+const BIZ_COLLECTIONS = ['parties', 'items', 'quotations', 'projects', 'invoices', 'purchaseBills', 'khataEvents', 'stockMovements'];
+const RECOVERY_STORAGE_KEY = `${BIZMITRA_STORAGE_KEY}:recovery`;
+const NUMERIC_FIELDS = ['qty', 'rate', 'amount', 'purchaseRate', 'sellingRate', 'stockQty', 'lowStockThreshold', 'gstRate', 'subtotal', 'taxTotal', 'total', 'paidAmount', 'quotedTotal', 'invoicePaymentsTotal', 'cgst', 'sgst', 'igst', 'deltaQty', 'unitRate', 'timestamp', 'createdAt', 'updatedAt'];
+const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const identity = value => String(value || '').normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+const unitIdentity = value => ({ pc: 'pcs', piece: 'pcs', pieces: 'pcs', bags: 'bag', kgs: 'kg' })[identity(value)] || identity(value);
+
+// Validate restores before merging so malformed data cannot replace a good account.
+function normalizeBizState(raw) {
+  const invalid = () => { throw new Error('Invalid BizMitra backup payload.'); };
+  if (!isRecord(raw) || (raw.version != null && raw.version !== 1) || !BIZ_COLLECTIONS.some(key => Object.hasOwn(raw, key))) invalid();
+  const records = (rows, requireId = true) => {
+    if (!Array.isArray(rows)) invalid();
+    const seen = new Set();
+    return rows.map(row => {
+      if (!isRecord(row)) invalid();
+      if (requireId && (typeof row.id !== 'string' || !row.id || ['__proto__', 'constructor', 'prototype'].includes(row.id) || seen.has(row.id))) invalid();
+      if (row.id) seen.add(row.id);
+      const next = { ...row };
+      for (const key of NUMERIC_FIELDS) {
+        if (next[key] == null) continue;
+        if (!['number', 'string'].includes(typeof next[key]) || String(next[key]).trim() === '' || !Number.isFinite(Number(next[key]))) invalid();
+        next[key] = Number(next[key]);
+      }
+      for (const key of ['items', 'expenses', 'advances']) {
+        if (Object.hasOwn(next, key)) next[key] = records(next[key], key !== 'items');
+      }
+      return next;
+    });
+  };
   const empty = createEmptyBizState();
-  if (!storage) return empty;
-  try {
-    const raw = storage.getItem(BIZMITRA_STORAGE_KEY);
-    if (!raw) return empty;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object') return empty;
-    return {
-      ...empty,
-      ...parsed,
-      businessProfile: { ...empty.businessProfile, ...(parsed.businessProfile || {}) },
-      parties: Array.isArray(parsed.parties) ? parsed.parties : [],
-      items: Array.isArray(parsed.items) ? parsed.items : [],
-      quotations: Array.isArray(parsed.quotations) ? parsed.quotations : [],
-      projects: Array.isArray(parsed.projects) ? parsed.projects : [],
-      invoices: Array.isArray(parsed.invoices) ? parsed.invoices : [],
-      purchaseBills: Array.isArray(parsed.purchaseBills) ? parsed.purchaseBills : [],
-      khataEvents: Array.isArray(parsed.khataEvents) ? parsed.khataEvents : [],
-      stockMovements: Array.isArray(parsed.stockMovements) ? parsed.stockMovements : [],
-    };
-  } catch {
-    return empty;
+  const result = { ...empty, ...raw };
+  if (raw.businessProfile != null && !isRecord(raw.businessProfile)) invalid();
+  for (const key of Object.keys(empty.businessProfile)) {
+    if (raw.businessProfile?.[key] != null && typeof raw.businessProfile[key] !== 'string') invalid();
   }
+  result.businessProfile = { ...empty.businessProfile, ...raw.businessProfile };
+  for (const key of BIZ_COLLECTIONS) result[key] = Object.hasOwn(raw, key) ? records(raw[key]) : [];
+  for (const key of ['nextQuoteSeq', 'nextInvoiceSeq', 'nextPurchaseSeq']) {
+    if (raw[key] != null && (!Number.isSafeInteger(Number(raw[key])) || Number(raw[key]) < 1)) invalid();
+    result[key] = Number(raw[key] || 1);
+  }
+  return updateProjectCollections(result);
+}
+
+export function loadBizState(storage = safeStorage()) {
+  if (storage) {
+    for (const key of [BIZMITRA_STORAGE_KEY, RECOVERY_STORAGE_KEY]) {
+      try {
+        const raw = storage.getItem(key);
+        if (raw) return normalizeBizState(JSON.parse(raw));
+      } catch { /* Try the previous valid snapshot without overwriting either copy. */ }
+    }
+  }
+  return createEmptyBizState();
 }
 
 export function saveBizState(state, storage = safeStorage()) {
-  if (!storage || !state) return;
+  if (!storage || !state) return false;
   try {
-    storage.setItem(BIZMITRA_STORAGE_KEY, JSON.stringify(state));
+    const serialized = JSON.stringify(normalizeBizState(state));
+    const previous = storage.getItem(BIZMITRA_STORAGE_KEY);
+    let validPrimary = false;
+    if (previous !== serialized) {
+      try {
+        if (previous) {
+          normalizeBizState(JSON.parse(previous));
+          validPrimary = true;
+          storage.setItem(RECOVERY_STORAGE_KEY, previous);
+        } else {
+          storage.setItem(RECOVERY_STORAGE_KEY, serialized);
+        }
+      } catch { /* A recovery write must not block a possible primary save. */ }
+      try {
+        storage.setItem(BIZMITRA_STORAGE_KEY, serialized);
+      } catch (error) {
+        const quotaExceeded = error?.name === 'QuotaExceededError' || error?.message === 'QuotaExceededError';
+        if (!validPrimary || !quotaExceeded) throw error;
+        // The existing primary remains valid if the optional recovery copy filled storage.
+        storage.removeItem?.(RECOVERY_STORAGE_KEY);
+        storage.setItem(BIZMITRA_STORAGE_KEY, serialized);
+      }
+    }
+    return true;
   } catch {
-    // Ignore storage quota errors cleanly
+    return false;
   }
 }
 
@@ -122,8 +176,15 @@ export function addOrUpdateParty(state, { id = '', name = '', phone = '', kind =
 export function ensurePartyByName(state, name, phone = '', kind = 'customer') {
   const cleanName = String(name || '').trim();
   if (!cleanName) return { state, party: null };
-  const hit = state.parties.find((p) => p.name.toLowerCase() === cleanName.toLowerCase());
-  if (hit) return { state, party: hit };
+  const cleanPhone = String(phone || '').replace(/[^\d+]/g, '').slice(0, 15);
+  const candidates = state.parties.filter(p => identity(p.name) === identity(cleanName) && (!cleanPhone || !p.phone || p.phone === cleanPhone));
+  const hit = candidates.length === 1 ? candidates[0] : null;
+  if (hit) {
+    const nextKind = hit.kind === kind ? hit.kind : 'both';
+    if (hit.kind === nextKind && (hit.phone || !cleanPhone)) return { state, party: hit };
+    const nextState = addOrUpdateParty(state, { ...hit, kind: nextKind, phone: hit.phone || cleanPhone });
+    return { state: nextState, party: nextState.parties.find(p => p.id === hit.id) };
+  }
   const nextState = addOrUpdateParty(state, { name: cleanName, phone, kind });
   return { state: nextState, party: nextState.parties[0] };
 }
@@ -143,6 +204,9 @@ export function normalizeQuoteItems(rows = []) {
             : 0;
       return {
         id: r.id || `qi-${idx + 1}`,
+        ...(r.itemId ? { itemId: String(r.itemId) } : {}),
+        ...(r.sku ? { sku: String(r.sku) } : {}),
+        ...(r.barcode ? { barcode: String(r.barcode) } : {}),
         section: String(r.section || '').trim(),
         item: String(r.item || r.description || '').trim(),
         measure: String(r.measure || '').trim(),
@@ -181,8 +245,8 @@ export function createQuotationFromNote(state, { title = '', partyName = '', pho
     nextState = ensured.state;
     party = ensured.party;
   }
-  const seq = Number(nextState.nextQuoteSeq) || 1;
   const prefix = nextState.businessProfile?.quotePrefix || 'QT';
+  const seq = nextDocumentSequence(nextState.quotations, 'quoteNo', prefix, nextState.nextQuoteSeq);
   const quoteNo = `${prefix}-${String(seq).padStart(4, '0')}`;
   const now = Date.now();
   const quotation = {
@@ -302,7 +366,16 @@ export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash',
       note: `Project advance: ${proj.name}`,
     });
   }
-  return nextState;
+  let unallocated = amt;
+  nextState.invoices = nextState.invoices.map(invoice => {
+    if (invoice.projectId !== proj.id || unallocated <= 0) return invoice;
+    const applied = Math.min(unallocated, Math.max(0, roundMoney(invoice.total - cleanNum(invoice.paidAmount))));
+    if (applied <= 0) return invoice;
+    unallocated = roundMoney(unallocated - applied);
+    const paidAmount = roundMoney(cleanNum(invoice.paidAmount) + applied);
+    return { ...invoice, paidAmount, status: paidAmount >= invoice.total ? 'paid' : 'partial', updatedAt: Date.now() };
+  });
+  return updateProjectCollections(nextState);
 }
 
 export function summarizeProject(project) {
@@ -315,7 +388,7 @@ export function summarizeProject(project) {
     expenseTotal,
     advanceTotal,
     netProfit: roundMoney(quotedTotal - expenseTotal),
-    remainingToCollect: roundMoney(Math.max(0, quotedTotal - advanceTotal)),
+    remainingToCollect: roundMoney(Math.max(0, quotedTotal - advanceTotal - cleanNum(project.invoicePaymentsTotal))),
   };
 }
 
@@ -368,7 +441,7 @@ export function computePartyBalances(state) {
       .filter((e) => e.kind === 'void' && e.voidOfId)
       .map((e) => e.voidOfId)
   );
-  const byParty = {};
+  const byParty = Object.create(null);
   for (const p of state.parties || []) {
     byParty[p.id] = { party: p, balance: 0, totalDebit: 0, totalCredit: 0, eventCount: 0 };
   }
@@ -395,11 +468,13 @@ export function computePartyBalances(state) {
 export function createInvoiceFromQuotation(state, quotationId, { gstRate = null, taxType = null, postToKhata = true } = {}) {
   const qt = state.quotations.find((q) => q.id === quotationId);
   if (!qt) return { state, invoice: null };
+  const existing = state.invoices.find(inv => inv.quotationId === qt.id || (inv.id === qt.invoiceId && !inv.quotationId));
+  if (existing) return { state, invoice: existing };
   const effectiveGst = gstRate != null ? cleanNum(gstRate) : cleanNum(qt.gstRate);
   const effectiveTax = taxType || qt.taxType || 'none';
   const tax = computeInvoiceTax({ subtotal: qt.subtotal, gstRate: effectiveGst, taxType: effectiveTax });
-  const seq = Number(state.nextInvoiceSeq) || 1;
   const prefix = state.businessProfile?.invoicePrefix || 'INV';
+  const seq = nextDocumentSequence(state.invoices, 'invoiceNo', prefix, state.nextInvoiceSeq);
   const invoiceNo = `${prefix}-${String(seq).padStart(4, '0')}`;
   const now = Date.now();
   const linkedProject = qt.projectId ? state.projects.find((p) => p.id === qt.projectId) : null;
@@ -446,13 +521,24 @@ export function createInvoiceFromQuotation(state, quotationId, { gstRate = null,
       note: `Invoice ${invoice.invoiceNo}`,
     });
   }
+  // Product lines use the same unique matching as purchase intake; service lines stay untouched.
+  for (const line of invoice.items) {
+    const item = matchInventoryLine(nextState, line);
+    if (!item || cleanNum(line.qty) <= 0) continue;
+    nextState = recordStockMovement(nextState, {
+      itemId: item.id, kind: 'sale_out', deltaQty: line.qty, unitRate: line.rate,
+      refType: 'invoice', refId: invoice.id, timestamp: now,
+    });
+  }
   return { state: nextState, invoice };
 }
 
 export function recordInvoicePayment(state, invoiceId, { amount = 0, mode = 'upi', note = '' } = {}) {
-  const amt = Math.max(0, roundMoney(amount));
   const inv = state.invoices.find((i) => i.id === invoiceId);
-  if (!inv || amt <= 0) return state;
+  if (!inv) return state;
+  const outstanding = Math.max(0, roundMoney(inv.total - cleanNum(inv.paidAmount)));
+  const amt = Math.min(outstanding, Math.max(0, roundMoney(amount)));
+  if (amt <= 0) return state;
   const nextPaid = roundMoney(Math.min(inv.total, cleanNum(inv.paidAmount) + amt));
   const nextStatus = nextPaid >= inv.total ? 'paid' : nextPaid > 0 ? 'partial' : 'unpaid';
   let nextState = {
@@ -472,7 +558,7 @@ export function recordInvoicePayment(state, invoiceId, { amount = 0, mode = 'upi
       note: note || `Payment for ${inv.invoiceNo}`,
     });
   }
-  return nextState;
+  return updateProjectCollections(nextState);
 }
 
 /**
@@ -605,15 +691,53 @@ export function buildQuotationWhatsAppSummary({ quotation, businessProfile, lang
   return [header, ...lines, footer].join('\n');
 }
 
+function nextDocumentSequence(records, field, prefix, sequence) {
+  let seq = Number.isSafeInteger(Number(sequence)) && Number(sequence) > 0 ? Number(sequence) : 1;
+  const occupied = new Set(records.map(record => record[field]));
+  while (occupied.has(`${prefix}-${String(seq).padStart(4, '0')}`)) seq += 1;
+  return seq;
+}
+
 export function findItemByBarcodeOrSku(state, query = '') {
-  const q = String(query || '').trim().toLowerCase();
+  const q = identity(query);
   if (!q) return null;
-  return (state.items || []).find(
-    (it) =>
-      (it.sku && it.sku.toLowerCase() === q) ||
-      (it.barcode && it.barcode.toLowerCase() === q) ||
-      it.name.toLowerCase() === q
-  ) || null;
+  const items = state.items || [];
+  const identifiers = items.filter(it => (it.sku && identity(it.sku) === q) || (it.barcode && identity(it.barcode) === q));
+  if (identifiers.length) return identifiers.length === 1 ? identifiers[0] : null;
+  const names = items.filter(it => identity(it.name) === q);
+  return names.length === 1 ? names[0] : null;
+}
+
+function matchInventoryLine(state, line) {
+  const compatible = item => !line.unit || !item.unit || unitIdentity(line.unit) === unitIdentity(item.unit);
+  let item = line.itemId ? state.items.find(it => it.id === line.itemId) : null;
+  if (!item) {
+    const matches = [];
+    for (const value of [line.sku, line.barcode].filter(Boolean)) {
+      const q = identity(value);
+      const hits = state.items.filter(it => identity(it.sku) === q || identity(it.barcode) === q);
+      if (hits.length > 1) return null;
+      if (hits.length) matches.push(hits[0]);
+    }
+    if (new Set(matches.map(it => it.id)).size > 1) return null;
+    item = matches[0] || null;
+  }
+  if (!item) {
+    const name = identity(line.item || line.name);
+    const matches = state.items.filter(it => name && identity(it.name) === name && compatible(it));
+    item = matches.length === 1 ? matches[0] : null;
+  }
+  return item && compatible(item) ? item : null;
+}
+
+function purchaseSignature(state, lines) {
+  return JSON.stringify(lines.map(line => {
+    const item = matchInventoryLine(state, line);
+    const qty = Math.max(0, cleanNum(line.qty || 1)) || 1;
+    const rate = Math.max(0, roundMoney(line.purchaseRate ?? line.rateMin ?? line.rate ?? 0));
+    const amount = line.amount != null && cleanNum(line.amount) > 0 ? roundMoney(line.amount) : roundMoney(qty * rate);
+    return [item?.id || identity(line.item || line.name), qty, rate || roundMoney(amount / qty), amount, unitIdentity(line.unit || item?.unit || 'pcs')];
+  }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))));
 }
 
 export function addOrUpdateInventoryItem(
@@ -719,6 +843,13 @@ export function recordPurchaseBill(
   state,
   { supplierName = '', phone = '', billNo = '', items = [], paidNow = false, mode = 'cash', sourceDocKey = '' } = {}
 ) {
+  const signature = purchaseSignature(state, items);
+  const duplicate = (state.purchaseBills || []).find(bill => {
+    const sameSource = sourceDocKey && bill.sourceDocKey === sourceDocKey;
+    const sameNumber = billNo && identity(bill.billNo) === identity(billNo) && identity(bill.supplierName) === identity(supplierName || 'Cash Supplier');
+    return (sameSource || sameNumber) && purchaseSignature(state, bill.items) === signature;
+  });
+  if (duplicate) return { state, bill: duplicate };
   let nextState = state;
   let supplier = null;
   if (String(supplierName || '').trim()) {
@@ -728,6 +859,7 @@ export function recordPurchaseBill(
   }
 
   const now = Date.now();
+  const billId = makeId('pb');
   const normalizedLines = [];
   let total = 0;
 
@@ -740,9 +872,7 @@ export function recordPurchaseBill(
       : roundMoney(qty * rate);
     if (!lineName && amount <= 0) continue;
 
-    let itemHit = rawLine.itemId
-      ? (nextState.items || []).find((it) => it.id === rawLine.itemId)
-      : findItemByBarcodeOrSku(nextState, rawLine.sku || rawLine.barcode || lineName);
+    let itemHit = matchInventoryLine(nextState, rawLine);
 
     if (!itemHit) {
       nextState = addOrUpdateInventoryItem(nextState, {
@@ -768,7 +898,7 @@ export function recordPurchaseBill(
       deltaQty: qty,
       unitRate: rate || roundMoney(amount / qty),
       refType: 'purchase_bill',
-      refId: billNo || '',
+      refId: billId,
       note: supplier?.name ? `From ${supplier.name}` : 'Purchase stock in',
       timestamp: now,
     });
@@ -786,10 +916,10 @@ export function recordPurchaseBill(
 
   if (!normalizedLines.length) return { state, bill: null };
 
-  const seq = Number(nextState.nextPurchaseSeq) || 1;
+  const seq = nextDocumentSequence(nextState.purchaseBills, 'billNo', 'PB', nextState.nextPurchaseSeq);
   const resolvedBillNo = String(billNo || '').trim() || `PB-${String(seq).padStart(4, '0')}`;
   const bill = {
-    id: makeId('pb'),
+    id: billId,
     billNo: resolvedBillNo,
     supplierId: supplier?.id || '',
     supplierName: supplier?.name || String(supplierName || 'Cash Supplier').trim(),
@@ -889,26 +1019,53 @@ export function exportBizBackup(state) {
 }
 
 function mergeByIdLatest(localArr = [], incomingArr = []) {
-  const map = new Map();
-  for (const item of localArr || []) {
-    if (item?.id) map.set(item.id, item);
-  }
-  for (const item of incomingArr || []) {
-    if (!item?.id) continue;
+  const map = new Map(localArr.map(item => [item.id, item]));
+  for (const item of incomingArr) {
     const prev = map.get(item.id);
-    if (!prev || cleanNum(item.updatedAt || item.createdAt) >= cleanNum(prev.updatedAt || prev.createdAt)) {
-      if (prev && Array.isArray(prev.expenses) && Array.isArray(item.expenses)) {
-        map.set(item.id, {
-          ...item,
-          expenses: mergeByIdLatest(prev.expenses, item.expenses),
-          advances: mergeByIdLatest(prev.advances, item.advances),
-        });
-      } else {
-        map.set(item.id, item);
+    let winner = !prev || cleanNum(item.updatedAt || item.createdAt) >= cleanNum(prev.updatedAt || prev.createdAt) ? item : prev;
+    if (prev) {
+      for (const key of ['expenses', 'advances']) {
+        if (Array.isArray(prev[key]) || Array.isArray(item[key])) {
+          winner = { ...winner, [key]: mergeAppendOnlyById(prev[key] || [], item[key] || []) };
+        }
       }
     }
+    map.set(item.id, winner);
   }
   return [...map.values()].sort((a, b) => cleanNum(b.updatedAt || b.createdAt) - cleanNum(a.updatedAt || a.createdAt));
+}
+
+function snapshotFor(id, collection, local, incoming) {
+  const a = local[collection].find(record => record.id === id);
+  const b = incoming[collection].find(record => record.id === id);
+  return b && (!a || cleanNum(b.updatedAt || b.createdAt) >= cleanNum(a.updatedAt || a.createdAt)) ? incoming : local;
+}
+
+function invoiceCollections(state, invoice) {
+  const voided = new Set(state.khataEvents.filter(ev => ev.kind === 'void').map(ev => ev.voidOfId));
+  return state.khataEvents.reduce((sum, ev) => {
+    if (ev.kind !== 'payment_in' || voided.has(ev.id)) return sum;
+    const matches = (ev.refType === 'invoice_payment' && ev.refId === invoice.id) ||
+      (invoice.projectId && ev.refType === 'project_advance' && ev.refId === invoice.projectId);
+    return matches ? sum + cleanNum(ev.amount) : sum;
+  }, 0);
+}
+
+// Derived bookkeeping metadata is stored behind the existing project summary.
+function updateProjectCollections(state) {
+  const voided = new Set(state.khataEvents.filter(event => event.kind === 'void').map(event => event.voidOfId));
+  const projects = state.projects.map(project => {
+    const invoices = state.invoices.filter(invoice => invoice.projectId === project.id);
+    if (!invoices.length) return project;
+    const ids = new Set(invoices.map(invoice => invoice.id));
+    const explicitPayments = state.khataEvents.reduce((sum, event) =>
+      event.kind === 'payment_in' && event.refType === 'invoice_payment' && ids.has(event.refId) && !voided.has(event.id)
+        ? sum + cleanNum(event.amount) : sum, 0);
+    const advances = (project.advances || []).reduce((sum, advance) => sum + cleanNum(advance.amount), 0);
+    const paid = invoices.reduce((sum, invoice) => sum + cleanNum(invoice.paidAmount), 0);
+    return { ...project, invoicePaymentsTotal: roundMoney(Math.max(0, explicitPayments, paid - advances)) };
+  });
+  return { ...state, projects };
 }
 
 function mergeAppendOnlyById(localEvents = [], incomingEvents = []) {
@@ -925,12 +1082,12 @@ function mergeAppendOnlyById(localEvents = [], incomingEvents = []) {
  */
 export function mergeBizStates(localState, rawBackupOrState) {
   const parsed = typeof rawBackupOrState === 'string' ? JSON.parse(rawBackupOrState) : rawBackupOrState;
-  const incoming = parsed?.format === 'mitra-biz-backup' && parsed?.state ? parsed.state : parsed;
-  if (!incoming || typeof incoming !== 'object') throw new Error('Invalid BizMitra backup payload.');
+  if (parsed?.format != null && (parsed.format !== 'mitra-biz-backup' || parsed.version !== 1)) throw new Error('Invalid BizMitra backup payload.');
+  const incoming = parsed?.format === 'mitra-biz-backup' ? parsed.state : parsed;
   const base = createEmptyBizState();
-  const a = { ...base, ...(localState || {}) };
-  const b = { ...base, ...incoming };
-  return {
+  const a = normalizeBizState(localState || base);
+  const b = normalizeBizState(incoming);
+  const merged = {
     ...base,
     businessProfile: {
       ...a.businessProfile,
@@ -948,4 +1105,18 @@ export function mergeBizStates(localState, rawBackupOrState) {
     nextInvoiceSeq: Math.max(cleanNum(a.nextInvoiceSeq) || 1, cleanNum(b.nextInvoiceSeq) || 1),
     nextPurchaseSeq: Math.max(cleanNum(a.nextPurchaseSeq) || 1, cleanNum(b.nextPurchaseSeq) || 1),
   };
+  // Add only movements missing from the selected snapshot, keeping repeated imports idempotent.
+  merged.items = merged.items.map(item => {
+    const snapshot = snapshotFor(item.id, 'items', a, b);
+    const movementTotal = state => state.stockMovements.reduce((sum, movement) =>
+      movement.itemId === item.id ? sum + cleanNum(movement.deltaQty) : sum, 0);
+    return { ...item, stockQty: roundMoney(item.stockQty + movementTotal(merged) - movementTotal(snapshot)) };
+  });
+  merged.invoices = merged.invoices.map(invoice => {
+    const snapshot = snapshotFor(invoice.id, 'invoices', a, b);
+    const paidAmount = roundMoney(Math.min(invoice.total, Math.max(0,
+      cleanNum(invoice.paidAmount) + invoiceCollections(merged, invoice) - invoiceCollections(snapshot, invoice))));
+    return { ...invoice, paidAmount, status: paidAmount >= invoice.total ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid' };
+  });
+  return updateProjectCollections(merged);
 }
