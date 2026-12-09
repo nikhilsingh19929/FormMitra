@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Upload,
   Camera,
@@ -8,8 +9,7 @@ import {
   Scissors,
   Check,
   LayoutGrid,
-  ChevronDown,
-  ChevronUp,
+  ChevronRight,
 } from 'lucide-react';
 import { orderForMode } from '../app/toolRegistry';
 import {
@@ -83,9 +83,8 @@ export default function WorkspaceTop({
   mode = '',
   onChangeMode = null,
 }) {
-  const [showMore, setShowMore] = useState(false);
   const [focusedView, setFocusedView] = useState(() => customerFiles.length > 0);
-  const [hubExpanded, setHubExpanded] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const prevFileCountRef = useRef(customerFiles.length);
 
@@ -98,10 +97,8 @@ export default function WorkspaceTop({
     prevFileCountRef.current = customerFiles.length;
     if (customerFiles.length > 0) {
       setFocusedView(true);
-      setHubExpanded(false);
     } else if (prevCount > 0 && customerFiles.length === 0) {
       setFocusedView(false);
-      setHubExpanded(false);
     }
   }, [customerFiles.length]);
 
@@ -172,10 +169,8 @@ export default function WorkspaceTop({
   const CurrentIcon = currentTool.IconComp;
 
   const { primary, more } = orderForMode(mode);
-  const moreHasActive = more.includes(activeTool);
   const orderedIds = [...primary, ...more];
-  const visibleIds = showMore || moreHasActive ? orderedIds : primary;
-  const isCompactMode = (focusedView || customerFiles.length > 0) && !hubExpanded;
+  const isCompactMode = customerFiles.length > 0;
 
   const pickFrom = (event) => {
     const picked = Array.from(event.target.files || []);
@@ -185,7 +180,7 @@ export default function WorkspaceTop({
 
   const handleSelectTool = (toolId) => {
     setFocusedView(true);
-    setHubExpanded(false);
+    setSheetOpen(false);
     onSelectAction(toolId);
   };
 
@@ -318,16 +313,6 @@ export default function WorkspaceTop({
                 </div>
               </div>
 
-              {(focusedView || customerFiles.length > 0) && (
-                <button
-                  type="button"
-                  onClick={() => setHubExpanded(false)}
-                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-[11px] font-extrabold text-white cursor-pointer"
-                >
-                  <span>{ui('Compact', 'छोटा करें')}</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </button>
-              )}
             </div>
 
             <div className="mt-3 grid grid-cols-3 gap-2">
@@ -457,109 +442,202 @@ export default function WorkspaceTop({
         </section>
       )}
 
-      {/* Morphing Tool Selector: Compact pill rail when workspace is focused, or full Candy-Icon cards on hub */}
-      {isCompactMode ? (
-        <div className="flex items-center gap-1.5">
-          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto fm-no-scrollbar py-0.5 pr-1">
-            {orderedIds.map((id) => {
-              const action = byId[id];
-              const IconComp = action.IconComp;
-              const isActive = activeTool === action.id;
-              return (
-                <button
-                  key={action.id}
-                  type="button"
-                  onClick={() => handleSelectTool(action.id)}
-                  aria-pressed={isActive}
-                  className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1 rounded-2xl border text-xs font-extrabold transition-all cursor-pointer active:scale-[0.97] ${
-                    isActive
-                      ? 'ring-2 ring-[#2F5BFF] border-transparent bg-[#F0F5FF] text-[#0B1220] shadow-sm'
-                      : 'border-black/[0.06] bg-white hover:bg-slate-50 text-[#334155] shadow-[0_2px_8px_-6px_rgba(15,23,42,0.18)]'
-                  }`}
-                >
-                  <IconComp className="w-6 h-6 shrink-0" />
-                  <span className="whitespace-nowrap">{action.title}</span>
-                </button>
-              );
-            })}
-          </div>
-          <button
-            type="button"
-            onClick={() => setHubExpanded(true)}
-            title={ui('All tools & mode', 'सभी टूल व मोड')}
-            className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-2xl border border-black/[0.06] bg-white hover:bg-slate-50 text-[11px] font-extrabold text-[#2F5BFF] shadow-[0_2px_8px_-6px_rgba(15,23,42,0.18)] cursor-pointer"
-          >
-            <LayoutGrid className="w-3.5 h-3.5" />
-            <ChevronDown className="w-3.5 h-3.5" />
-          </button>
+      {/* Apple-style bottom dock + sheet: every tool stays one tap away, zero vertical space used */}
+      <ToolDock
+        ids={orderedIds}
+        byId={byId}
+        activeTool={activeTool}
+        onSelect={handleSelectTool}
+        onMore={() => setSheetOpen(true)}
+        moreLabel={ui('More', 'और')}
+      />
+      <ToolSheet
+        open={sheetOpen}
+        onClose={() => setSheetOpen(false)}
+        ids={orderedIds}
+        byId={byId}
+        specs={TOOL_SPECS}
+        activeTool={activeTool}
+        onSelect={handleSelectTool}
+        ui={ui}
+        mode={mode}
+        modeChoices={onChangeMode ? modeChoices : null}
+        onChangeMode={onChangeMode}
+        title={ui('All tools', 'सभी टूल')}
+      />
+    </div>
+  );
+}
+
+
+const SPRING = 'cubic-bezier(0.32, 0.72, 0, 1)';
+
+/** Frosted floating tab bar. Shows 4 tools (active tool always included) + More. */
+function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
+  useEffect(() => {
+    const prev = document.body.style.paddingBottom;
+    document.body.style.paddingBottom = 'calc(84px + env(safe-area-inset-bottom))';
+    return () => { document.body.style.paddingBottom = prev; };
+  }, []);
+
+  const slots = ids.slice(0, 4);
+  if (!slots.includes(activeTool) && ids.includes(activeTool)) slots[3] = activeTool;
+
+  return createPortal(
+    <nav
+      aria-label="Tools"
+      className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pointer-events-none"
+      style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)' }}
+    >
+      <div className="pointer-events-auto flex w-full max-w-md items-stretch gap-0.5 rounded-[26px] border border-white/60 bg-white/75 p-1.5 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150">
+        {slots.map((id) => {
+          const action = byId[id];
+          const Icon = action.IconComp;
+          const active = activeTool === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => onSelect(id)}
+              aria-current={active ? 'page' : undefined}
+              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 transition-all active:scale-95 ${active ? 'bg-[#2F5BFF]/10' : ''}`}
+              style={{ transitionTimingFunction: SPRING, transitionDuration: '350ms' }}
+            >
+              <Icon className={`h-7 w-7 shrink-0 transition-transform ${active ? 'scale-110' : 'opacity-90'}`} />
+              <span className={`w-full truncate text-center text-[10px] leading-tight tracking-tight ${active ? 'font-bold text-[#2F5BFF]' : 'font-medium text-slate-500'}`}>
+                {action.title}
+              </span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={onMore}
+          aria-haspopup="dialog"
+          className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 text-slate-500 transition-transform active:scale-95"
+        >
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/[0.06]">
+            <LayoutGrid className="h-4 w-4" />
+          </span>
+          <span className="text-[10px] font-medium leading-tight">{moreLabel}</span>
+        </button>
+      </div>
+    </nav>,
+    document.body
+  );
+}
+
+/** Draggable bottom sheet: drag the handle down (or tap the backdrop / Esc) to dismiss. */
+function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, mode, modeChoices, onChangeMode, title }) {
+  const [drag, setDrag] = useState(0);
+  const [mounted, setMounted] = useState(open);
+  const [shown, setShown] = useState(false);
+  const startY = useRef(null);
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
+      return () => cancelAnimationFrame(raf);
+    }
+    setShown(false);
+    const timer = setTimeout(() => { setMounted(false); setDrag(0); }, 320);
+    return () => clearTimeout(timer);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event) => { if (event.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!mounted) return null;
+
+  const onDown = (event) => { startY.current = event.clientY; event.currentTarget.setPointerCapture?.(event.pointerId); };
+  const onMove = (event) => { if (startY.current != null) setDrag(Math.max(0, event.clientY - startY.current)); };
+  const onUp = () => {
+    if (startY.current == null) return;
+    startY.current = null;
+    if (drag > 110) onClose(); else setDrag(0);
+  };
+
+  return createPortal(
+    <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={title}>
+      <div
+        onClick={onClose}
+        className="absolute inset-0 bg-black/30 backdrop-blur-[2px] transition-opacity duration-300"
+        style={{ opacity: shown ? Math.max(0, 1 - drag / 400) : 0 }}
+      />
+      <div
+        className="absolute inset-x-0 bottom-0 mx-auto flex max-h-[85vh] w-full max-w-md flex-col rounded-t-[28px] border border-white/60 bg-[#F5F5F7]/95 shadow-[0_-20px_60px_-20px_rgba(15,23,42,0.45)] backdrop-blur-2xl"
+        style={{
+          transform: shown ? `translateY(${drag}px)` : 'translateY(100%)',
+          transition: startY.current != null ? 'none' : `transform 420ms ${SPRING}`,
+          paddingBottom: 'calc(env(safe-area-inset-bottom) + 12px)',
+        }}
+      >
+        <div
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          className="flex shrink-0 cursor-grab touch-none flex-col items-center pt-2.5 pb-1"
+        >
+          <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+          <h2 className="mt-2 text-[17px] font-bold tracking-tight text-slate-900">{title}</h2>
         </div>
-      ) : (
-        <>
-          {onChangeMode && (
-            <div className="flex items-center justify-between gap-2">
-              <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl bg-white border border-black/[0.06] p-1 shadow-[0_2px_10px_-6px_rgba(15,23,42,0.14)]">
-                {modeChoices.map(([modeKey, label]) => {
-                  const selected = (mode || '') === modeKey;
-                  return (
-                    <button
-                      key={modeKey || 'all'}
-                      type="button"
-                      onClick={() => {
-                        setShowMore(false);
-                        onChangeMode(modeKey);
-                      }}
-                      aria-pressed={selected}
-                      className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
-                        selected
-                          ? 'bg-[#2F5BFF] text-white shadow-2xs'
-                          : 'text-[#475569] hover:text-[#0B1220]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  );
-                })}
-              </div>
+
+        <div className="overflow-y-auto overscroll-contain px-3 pb-2">
+          {modeChoices && (
+            <div className="mb-3 flex rounded-xl bg-slate-200/70 p-0.5">
+              {modeChoices.map(([key, label]) => {
+                const on = (mode || '') === key;
+                return (
+                  <button
+                    key={key || 'all'}
+                    type="button"
+                    onClick={() => onChangeMode(key)}
+                    aria-pressed={on}
+                    className={`min-h-[32px] flex-1 truncate rounded-[10px] px-1 text-[11px] font-semibold transition-all ${on ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           )}
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {visibleIds.map((id, index) => {
+          <ul className="overflow-hidden rounded-2xl bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+            {ids.map((id, index) => {
               const action = byId[id];
-              const lonelyLast = visibleIds.length % 2 === 1 && index === visibleIds.length - 1;
-              const IconComp = action.IconComp;
-              const isActive = activeTool === action.id;
+              const spec = specs[id];
+              const Icon = action.IconComp;
+              const active = activeTool === id;
               return (
-                <button
-                  key={action.id}
-                  type="button"
-                  onClick={() => handleSelectTool(action.id)}
-                  className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${isActive ? 'ring-2 ring-[#2F5BFF] bg-[#F0F5FF] shadow-md' : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'}`}
-                >
-                  <div className="flex w-full items-center justify-between gap-2">
-                    <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
-                    <span className="inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EEF2FF] text-[#4338CA]">
-                      {action.badge}
+                <li key={id} className={index ? 'border-t border-slate-100' : ''}>
+                  <button
+                    type="button"
+                    onClick={() => onSelect(id)}
+                    className={`flex w-full items-center gap-3 px-3 py-2.5 text-left transition-colors active:bg-slate-100 ${active ? 'bg-[#2F5BFF]/[0.06]' : ''}`}
+                  >
+                    <Icon className="h-11 w-11 shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[15px] font-semibold text-slate-900">{action.title}</span>
+                        <span className="shrink-0 rounded-full bg-[#EEF2FF] px-1.5 py-px text-[10px] font-semibold text-[#4338CA]">{action.badge}</span>
+                      </span>
+                      <span className="mt-0.5 line-clamp-2 block text-[12px] leading-snug text-slate-500">{ui(spec.scopeEn, spec.scopeHi)}</span>
                     </span>
-                  </div>
-                  <div className="mt-auto text-[12px] font-extrabold text-[#0B1220] leading-tight break-words">
-                    {action.title}
-                  </div>
-                </button>
+                    {active ? <Check className="h-5 w-5 shrink-0 text-[#2F5BFF]" strokeWidth={3} /> : <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />}
+                  </button>
+                </li>
               );
             })}
-          </div>
-          {more.length > 0 && !moreHasActive && (
-            <button
-              type="button"
-              onClick={() => setShowMore((value) => !value)}
-              className="w-full min-h-[44px] rounded-2xl bg-white border border-black/[0.06] text-xs font-extrabold text-[#2F5BFF] cursor-pointer"
-            >
-              {showMore ? (t.modeFewerTools || 'Show fewer') : `${t.modeMoreTools || 'More tools'} (${more.length})`}
-            </button>
-          )}
-        </>
-      )}
-    </div>
+          </ul>
+        </div>
+      </div>
+    </div>,
+    document.body
   );
 }

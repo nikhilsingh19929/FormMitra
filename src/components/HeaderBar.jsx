@@ -8,13 +8,13 @@ export default function HeaderBar({
   voiceSupported = false, voiceListening = false, onVoiceToggle = null,
 }) {
   return (
-    <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 pt-[env(safe-area-inset-top)] backdrop-blur-xl">
-      <div className="mx-auto flex max-w-5xl items-center gap-2.5 px-3 py-2.5 sm:px-5">
+    <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-white/70 pt-[env(safe-area-inset-top)] backdrop-blur-2xl backdrop-saturate-150">
+      <div className="mx-auto flex max-w-5xl items-center gap-2 px-3 py-1.5 sm:px-5 sm:py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <FormMitraLogo className="h-9 w-9 shrink-0" />
+          <FormMitraLogo className="h-8 w-8 shrink-0 sm:h-9 sm:w-9" />
           <div className="min-w-0">
-            <h1 className="whitespace-nowrap text-[14px] font-black leading-none tracking-tight text-slate-950">{t.brandName}</h1>
-            <p className="mt-1 truncate text-[10px] font-medium leading-none text-slate-500">{t.brandTag}</p>
+            <h1 className="whitespace-nowrap text-[15px] font-bold leading-none tracking-[-0.02em] text-slate-950">{t.brandName}</h1>
+            <p className="mt-1 hidden truncate text-[10px] sm:block font-medium leading-none text-slate-500">{t.brandTag}</p>
           </div>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
@@ -31,8 +31,8 @@ export default function HeaderBar({
           {voiceSupported && onVoiceToggle && <button type="button" onClick={onVoiceToggle} title={voiceListening ? t.voiceListening : t.voiceBtn} aria-pressed={voiceListening}
             className={`flex h-[36px] w-[36px] items-center justify-center rounded-xl transition ${voiceListening ? 'bg-rose-600 text-white' : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}><Mic className="h-4 w-4" /></button>}
           <button type="button" onClick={onClearAll} title={t.clearNote}
-            className="flex h-[36px] items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-extrabold text-rose-700 transition hover:bg-rose-100">
-            <Trash2 className="h-3.5 w-3.5" /><span className="hidden sm:inline">{t.clearSession}</span><span className="sm:hidden">{t.clearMobile}</span>
+            className="flex h-[36px] min-w-[36px] items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-extrabold text-rose-700 transition hover:bg-rose-100">
+            <Trash2 className="h-3.5 w-3.5" /><span className="hidden sm:inline">{t.clearSession}</span>
           </button>
         </div>
       </div>
