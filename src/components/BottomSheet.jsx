@@ -24,11 +24,20 @@ function useMq(query) {
  * Result panel: inline on desktop; on phones a draggable sheet (peek / half / full).
  * Children stay mounted, so no state is ever lost.
  */
-export function ResultSheet({ children, className = '' }) {
+export function ResultSheet({ children, className = '', actions = null }) {
   const mobile = useMq('(max-width: 1023px)');
   const anchorRef = useRef(null);
   const [shown, setShown] = useState(true);
-  const [snap, setSnap] = useState(1); // 0 peek, 1 half, 2 full
+  const [snap, setSnap] = useState(0); // 0 peek (default, never forces a preview), 1 half, 2 full
+  const actRef = useRef(null);
+  const [actH, setActH] = useState(0);
+  useEffect(() => {
+    const el = actRef.current;
+    if (!el) { setActH(0); return undefined; }
+    const ro = new ResizeObserver(() => setActH(el.offsetHeight));
+    ro.observe(el); setActH(el.offsetHeight);
+    return () => ro.disconnect();
+  }, [Boolean(actions), mobile]);
   const [dy, setDy] = useState(0);
   const [dragging, setDragging] = useState(false);
   const [vh, setVh] = useState(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -53,10 +62,17 @@ export function ResultSheet({ children, className = '' }) {
     return () => clearInterval(id);
   }, [mobile]);
 
-  if (!mobile) return <div className={className}>{children}</div>;
+  if (!mobile) {
+    return (
+      <div className={className}>
+        {children}
+        {actions && <div className="pt-1">{actions}</div>}
+      </div>
+    );
+  }
 
   const panelH = Math.round(vh * 0.92);
-  const offsets = [panelH - (PEEK + DOCK_SPACE), panelH - Math.round(vh * 0.55), 0];
+  const offsets = [panelH - (PEEK + actH + DOCK_SPACE), panelH - Math.round(vh * 0.55), 0];
   const base = offsets[snap];
   const y = Math.min(offsets[0], Math.max(0, base + dy));
 
@@ -93,7 +109,7 @@ export function ResultSheet({ children, className = '' }) {
       <div ref={anchorRef} className="h-px" aria-hidden="true" />
       {createPortal(
         <section
-          className="fixed inset-x-0 bottom-0 z-[35] flex flex-col rounded-t-[28px] border border-black/[0.06] bg-white shadow-[0_-12px_40px_-12px_rgba(15,23,42,0.35)]"
+          className="fixed inset-x-0 bottom-0 z-[35] flex flex-col rounded-t-[28px] border border-black/[0.06] bg-[#F2F2F7] shadow-[0_-12px_40px_-12px_rgba(0,0,0,0.3)]"
           style={{
             height: panelH,
             transform: `translateY(${y}px)`,
@@ -113,9 +129,10 @@ export function ResultSheet({ children, className = '' }) {
             className="flex shrink-0 cursor-grab touch-none select-none items-center justify-center gap-2 py-2.5"
             style={{ height: PEEK }}
           >
-            <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+            <span className="h-1.5 w-10 rounded-full bg-[#C7C7CC]" />
             {snap === 2 ? <ChevronDown className="h-4 w-4 text-slate-400" /> : <ChevronUp className="h-4 w-4 text-slate-400" />}
           </div>
+          {actions && <div ref={actRef} className="shrink-0 px-3 pb-2.5">{actions}</div>}
           <div
             className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 pt-1 ${className}`}
             style={{ paddingBottom: `calc(${DOCK_SPACE + 16}px + env(safe-area-inset-bottom))` }}
@@ -173,7 +190,7 @@ export function SheetFrame({ onClose, overlayClassName = '', overlayProps = {}, 
           onPointerCancel={onUp}
           className="flex shrink-0 touch-none select-none justify-center pb-1 sm:hidden"
         >
-          <span className="h-1.5 w-10 rounded-full bg-slate-300" />
+          <span className="h-1.5 w-10 rounded-full bg-[#C7C7CC]" />
         </div>
         {children}
       </div>

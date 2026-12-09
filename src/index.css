@@ -126,62 +126,25 @@ h1, h2, h3 {
   }
 }
 
-/* ---- Dark mode: pure black canvas, #1C1C1E cards (follows system setting) ---- */
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-    --fm-canvas: #000000;
-    --fm-card: #1C1C1E;
-    --fm-card-2: #2C2C2E;
-    --fm-line: rgba(255, 255, 255, 0.10);
-  }
-  html body { background-color: #000; color: #F5F5F7; }
-  #root > .min-h-screen { background-color: #000; }
-  ::-webkit-scrollbar-thumb { background: #3A3A3C; }
-
-  /* surfaces */
-  .bg-white, [class*="bg-white/"], .bg-\[\#FFFFFF\], .bg-\[\#fff\] { background-color: var(--fm-card); }
-  header[class*="bg-white/"], nav [class*="bg-white/"] { background-color: rgba(28, 28, 30, 0.82); }
-  .bg-slate-50, .bg-slate-100, .bg-gray-50, .bg-gray-100,
-  .bg-\[\#F8FAFC\], .bg-\[\#F1F5F9\], .bg-\[\#F5F5F7\], .bg-\[\#F4F7FB\], .bg-\[\#EEF2F7\] { background-color: var(--fm-card-2); }
-  .bg-white.shadow-sm, .shadow-sm.bg-white { background-color: #3A3A3C; }
-  [class*="bg-slate-900/"] { background-color: rgba(255, 255, 255, 0.10); }
-  .bg-slate-200, .bg-slate-300 { background-color: #3A3A3C; }
-
-  /* pastel tints -> translucent tints */
-  .bg-amber-50, .bg-amber-100, .bg-\[\#FFFBEB\], .bg-\[\#FEF3C7\], .bg-yellow-50 { background-color: rgba(245, 158, 11, 0.16); }
-  .bg-rose-50, .bg-rose-100, .bg-red-50, .bg-red-100, .bg-\[\#FEF2F2\], .bg-\[\#FEE2E2\] { background-color: rgba(244, 63, 94, 0.16); }
-  .bg-sky-50, .bg-sky-100, .bg-blue-50, .bg-blue-100, .bg-\[\#EFF6FF\], .bg-\[\#E0F2FE\], .bg-\[\#F0F9FF\] { background-color: rgba(59, 130, 246, 0.16); }
-  .bg-emerald-50, .bg-emerald-100, .bg-green-50, .bg-green-100, .bg-\[\#ECFDF5\], .bg-\[\#F0FDF4\] { background-color: rgba(16, 185, 129, 0.16); }
-  .bg-violet-50, .bg-violet-100, .bg-purple-50, .bg-indigo-50, .bg-\[\#F5F3FF\], .bg-\[\#EDE9FE\] { background-color: rgba(139, 92, 246, 0.18); }
-  .bg-gradient-to-r[class*="from-[#E"], .bg-gradient-to-r[class*="from-[#F"],
-  .bg-gradient-to-b[class*="from-[#F"], .bg-gradient-to-b[class*="from-[#E"] { background-image: none; background-color: var(--fm-card-2); }
-
-  /* text */
-  .text-slate-950, .text-slate-900, .text-slate-800, .text-gray-900, .text-gray-800,
-  .text-\[\#0F172A\], .text-\[\#1E293B\], .text-\[\#111827\] { color: #F5F5F7; }
-  .text-slate-700, .text-slate-600, .text-\[\#334155\], .text-\[\#475569\] { color: #D1D1D6; }
-  .text-slate-500, .text-slate-400, .text-gray-500, .text-\[\#64748B\], .text-\[\#94A3B8\] { color: #98989D; }
-  .text-amber-700, .text-amber-800, .text-amber-900, .text-\[\#92400E\], .text-\[\#B45309\] { color: #FBBF24; }
-  .text-rose-600, .text-rose-700, .text-rose-800, .text-red-600, .text-red-700 { color: #FB7185; }
-  .text-sky-700, .text-sky-800, .text-blue-700, .text-blue-800, .text-\[\#0369A1\], .text-\[\#0284C7\], .text-\[\#1D4ED8\] { color: #60A5FA; }
-  .text-emerald-700, .text-emerald-800, .text-green-700, .text-\[\#059669\], .text-\[\#047857\] { color: #34D399; }
-  .text-violet-700, .text-purple-700, .text-\[\#6D28D9\], .text-\[\#7C3AED\] { color: #A78BFA; }
-  .text-\[\#007AFF\] { color: #0A84FF; }
-
-  /* lines */
-  [class*="border-slate-"], [class*="border-gray-"], [class*="border-black/"], [class*="border-white/"],
-  [class*="border-[#E"], [class*="border-[#D"], [class*="border-[#C"], [class*="border-[#B"] { border-color: var(--fm-line); }
-  [class*="divide-slate-"] > * + * { border-color: var(--fm-line); }
-  [class*="border-amber-"], [class*="border-[#FCD34D]"] { border-color: rgba(245, 158, 11, 0.4); }
-  [class*="border-rose-"] { border-color: rgba(244, 63, 94, 0.4); }
-  [class*="border-sky-"], [class*="border-blue-"] { border-color: rgba(59, 130, 246, 0.4); }
-
-  /* controls */
-  input, textarea, select { background-color: var(--fm-card-2); color: #F5F5F7; border-color: var(--fm-line); }
-  input::placeholder, textarea::placeholder { color: #8E8E93; }
-  .hover\:bg-slate-50:hover, .hover\:bg-slate-100:hover { background-color: #2C2C2E; }
-
-  /* shadows get invisible on black; keep a hairline instead */
-  .rounded-3xl.bg-white, .rounded-2xl.bg-white { border-color: var(--fm-line); }
+/* ---- Apple Health-style light palette (forced: keeps every authored colour readable) ---- */
+:root {
+  color-scheme: light;
+  --fm-canvas: #F2F2F7;
+  --fm-card: #FFFFFF;
+  --fm-label: #000000;
+  --fm-label-2: #3C3C43;
+  --fm-label-3: #6C6C70;
+  --fm-sep: rgba(60, 60, 67, 0.12);
+  --fm-blue: #007AFF;
+  --fm-green: #34C759;
+  --fm-orange: #FF9500;
+  --fm-red: #FF3B30;
+  --fm-pink: #FF2D55;
 }
+html body { background-color: var(--fm-canvas); color: var(--fm-label); }
+#root > .min-h-screen { background-color: var(--fm-canvas); background-image: none; }
+.text-slate-400, .text-slate-500, .text-gray-500,
+.text-\[\#64748B\], .text-\[\#94A3B8\], .text-\[\#475569\] { color: var(--fm-label-3); }
+.text-slate-600, .text-slate-700, .text-\[\#334155\] { color: var(--fm-label-2); }
+input, textarea, select { color: var(--fm-label); }
+input::placeholder, textarea::placeholder { color: #8E8E93; }

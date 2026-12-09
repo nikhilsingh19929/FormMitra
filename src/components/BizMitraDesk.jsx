@@ -320,14 +320,14 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
   ];
 
   return (
-    <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_8px_24px_-12px_rgba(15,23,42,0.12)] overflow-hidden">
-      <div className="px-4 py-3.5 sm:px-5 border-b border-[#E6E9ED] bg-[#F7F8FA]">
+    <section className="rounded-3xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.08)] overflow-hidden">
+      <div className="px-4 py-4 sm:px-5 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div className="text-[10px] font-bold tracking-[0.12em] uppercase text-[#64748B]">
+            <div className="text-[11px] font-bold tracking-[0.06em] uppercase text-[#FF9500]">
               {ui('BIZMITRA WORKSPACE', 'बिज़मित्र कार्यक्षेत्र')}
             </div>
-            <h2 className="text-base sm:text-lg font-extrabold tracking-tight text-[#17212B]">
+            <h2 className="text-[22px] font-bold tracking-tight text-black">
               {state.businessProfile?.name || ui('Business Operations', 'व्यवसाय प्रबंधन')}
             </h2>
           </div>
@@ -335,7 +335,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
           <button
             type="button"
             onClick={() => setShowProfile((v) => !v)}
-            className="inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-xl border border-[#DCE1E7] bg-white hover:bg-[#F1F5F9] text-xs font-bold text-[#17212B] cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full bg-[#F2F2F7] hover:bg-[#E5E5EA] text-xs font-bold text-[#007AFF] cursor-pointer"
           >
             <Settings2 className="w-3.5 h-3.5" />
             <span>{ui('Profile & Backup', 'प्रोफ़ाइल व बैकअप')}</span>
@@ -398,26 +398,26 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
           </div>
         )}
 
-        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2">
-          <div className="rounded-2xl bg-[#EAF5F0] border border-[#D5EADF] px-3 py-2">
-            <div className="text-[10px] font-bold uppercase text-[#36765D]">{ui('Receivable', 'लेना बाकी')}</div>
-            <div className="text-base font-extrabold text-[#145D43]">{money(balances.totalReceivable)}</div>
+        <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#248A3D' }}><span className="h-2 w-2 rounded-full" style={{ background: '#34C759' }} />{ui('Receivable', 'लेना बाकी')}</div>
+            <div className="mt-1 text-[24px] font-bold leading-tight text-black">{money(balances.totalReceivable)}</div>
           </div>
-          <div className="rounded-2xl bg-white border border-[#E5E9ED] px-3 py-2">
-            <div className="text-[10px] font-bold uppercase text-[#64748B]">{ui('Payable', 'देना बाकी')}</div>
-            <div className="text-base font-extrabold text-[#0F172A]">{money(balances.totalPayable)}</div>
+          <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#C93400' }}><span className="h-2 w-2 rounded-full" style={{ background: '#FF9500' }} />{ui('Payable', 'देना बाकी')}</div>
+            <div className="mt-1 text-[24px] font-bold leading-tight text-black">{money(balances.totalPayable)}</div>
           </div>
-          <div className="rounded-2xl bg-[#EEF3FA] border border-[#DDE6F1] px-3 py-2">
-            <div className="text-[10px] font-bold uppercase text-[#4B6380]">{ui('Active Projects', 'सक्रिय प्रोजेक्ट')}</div>
-            <div className="text-base font-extrabold text-[#1E3A5F]">{state.projects.filter((p) => p.status === 'active').length}</div>
+          <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#0062CC' }}><span className="h-2 w-2 rounded-full" style={{ background: '#007AFF' }} />{ui('Active Projects', 'सक्रिय प्रोजेक्ट')}</div>
+            <div className="mt-1 text-[24px] font-bold leading-tight text-black">{state.projects.filter((p) => p.status === 'active').length}</div>
           </div>
-          <div className="rounded-2xl bg-white border border-[#E5E9ED] px-3 py-2">
-            <div className="text-[10px] font-bold uppercase text-[#64748B]">{ui('Low Stock', 'कम स्टॉक')}</div>
-            <div className={`text-base font-extrabold ${analytics.lowStockCount > 0 ? 'text-[#B91C1C]' : 'text-[#0F172A]'}`}>{analytics.lowStockCount}</div>
+          <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
+            <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#D70015' }}><span className="h-2 w-2 rounded-full" style={{ background: '#FF3B30' }} />{ui('Low Stock', 'कम स्टॉक')}</div>
+            <div className={`mt-1 text-[24px] font-bold leading-tight ${analytics.lowStockCount > 0 ? 'text-[#D70015]' : 'text-black'}`}>{analytics.lowStockCount}</div>
           </div>
         </div>
 
-        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto fm-no-scrollbar pb-0.5">
+        <div className="mt-4 flex items-center gap-1.5 overflow-x-auto fm-no-scrollbar pb-0.5">
           {tabs.map(({ id, label, Icon }) => {
             const active = tab === id;
             return (
@@ -427,8 +427,8 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                 onClick={() => setTab(id)}
                 className={`shrink-0 inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-xl text-xs font-extrabold transition cursor-pointer ${
                   active
-                    ? 'bg-[#17212B] text-white'
-                    : 'bg-white border border-[#E4E8EC] text-[#334155] hover:bg-[#F1F5F9]'
+                    ? 'bg-[#007AFF] text-white'
+                    : 'bg-[#F2F2F7] text-[#3C3C43] hover:bg-[#E5E5EA]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -462,7 +462,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                 />
                 <button
                   type="submit"
-                  className="min-h-[40px] px-4 rounded-xl bg-[#2F5BFF] hover:bg-[#1E40AF] text-white text-xs font-extrabold cursor-pointer shrink-0"
+                  className="min-h-[40px] px-4 rounded-xl bg-[#007AFF] hover:bg-[#0062CC] text-white text-xs font-bold cursor-pointer shrink-0"
                 >
                   {ui('Parse Entry', 'एंट्री जांचें')}
                 </button>

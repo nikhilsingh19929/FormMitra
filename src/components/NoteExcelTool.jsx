@@ -483,7 +483,38 @@ export default function NoteExcelTool({
             <p>{t.noteEmptyHint}</p>
           </div>
         ) : (
-          <ResultSheet><div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+          <ResultSheet actions={(
+    <div className="grid grid-cols-3 gap-2">
+      <button
+        type="button"
+        disabled={!rows.length || Boolean(busyMsg)}
+        onClick={() => handleExport('xlsx')}
+        className="min-h-[46px] px-2 rounded-xl bg-[#34C759] hover:bg-[#248A3D] disabled:opacity-40 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <FileSpreadsheet className="w-4 h-4" />
+        <span>Excel</span>
+      </button>
+      <button
+        type="button"
+        disabled={(!rows.length && !docBlocks.length) || Boolean(busyMsg)}
+        onClick={() => handleExport('docx')}
+        className="min-h-[46px] px-2 rounded-xl bg-[#007AFF] hover:bg-[#0062CC] disabled:opacity-40 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <FileText className="w-4 h-4" />
+        <span>Word</span>
+      </button>
+      <button
+        type="button"
+        disabled={(!rows.length && !docBlocks.length) || Boolean(busyMsg)}
+        onClick={() => handleExport('pdf')}
+        className="min-h-[46px] px-2 rounded-xl bg-[#FF3B30] hover:bg-[#D70015] disabled:opacity-40 text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+      >
+        <Download className="w-4 h-4" />
+        <span>PDF</span>
+      </button>
+    </div>
+
+          )}><div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
             {/* Left / Top Main Editor Column */}
             <div className="lg:col-span-8 space-y-3">
               {/* Header Title & Date + Separate User Edits Reset */}
@@ -770,35 +801,6 @@ export default function NoteExcelTool({
                   </div>
                 );
               })()}
-              <div className="grid grid-cols-3 gap-2 pt-1">
-                <button
-                  type="button"
-                  disabled={!rows.length || Boolean(busyMsg)}
-                  onClick={() => handleExport('xlsx')}
-                  className="py-2.5 px-2 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span>Excel</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={(!rows.length && !docBlocks.length) || Boolean(busyMsg)}
-                  onClick={() => handleExport('docx')}
-                  className="py-2.5 px-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>Word</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={(!rows.length && !docBlocks.length) || Boolean(busyMsg)}
-                  onClick={() => handleExport('pdf')}
-                  className="py-2.5 px-2 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>PDF</span>
-                </button>
-              </div>
               {(onSaveAsQuotation || onSaveAsPurchaseBill) && activeMode === 'excel' && rows.length > 0 && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {onSaveAsQuotation && (
