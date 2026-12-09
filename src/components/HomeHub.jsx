@@ -10,7 +10,6 @@ import {
   LayoutGrid,
   ChevronDown,
   ChevronUp,
-  Lock,
 } from 'lucide-react';
 import { orderForMode } from '../app/toolRegistry';
 import {
@@ -24,58 +23,46 @@ import {
 
 const TOOL_SPECS = {
   note_excel: {
-    acceptHintEn: 'Note, bill photo, or PDF',
-    acceptHintHi: 'नोट, बिल फोटो या PDF',
+    scopeEn: 'Handwritten note, bill photo, or PDF to structured Excel / Word',
+    scopeHi: 'हस्तलिखित नोट, बिल फोटो या PDF से Excel / Word',
     primarySource: 'image',
     showPdf: true,
     showCamera: true,
-    accentRing: 'ring-[#7C3AED]/30 border-[#7C3AED]/40 bg-[#F5F3FF]/70',
-    pillActive: 'bg-[#F5F3FF] text-[#5B21B6] ring-1 ring-[#7C3AED]/45',
   },
   aadhaar: {
-    acceptHintEn: 'Aadhaar, PAN, Passport, Certificate',
-    acceptHintHi: 'आधार, पैन, पासपोर्ट या प्रमाणपत्र',
+    scopeEn: 'Aadhaar, PAN, Passport, or Certificate extraction and portal autofill',
+    scopeHi: 'आधार, पैन, पासपोर्ट या प्रमाणपत्र पढ़कर पोर्टल भरें',
     primarySource: 'image',
     showPdf: true,
     showCamera: true,
-    accentRing: 'ring-[#0284C7]/30 border-[#0284C7]/40 bg-[#F0F9FF]/70',
-    pillActive: 'bg-[#F0F9FF] text-[#075985] ring-1 ring-[#0284C7]/45',
   },
   scanner: {
-    acceptHintEn: 'Multi-page photo or WhatsApp batch',
-    acceptHintHi: 'मल्टी-पेज फोटो या WhatsApp बैच',
+    scopeEn: 'Multi-page WhatsApp scan, perspective cleanup, and searchable PDF',
+    scopeHi: 'मल्टी-पेज WhatsApp स्कैन और सर्चेबल PDF',
     primarySource: 'image',
     showPdf: true,
     showCamera: true,
-    accentRing: 'ring-[#059669]/30 border-[#059669]/40 bg-[#ECFDF5]/70',
-    pillActive: 'bg-[#ECFDF5] text-[#065F46] ring-1 ring-[#059669]/45',
   },
   photo: {
-    acceptHintEn: 'Passport photo or signature image',
-    acceptHintHi: 'पासपोर्ट फोटो या हस्ताक्षर इमेज',
+    scopeEn: 'Exam and portal passport photo or signature exact pixel & KB sizing',
+    scopeHi: 'परीक्षा और पोर्टल के लिए सटीक पिक्सेल व KB फोटो/साइन',
     primarySource: 'image',
     showPdf: false,
     showCamera: true,
-    accentRing: 'ring-[#EA580C]/30 border-[#EA580C]/40 bg-[#FFF7ED]/70',
-    pillActive: 'bg-[#FFF7ED] text-[#9A3412] ring-1 ring-[#EA580C]/45',
   },
   pvc: {
-    acceptHintEn: 'Card front / back image or PDF',
-    acceptHintHi: 'कार्ड फ्रंट / बैक इमेज या PDF',
+    scopeEn: 'CR80 PVC card front/back alignment and printable A4 card sheet',
+    scopeHi: 'PVC कार्ड फ्रंट/बैक और A4 प्रिंट शीट',
     primarySource: 'image',
     showPdf: true,
     showCamera: true,
-    accentRing: 'ring-[#0D9488]/30 border-[#0D9488]/40 bg-[#F0FDFA]/70',
-    pillActive: 'bg-[#F0FDFA] text-[#115E59] ring-1 ring-[#0D9488]/45',
   },
   pdf: {
-    acceptHintEn: 'PDF document or page images',
-    acceptHintHi: 'PDF दस्तावेज़ या पेज इमेज',
+    scopeEn: 'Exact target-KB PDF compression across all pages on device',
+    scopeHi: 'डिवाइस पर ही PDF साइज कम करें',
     primarySource: 'pdf',
     showPdf: true,
     showCamera: false,
-    accentRing: 'ring-[#E11D48]/30 border-[#E11D48]/40 bg-[#FFF1F2]/70',
-    pillActive: 'bg-[#FFF1F2] text-[#9F1239] ring-1 ring-[#E11D48]/45',
   },
 };
 
@@ -187,8 +174,7 @@ export default function WorkspaceTop({
   const { primary, more } = orderForMode(mode);
   const moreHasActive = more.includes(activeTool);
   const orderedIds = [...primary, ...more];
-  const gridIds = showMore || moreHasActive ? orderedIds : primary;
-
+  const visibleIds = showMore || moreHasActive ? orderedIds : primary;
   const isCompactMode = (focusedView || customerFiles.length > 0) && !hubExpanded;
 
   const pickFrom = (event) => {
@@ -203,338 +189,203 @@ export default function WorkspaceTop({
     onSelectAction(toolId);
   };
 
-  const handleDragOver = (event) => {
-    event.preventDefault();
-    if (!isBusy && !isDragging) setIsDragging(true);
-  };
-
-  const handleDragLeave = (event) => {
-    if (!event.currentTarget.contains(event.relatedTarget)) {
-      setIsDragging(false);
-    }
-  };
-
-  const handleDrop = (event) => {
-    event.preventDefault();
-    setIsDragging(false);
-    if (isBusy) return;
-    if (event.dataTransfer.files?.length) onUploadFiles(event.dataTransfer.files);
-  };
-
   const modeChoices = [
     ['', ui('All', 'सभी')],
     ['cafe', t.modeCafe || 'Cyber cafe'],
-    ['business', t.modeBusiness || 'Shop / Business'],
+    ['business', t.modeBusiness || 'Shop or business'],
     ['both', t.modeBoth || 'Both'],
   ];
 
   return (
     <div
-      className="space-y-2.5"
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
+      className="space-y-3"
+      onDragOver={(event) => {
+        event.preventDefault();
+        if (!isBusy && !isDragging) setIsDragging(true);
+      }}
+      onDragLeave={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsDragging(false);
+      }}
+      onDrop={(event) => {
+        event.preventDefault();
+        setIsDragging(false);
+        if (isBusy) return;
+        if (event.dataTransfer.files?.length) onUploadFiles(event.dataTransfer.files);
+      }}
     >
       <input ref={fileInputRef} type="file" accept="image/*" multiple className="hidden" onChange={pickFrom} />
       <input ref={pdfInputRef} type="file" accept="application/pdf,.pdf" multiple className="hidden" onChange={pickFrom} />
       <input ref={cameraInputRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={pickFrom} />
 
-      {/* Adaptive Workspace Dock: Morphs between full tool grid (start/expanded) and compact contextual rail (active workspace) */}
+      {/* Signature Gradient Intake Card — dynamically adapts to selected tool and compact vs full state */}
       <section
-        className={`rounded-3xl bg-white border transition-all shadow-[0_6px_22px_-14px_rgba(15,23,42,0.18)] ${
-          isDragging
-            ? 'border-[#2F5BFF] ring-2 ring-[#2F5BFF]/30 bg-[#F8FAFF]'
-            : 'border-black/[0.06]'
-        }`}
+        className={`relative overflow-hidden rounded-3xl text-white bg-gradient-to-br from-[#2F5BFF] to-[#7A3BFF] shadow-[0_14px_32px_-14px_rgba(47,91,255,0.55)] transition-all ${
+          isCompactMode ? 'p-3 sm:p-3.5' : 'p-4 sm:p-5'
+        } ${isDragging ? 'ring-2 ring-white/80' : ''}`}
       >
-        {isCompactMode ? (
-          <div className="p-2.5 sm:p-3 space-y-2">
-            {/* Row 1: Single-row adaptive tool rail + Grid toggle */}
-            <div className="flex items-center gap-1.5">
-              <div className="flex-1 flex items-center gap-1.5 overflow-x-auto fm-no-scrollbar py-0.5 pr-1">
-                {orderedIds.map((id) => {
-                  const action = byId[id];
-                  const IconComp = action.IconComp;
-                  const isActive = activeTool === action.id;
-                  const spec = TOOL_SPECS[action.id] || TOOL_SPECS.note_excel;
-                  return (
-                    <button
-                      key={action.id}
-                      type="button"
-                      onClick={() => handleSelectTool(action.id)}
-                      aria-pressed={isActive}
-                      className={`shrink-0 inline-flex items-center gap-1.5 min-h-[38px] px-2.5 py-1 rounded-2xl text-xs font-extrabold transition-all cursor-pointer active:scale-[0.97] ${
-                        isActive
-                          ? `${spec.pillActive} shadow-2xs`
-                          : 'bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#334155] border border-black/[0.05]'
-                      }`}
-                    >
-                      <IconComp className="w-6 h-6 shrink-0" />
-                      <span className="whitespace-nowrap">{action.title}</span>
-                    </button>
-                  );
-                })}
-              </div>
+        <div aria-hidden="true" className="pointer-events-none absolute -right-8 -top-10 w-36 h-36 rounded-full bg-white/15" />
+        <div aria-hidden="true" className="pointer-events-none absolute -left-10 -bottom-12 w-32 h-32 rounded-full bg-white/10" />
 
-              <button
-                type="button"
-                onClick={() => setHubExpanded(true)}
-                title={ui('Expand tool grid & mode', 'सभी टूल और मोड खोलें')}
-                className="shrink-0 inline-flex items-center gap-1 min-h-[38px] px-2.5 rounded-2xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-extrabold text-slate-700 cursor-pointer"
-              >
-                <LayoutGrid className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">{ui('Tools', 'टूल')}</span>
-                <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-              </button>
+        {isCompactMode ? (
+          <div className="relative flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <CurrentIcon className="w-9 h-9 shrink-0 drop-shadow-sm" />
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <h2 className="text-sm sm:text-base font-extrabold tracking-tight leading-none truncate">
+                    {currentTool.title}
+                  </h2>
+                  <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[10px] font-bold text-white/95 shrink-0">
+                    {currentTool.badge}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-white/85 truncate">
+                  {isDragging
+                    ? ui('Drop files to load', 'फाइल यहाँ छोड़ें')
+                    : ui(currentSpec.scopeEn, currentSpec.scopeHi)}
+                </p>
+              </div>
             </div>
 
-            {/* Row 2: Tool-tailored contextual intake bar */}
-            <div
-              className={`rounded-2xl border px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 transition-colors ${
-                isDragging ? 'border-[#2F5BFF] bg-[#EFF6FF]' : currentSpec.accentRing
-              }`}
-            >
-              <div className="flex items-center gap-2 min-w-0">
-                <CurrentIcon className="w-8 h-8 shrink-0" />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs sm:text-[13px] font-extrabold text-[#0B1220] truncate">
-                      {currentTool.title}
-                    </span>
-                    <span className="hidden sm:inline-block px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-white/90 text-slate-600 border border-black/[0.06]">
-                      {currentTool.badge}
-                    </span>
-                  </div>
-                  <p className="text-[11px] font-medium text-slate-600 truncate">
-                    {isDragging
-                      ? ui('Drop files to load', 'फाइल यहाँ छोड़ें')
-                      : ui(currentSpec.acceptHintEn, currentSpec.acceptHintHi)}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 shrink-0 ml-auto">
-                {currentSpec.showCamera && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleCameraClick}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-[#2F5BFF] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all shadow-2xs"
-                  >
-                    <Camera className="w-3.5 h-3.5 shrink-0" />
-                    <span>{customerFiles.length > 0 && activeTool === 'scanner' ? (t.quickNextPageBtn || 'Next') : t.quickCameraBtn}</span>
-                  </button>
-                )}
-                {currentSpec.primarySource !== 'pdf' && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openFilePicker}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-[#0B1220] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all"
-                  >
-                    <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.quickGalleryBtn || 'Files'}</span>
-                  </button>
-                )}
-                {currentSpec.showPdf && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openPdfPicker}
-                    className={`min-h-[36px] px-2.5 rounded-xl disabled:opacity-60 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all ${
-                      currentSpec.primarySource === 'pdf'
-                        ? 'bg-[#2F5BFF] hover:bg-[#1E40AF] text-white shadow-2xs'
-                        : 'bg-white hover:bg-slate-50 border border-slate-200 text-[#0B1220]'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5 shrink-0" />
-                    <span>{currentSpec.primarySource === 'pdf' ? (t.quickPdfBtn || 'PDF') : 'PDF'}</span>
-                  </button>
-                )}
-                {currentSpec.primarySource === 'pdf' && (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openFilePicker}
-                    className="min-h-[36px] px-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-[#0B1220] text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.97] transition-all"
-                  >
-                    <Upload className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t.quickGalleryBtn || 'Images'}</span>
-                  </button>
-                )}
-              </div>
+            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              {currentSpec.showCamera && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleCameraClick}
+                  className="min-h-[38px] px-3 rounded-xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
+                >
+                  <Camera className="w-3.5 h-3.5 shrink-0" />
+                  <span>{customerFiles.length > 0 && activeTool === 'scanner' ? (t.quickNextPageBtn || 'Next') : t.quickCameraBtn}</span>
+                </button>
+              )}
+              {currentSpec.primarySource !== 'pdf' && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={openFilePicker}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.quickGalleryBtn || 'Gallery'}</span>
+                </button>
+              )}
+              {currentSpec.showPdf && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={openPdfPicker}
+                  className={`min-h-[38px] px-3 rounded-xl disabled:opacity-60 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all ${
+                    currentSpec.primarySource === 'pdf'
+                      ? 'bg-white text-[#2F5BFF] shadow-sm'
+                      : 'bg-white/20 hover:bg-white/30 border border-white/30 text-white'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span>{currentSpec.primarySource === 'pdf' ? (t.quickPdfBtn || 'PDF') : 'PDF'}</span>
+                </button>
+              )}
+              {currentSpec.primarySource === 'pdf' && (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={openFilePicker}
+                  className="min-h-[38px] px-3 rounded-xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all"
+                >
+                  <Upload className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t.quickGalleryBtn || 'Images'}</span>
+                </button>
+              )}
             </div>
           </div>
         ) : (
-          <div className="p-3 sm:p-4 space-y-3">
-            {/* Compact Functional Intake Bar (No marketing hero banner) */}
-            <div
-              className={`rounded-2xl border border-dashed px-3 py-3 transition-colors ${
-                isDragging
-                  ? 'border-[#2F5BFF] bg-[#EFF6FF]'
-                  : 'border-slate-300/90 bg-[#F8FAFC]'
-              }`}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="relative">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <CurrentIcon className="w-10 h-10 shrink-0 drop-shadow-sm" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <span className="text-sm font-extrabold text-[#0B1220]">
-                      {t.quickUploadBtn || 'Add documents'}
-                    </span>
-                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-slate-200 text-[10px] font-bold text-slate-600">
-                      <Lock className="w-2.5 h-2.5 text-emerald-600" />
-                      <span>{ui('On-device', 'डिवाइस पर सुरक्षित')}</span>
+                    <h2 className="text-lg sm:text-xl font-extrabold tracking-tight leading-tight truncate">
+                      {currentTool.title}
+                    </h2>
+                    <span className="px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-bold text-white/95 shrink-0">
+                      {currentTool.badge}
                     </span>
                   </div>
-                  <p className="mt-0.5 text-xs text-slate-600">
-                    {isExtension
-                      ? ui('Drop files or select a source below.', 'फाइल डालें या नीचे से चुनें।')
-                      : (t.quickPasteHint || 'Add files, drop them here, or paste with Ctrl+V.')}
+                  <p className="mt-0.5 text-xs sm:text-sm text-white/90 leading-snug">
+                    {ui(currentSpec.scopeEn, currentSpec.scopeHi)}
                   </p>
                 </div>
-
-                <div className="grid grid-cols-3 sm:flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleCameraClick}
-                    className="min-h-[42px] px-3 rounded-xl bg-[#2F5BFF] hover:bg-[#1E40AF] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all shadow-2xs"
-                  >
-                    <Camera className="w-4 h-4 shrink-0" />
-                    <span>{t.quickCameraBtn}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openFilePicker}
-                    className="min-h-[42px] px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-[#0B1220] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all"
-                  >
-                    <Upload className="w-4 h-4 shrink-0" />
-                    <span>{t.quickGalleryBtn || 'Gallery'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={openPdfPicker}
-                    className="min-h-[42px] px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 disabled:opacity-60 text-[#0B1220] text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition-all"
-                  >
-                    <FileText className="w-4 h-4 shrink-0" />
-                    <span>{t.quickPdfBtn || 'PDF'}</span>
-                  </button>
-                </div>
               </div>
+
+              {(focusedView || customerFiles.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => setHubExpanded(false)}
+                  className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/20 hover:bg-white/30 text-[11px] font-extrabold text-white cursor-pointer"
+                >
+                  <span>{ui('Compact', 'छोटा करें')}</span>
+                  <ChevronUp className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            {/* Mode Switcher Bar + Collapse Toggle when workspace has active focus/files */}
-            {(onChangeMode || focusedView || customerFiles.length > 0) && (
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                {onChangeMode ? (
-                  <div className="inline-flex flex-wrap items-center gap-1 rounded-xl bg-slate-100 p-1 border border-slate-200/80">
-                    {modeChoices.map(([modeKey, label]) => {
-                      const selected = (mode || '') === modeKey;
-                      return (
-                        <button
-                          key={modeKey || 'all'}
-                          type="button"
-                          onClick={() => {
-                            setShowMore(false);
-                            onChangeMode(modeKey);
-                          }}
-                          aria-pressed={selected}
-                          className={`min-h-[30px] px-2.5 rounded-lg text-[11px] font-extrabold transition cursor-pointer ${
-                            selected
-                              ? 'bg-white text-[#0B1220] shadow-2xs'
-                              : 'text-slate-600 hover:text-slate-900'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <div />
-                )}
-
-                {(focusedView || customerFiles.length > 0) && (
-                  <button
-                    type="button"
-                    onClick={() => setHubExpanded(false)}
-                    className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[11px] font-extrabold text-slate-700 cursor-pointer"
-                  >
-                    <span>{ui('Compact bar', 'छोटा बार')}</span>
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Existing Candy-Icon Tool Grid (Visual Design Preserved) */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {gridIds.map((id, index) => {
-                const action = byId[id];
-                const lonelyLast = gridIds.length % 2 === 1 && index === gridIds.length - 1;
-                const IconComp = action.IconComp;
-                const isActive = activeTool === action.id;
-                return (
-                  <button
-                    key={action.id}
-                    type="button"
-                    onClick={() => handleSelectTool(action.id)}
-                    className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[104px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${
-                      isActive
-                        ? 'ring-2 ring-[#2F5BFF] bg-[#F0F5FF] shadow-md'
-                        : 'bg-white hover:bg-[#F8FAFF] shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
-                    }`}
-                  >
-                    <div className="flex w-full items-center justify-between gap-2">
-                      <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
-                      <span className="inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EEF2FF] text-[#4338CA]">
-                        {action.badge}
-                      </span>
-                    </div>
-                    <div className="mt-auto text-[12px] font-extrabold text-[#0B1220] leading-tight break-words">
-                      {action.title}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            {more.length > 0 && !moreHasActive && (
+            <div className="mt-3 grid grid-cols-3 gap-2">
               <button
                 type="button"
-                onClick={() => setShowMore((value) => !value)}
-                className="w-full min-h-[40px] rounded-2xl bg-slate-50 hover:bg-slate-100 border border-black/[0.06] text-xs font-extrabold text-[#2F5BFF] cursor-pointer"
+                disabled={isBusy}
+                onClick={handleCameraClick}
+                className="min-h-[54px] px-1.5 py-1.5 rounded-2xl bg-white text-[#2F5BFF] disabled:opacity-60 font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-transform shadow-sm"
               >
-                {showMore
-                  ? (t.modeFewerTools || 'Show fewer')
-                  : `${t.modeMoreTools || 'More tools'} (${more.length})`}
+                <Camera className="w-4 h-4 shrink-0" />
+                <span className="text-center break-words">{t.quickCameraBtn}</span>
               </button>
-            )}
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={openFilePicker}
+                className="min-h-[54px] px-1.5 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-all"
+              >
+                <Upload className="w-4 h-4 shrink-0" />
+                <span className="text-center break-words">{t.quickGalleryBtn || 'Gallery'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={openPdfPicker}
+                className="min-h-[54px] px-1.5 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-all"
+              >
+                <FileText className="w-4 h-4 shrink-0" />
+                <span className="text-center break-words">{t.quickPdfBtn || 'PDF / Files'}</span>
+              </button>
+            </div>
+            <p className="mt-2.5 text-xs text-white/85">
+              {isExtension
+                ? ui('Drop files here to process on this device.', 'फाइल यहाँ डालें या ऊपर से चुनें।')
+                : t.quickPasteHint}
+            </p>
           </div>
         )}
       </section>
 
-      {/* Compact Customer File Filmstrip (Only when files exist) */}
+      {/* Customer File Filmstrip */}
       {customerFiles.length > 0 && (
-        <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_6px_20px_-12px_rgba(15,23,42,0.14)] px-3 py-2.5 sm:px-4 sm:py-3">
+        <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_8px_24px_-12px_rgba(15,23,42,0.12)] p-3 sm:p-4">
           <div className="flex items-center justify-between gap-2">
-            <h3 className="text-xs sm:text-sm font-extrabold text-[#0B1220]">
+            <h3 className="text-sm font-extrabold text-[#0B1220]">
               {t.trayLabel} {customerFiles.length}
             </h3>
             <button
               type="button"
               disabled={isBusy}
               onClick={handleCameraClick}
-              className="min-h-[34px] px-2 text-xs font-bold text-[#2F5BFF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+              className="min-h-[36px] px-2 text-xs font-bold text-[#2F5BFF] hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
             >
-              <Camera className="w-3.5 h-3.5" />
-              <span>{t.quickNextPageBtn || 'Add next page'}</span>
+              <Camera className="w-3.5 h-3.5" /> {t.quickNextPageBtn || 'Add next page'}
             </button>
           </div>
 
-          <div className="mt-1.5 flex gap-2.5 overflow-x-auto pt-2 pb-1 -mx-1 px-1">
+          <div className="mt-1.5 flex gap-3 overflow-x-auto pt-2 pb-1 -mx-1 px-1">
             {customerFiles.map((item) => {
               const isSelected = !selectedFileIds?.length || selectedFileIds.includes(item.id);
               return (
@@ -542,25 +393,19 @@ export default function WorkspaceTop({
                   key={item.id}
                   onClick={() => onToggleSelectFile?.(item.id)}
                   title={onToggleSelectFile ? ui('Click to select / deselect', 'चुनने या हटाने के लिए क्लिक करें') : item.name}
-                  className={`relative shrink-0 w-[68px] sm:w-[76px] transition-opacity ${
-                    onToggleSelectFile ? 'cursor-pointer' : ''
-                  } ${isSelected ? '' : 'opacity-50'}`}
+                  className={`relative shrink-0 w-[76px] sm:w-[84px] transition-opacity ${onToggleSelectFile ? 'cursor-pointer' : ''} ${isSelected ? '' : 'opacity-55'}`}
                 >
-                  <div
-                    className={`relative h-[68px] sm:h-[76px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${
-                      isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'
-                    }`}
-                  >
+                  <div className={`relative h-[76px] sm:h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'}`}>
                     {item.previewUrl ? (
                       <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
                     ) : (
                       <div className="w-full h-full bg-[#FEE2E2] text-[#E11D48] flex items-center justify-center">
-                        <FileText className="w-6 h-6" />
+                        <FileText className="w-7 h-7" />
                       </div>
                     )}
                     {isSelected && (
-                      <span className="absolute top-1 left-1 w-4 h-4 rounded-full bg-[#2F5BFF] text-white flex items-center justify-center">
-                        <Check className="w-2.5 h-2.5" strokeWidth={3} />
+                      <span className="absolute top-1.5 left-1.5 w-5 h-5 rounded-full bg-[#2F5BFF] text-white flex items-center justify-center">
+                        <Check className="w-3 h-3" strokeWidth={3} />
                       </span>
                     )}
                   </div>
@@ -572,9 +417,9 @@ export default function WorkspaceTop({
                       onRemoveFile(item.id);
                     }}
                     aria-label={`Remove ${item.name}`}
-                    className="absolute -top-2 -right-2 z-10 w-7 h-7 rounded-full bg-white text-[#0B1220] border border-black/10 shadow-md flex items-center justify-center cursor-pointer"
+                    className="absolute -top-2 -right-2 z-10 w-8 h-8 rounded-full bg-white text-[#0B1220] border border-black/10 shadow-md flex items-center justify-center cursor-pointer"
                   >
-                    <X className="w-3.5 h-3.5" />
+                    <X className="w-4 h-4" />
                   </button>
                   {onCropFile && activeTool === 'aadhaar' && (
                     <button
@@ -585,12 +430,12 @@ export default function WorkspaceTop({
                       }}
                       aria-label={`Crop ${item.name}`}
                       title={t.adjustCropBtn || 'Crop'}
-                      className="absolute top-[42px] sm:top-[48px] right-0 z-10 w-7 h-7 rounded-full bg-[#0284C7] text-white shadow-md flex items-center justify-center cursor-pointer"
+                      className="absolute top-[46px] sm:top-[52px] right-0 z-10 w-8 h-8 rounded-full bg-[#0284C7] text-white shadow-md flex items-center justify-center cursor-pointer"
                     >
-                      <Scissors className="w-3.5 h-3.5" />
+                      <Scissors className="w-4 h-4" />
                     </button>
                   )}
-                  <span className="block mt-1 text-[11px] font-semibold text-[#475569] truncate text-center">
+                  <span className="block mt-1.5 text-xs font-semibold text-[#475569] truncate text-center">
                     {item.name}
                   </span>
                 </div>
@@ -603,13 +448,117 @@ export default function WorkspaceTop({
               onClick={openFilePicker}
               aria-label={t.addMoreFiles}
               title={t.addMoreFiles}
-              className="shrink-0 w-[68px] sm:w-[76px] h-[68px] sm:h-[76px] rounded-2xl border-2 border-dashed border-[#B9C2D6] text-[#64748B] hover:border-[#2F5BFF] hover:text-[#2F5BFF] flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-60 transition-colors"
+              className="shrink-0 w-[76px] sm:w-[84px] h-[76px] sm:h-[84px] rounded-2xl border-2 border-dashed border-[#B9C2D6] text-[#64748B] hover:border-[#2F5BFF] hover:text-[#2F5BFF] flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:opacity-60 transition-colors"
             >
-              <Plus className="w-5 h-5" />
-              <span className="text-[11px] font-bold">{t.addMoreFiles}</span>
+              <Plus className="w-6 h-6" />
+              <span className="text-xs font-bold">{t.addMoreFiles}</span>
             </button>
           </div>
         </section>
+      )}
+
+      {/* Morphing Tool Selector: Compact pill rail when workspace is focused, or full Candy-Icon cards on hub */}
+      {isCompactMode ? (
+        <div className="flex items-center gap-1.5">
+          <div className="flex-1 flex items-center gap-1.5 overflow-x-auto fm-no-scrollbar py-0.5 pr-1">
+            {orderedIds.map((id) => {
+              const action = byId[id];
+              const IconComp = action.IconComp;
+              const isActive = activeTool === action.id;
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  onClick={() => handleSelectTool(action.id)}
+                  aria-pressed={isActive}
+                  className={`shrink-0 inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1 rounded-2xl border text-xs font-extrabold transition-all cursor-pointer active:scale-[0.97] ${
+                    isActive
+                      ? 'ring-2 ring-[#2F5BFF] border-transparent bg-[#F0F5FF] text-[#0B1220] shadow-sm'
+                      : 'border-black/[0.06] bg-white hover:bg-slate-50 text-[#334155] shadow-[0_2px_8px_-6px_rgba(15,23,42,0.18)]'
+                  }`}
+                >
+                  <IconComp className="w-6 h-6 shrink-0" />
+                  <span className="whitespace-nowrap">{action.title}</span>
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => setHubExpanded(true)}
+            title={ui('All tools & mode', 'सभी टूल व मोड')}
+            className="shrink-0 inline-flex items-center gap-1 min-h-[40px] px-2.5 rounded-2xl border border-black/[0.06] bg-white hover:bg-slate-50 text-[11px] font-extrabold text-[#2F5BFF] shadow-[0_2px_8px_-6px_rgba(15,23,42,0.18)] cursor-pointer"
+          >
+            <LayoutGrid className="w-3.5 h-3.5" />
+            <ChevronDown className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      ) : (
+        <>
+          {onChangeMode && (
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex flex-wrap items-center gap-1 rounded-2xl bg-white border border-black/[0.06] p-1 shadow-[0_2px_10px_-6px_rgba(15,23,42,0.14)]">
+                {modeChoices.map(([modeKey, label]) => {
+                  const selected = (mode || '') === modeKey;
+                  return (
+                    <button
+                      key={modeKey || 'all'}
+                      type="button"
+                      onClick={() => {
+                        setShowMore(false);
+                        onChangeMode(modeKey);
+                      }}
+                      aria-pressed={selected}
+                      className={`min-h-[32px] px-2.5 rounded-xl text-[11px] font-extrabold transition cursor-pointer ${
+                        selected
+                          ? 'bg-[#2F5BFF] text-white shadow-2xs'
+                          : 'text-[#475569] hover:text-[#0B1220]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+            {visibleIds.map((id, index) => {
+              const action = byId[id];
+              const lonelyLast = visibleIds.length % 2 === 1 && index === visibleIds.length - 1;
+              const IconComp = action.IconComp;
+              const isActive = activeTool === action.id;
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  onClick={() => handleSelectTool(action.id)}
+                  className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${isActive ? 'ring-2 ring-[#2F5BFF] bg-[#F0F5FF] shadow-md' : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'}`}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
+                    <span className="inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EEF2FF] text-[#4338CA]">
+                      {action.badge}
+                    </span>
+                  </div>
+                  <div className="mt-auto text-[12px] font-extrabold text-[#0B1220] leading-tight break-words">
+                    {action.title}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {more.length > 0 && !moreHasActive && (
+            <button
+              type="button"
+              onClick={() => setShowMore((value) => !value)}
+              className="w-full min-h-[44px] rounded-2xl bg-white border border-black/[0.06] text-xs font-extrabold text-[#2F5BFF] cursor-pointer"
+            >
+              {showMore ? (t.modeFewerTools || 'Show fewer') : `${t.modeMoreTools || 'More tools'} (${more.length})`}
+            </button>
+          )}
+        </>
       )}
     </div>
   );

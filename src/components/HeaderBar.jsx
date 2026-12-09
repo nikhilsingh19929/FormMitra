@@ -3,7 +3,7 @@ import { Trash2, PauseCircle, PlayCircle, Mic } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
 
 export default function HeaderBar({
-  lang, setLang, t, onClearAll, aiEnabled = true, onToggleAi = null,
+  lang, setLang, t, onClearAll, aiEnabled,
   canPark = false, parkedList = [], onParkCurrent, onResumeParked,
   voiceSupported = false, voiceListening = false, onVoiceToggle = null,
 }) {
@@ -18,21 +18,6 @@ export default function HeaderBar({
           </div>
         </div>
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {onToggleAi && (
-            <button
-              type="button"
-              onClick={onToggleAi}
-              aria-pressed={Boolean(aiEnabled)}
-              title={aiEnabled ? 'AI Assist enabled (click for local-only mode)' : 'Local-only mode (click to enable AI assist)'}
-              className={`min-h-[34px] rounded-xl border px-2.5 text-[11px] font-extrabold transition cursor-pointer ${
-                aiEnabled
-                  ? 'border-indigo-200 bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
-                  : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {aiEnabled ? 'AI: On' : 'Local'}
-            </button>
-          )}
           <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
             <button type="button" onClick={() => setLang('en')} aria-pressed={lang === 'en'}
               className={`min-h-[34px] rounded-[9px] px-2.5 text-[11px] font-extrabold transition ${lang === 'en' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-500'}`}>EN</button>

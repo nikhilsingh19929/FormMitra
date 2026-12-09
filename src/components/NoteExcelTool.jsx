@@ -389,22 +389,6 @@ export default function NoteExcelTool({
       </div>
 
       <div className="p-3 sm:p-4 space-y-3">
-        {/* AI Assist Default Toggle (On by default; zero API key stored in browser) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 text-[11px]">
-          <label className="inline-flex items-center gap-2 font-bold text-[#1E293B] cursor-pointer">
-            <input
-              type="checkbox"
-              checked={useAi}
-              onChange={(e) => onToggleAi?.(e.target.checked)}
-              className="rounded accent-[#2F5BFF]"
-            />
-            <span>{ui('AI Reading Assist (Local OCR fallback)', 'AI रीडिंग सहायता (लोकल OCR विकल्प सहित)')}</span>
-          </label>
-          <span className="font-semibold text-[#64748B]">
-            {useAi ? ui('Active', 'सक्रिय') : ui('Local only', 'केवल लोकल')}
-          </span>
-        </div>
-
         {/* Honest Word Scope Notice */}
         {activeMode === 'word' && (
           <div className="rounded-2xl bg-[#EFF6FF] border border-[#BFDBFE] px-3 py-2 text-[11px] font-semibold text-[#1E3A8A]">
