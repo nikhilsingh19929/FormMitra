@@ -1,5 +1,14 @@
 import React, { useRef, useState } from 'react';
-import { Upload, Camera, Plus, FileText, X, Scissors, Check } from 'lucide-react';
+import {
+  Upload,
+  Camera,
+  Plus,
+  FileText,
+  X,
+  Scissors,
+  Check,
+  ArrowUpRight,
+} from 'lucide-react';
 import { orderForMode } from '../app/toolRegistry';
 import {
   AadhaarCandyIcon,
@@ -29,16 +38,14 @@ export default function WorkspaceTop({
   const fileInputRef = useRef(null);
   const pdfInputRef = useRef(null);
   const cameraInputRef = useRef(null);
+
   const openFilePicker = () => {
-    const input = fileInputRef.current;
-    if (!input) return;
-    input.value = '';
-    input.click();
+    if (!fileInputRef.current) return;
+    fileInputRef.current.value = '';
+    fileInputRef.current.click();
   };
 
   const handleCameraClick = () => {
-    // Use the browser's native file-capture flow so phones can launch the system Camera app.
-    // Clear the input first so taking the same file again still triggers onChange.
     if (!cameraInputRef.current) return;
     cameraInputRef.current.value = '';
     cameraInputRef.current.click();
@@ -47,83 +54,62 @@ export default function WorkspaceTop({
   const actions = [
     {
       id: 'note_excel',
-      outcome: t.cardNoteExcelOutcome || 'Handwritten note to Excel',
-      example: t.cardNoteExcelExample || 'Estimates, bills, lists',
       title: t.cardNoteExcelTitle || 'Note → Excel',
-      badge: t.cardNoteExcelBadge || 'XLS/DOC',
+      badge: t.cardNoteExcelBadge || 'XLS / DOC',
       IconComp: NoteExcelCandyIcon,
-      activeBorder: 'ring-2 ring-[#7C3AED] bg-[#F5F3FF]',
-      badgeStyle: 'bg-[#EDE9FE] text-[#6D28D9]',
+      tone: 'violet',
     },
     {
       id: 'aadhaar',
-      outcome: t.cardAadhaarOutcome || 'Fill a form from an ID',
-      example: t.cardAadhaarExample || 'Aadhaar, PAN, Voter ID',
       title: t.cardAadhaarTitle,
       badge: t.cardAadhaarBadge,
       IconComp: AadhaarCandyIcon,
-      activeBorder: 'ring-2 ring-[#0284C7] bg-[#F0F9FF]',
-      badgeStyle: 'bg-[#E0F2FE] text-[#0369A1]',
+      tone: 'blue',
     },
-
     {
       id: 'scanner',
-      outcome: t.cardScannerOutcome || 'Scan from WhatsApp',
-      example: t.cardScannerExample || 'Many pages into one PDF',
       title: t.cardScannerTitle || 'WA Scan',
       badge: t.cardScannerBadge || 'Multi-PDF',
       IconComp: ScannerCandyIcon,
-      activeBorder: 'ring-2 ring-[#10B981] bg-[#ECFDF5]',
-      badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
+      tone: 'emerald',
     },
     {
       id: 'photo',
-      outcome: t.cardPhotoOutcome || 'Resize photo and signature',
-      example: t.cardPhotoExample || 'Exact KB for exam forms',
       title: t.cardPhotoTitle,
       badge: t.cardPhotoBadge,
       IconComp: PhotoCandyIcon,
-      activeBorder: 'ring-2 ring-[#EA580C] bg-[#FFF7ED]',
-      badgeStyle: 'bg-[#FFEDD5] text-[#C2410C]',
+      tone: 'orange',
     },
     {
       id: 'pvc',
-      outcome: t.cardPvcOutcome || 'Print ID cards on A4',
-      example: t.cardPvcExample || 'Ready-to-cut sheet',
       title: t.cardPvcTitle,
       badge: t.cardPvcBadge,
       IconComp: PvcCandyIcon,
-      activeBorder: 'ring-2 ring-[#059669] bg-[#ECFDF5]',
-      badgeStyle: 'bg-[#D1FAE5] text-[#047857]',
+      tone: 'teal',
     },
     {
       id: 'pdf',
-      outcome: t.cardPdfOutcome || 'Make a PDF smaller',
-      example: t.cardPdfExample || 'Get under an upload limit',
       title: t.cardPdfTitle,
       badge: t.cardPdfBadge,
       IconComp: PdfCandyIcon,
-      activeBorder: 'ring-2 ring-[#E11D48] bg-[#FFF1F2]',
-      badgeStyle: 'bg-[#FFE4E6] text-[#BE123C]',
+      tone: 'rose',
     },
   ];
 
-  const pickFrom = (e) => {
-    // Copy before clearing: clearing `value` empties the live FileList on some browsers.
-    const picked = Array.from(e.target.files || []);
-    e.target.value = '';
+  const pickFrom = (event) => {
+    const picked = Array.from(event.target.files || []);
+    event.target.value = '';
     if (picked.length) onUploadFiles(picked);
   };
 
   return (
     <div className="space-y-3">
-      {/* Upload hero: gallery, PDF and camera, plus drag & drop */}
       <section
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
           if (isBusy) return;
-          if (e.dataTransfer.files?.length) onUploadFiles(e.dataTransfer.files);
+          if (event.dataTransfer.files?.length) onUploadFiles(event.dataTransfer.files);
         }}
         className="relative overflow-hidden rounded-3xl p-4 sm:p-5 text-white bg-gradient-to-br from-[#2F5BFF] to-[#7A3BFF] shadow-[0_14px_32px_-14px_rgba(47,91,255,0.55)]"
       >
@@ -156,8 +142,11 @@ export default function WorkspaceTop({
               <Upload className="w-4 h-4 shrink-0" /><span className="text-center break-words">{t.quickGalleryBtn || 'Gallery'}</span>
             </button>
             <button type="button" disabled={isBusy} onClick={() => {
-                if (pdfInputRef.current) { pdfInputRef.current.value = ''; pdfInputRef.current.click(); }
-              }}
+              if (pdfInputRef.current) {
+                pdfInputRef.current.value = '';
+                pdfInputRef.current.click();
+              }
+            }}
               className="min-h-[56px] px-1.5 py-1.5 rounded-2xl bg-white/20 hover:bg-white/30 border border-white/30 disabled:opacity-60 text-white font-extrabold text-[13px] leading-tight inline-flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-[0.98] transition-all">
               <FileText className="w-4 h-4 shrink-0" /><span className="text-center break-words">{t.quickPdfBtn || 'PDF / Files'}</span>
             </button>
@@ -166,7 +155,6 @@ export default function WorkspaceTop({
         </div>
       </section>
 
-      {/* Customer files */}
       {customerFiles.length > 0 && (
         <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_8px_24px_-12px_rgba(15,23,42,0.12)] p-3 sm:p-4">
           <div className="flex items-center justify-between gap-2">
@@ -187,15 +175,9 @@ export default function WorkspaceTop({
                   key={item.id}
                   onClick={() => onToggleSelectFile?.(item.id)}
                   title={onToggleSelectFile ? 'Click to toggle selection' : item.name}
-                  className={`relative shrink-0 w-[84px] transition-opacity ${
-                    onToggleSelectFile ? 'cursor-pointer' : ''
-                  } ${isSelected ? '' : 'opacity-55'}`}
+                  className={`relative shrink-0 w-[84px] transition-opacity ${onToggleSelectFile ? 'cursor-pointer' : ''} ${isSelected ? '' : 'opacity-55'}`}
                 >
-                  <div
-                    className={`relative h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${
-                      isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'
-                    }`}
-                  >
+                  <div className={`relative h-[84px] rounded-2xl overflow-hidden bg-[#F1F5F9] ${isSelected ? 'ring-2 ring-[#2F5BFF]' : 'ring-1 ring-[#CBD5E1]'}`}>
                     {item.previewUrl ? (
                       <img src={item.previewUrl} alt={item.name} className="w-full h-full object-cover" />
                     ) : (
@@ -212,8 +194,8 @@ export default function WorkspaceTop({
 
                   <button
                     type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
+                    onClick={(event) => {
+                      event.stopPropagation();
                       onRemoveFile(item.id);
                     }}
                     aria-label={`Remove ${item.name}`}
@@ -224,8 +206,8 @@ export default function WorkspaceTop({
                   {onCropFile && activeTool === 'aadhaar' && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
+                      onClick={(event) => {
+                        event.stopPropagation();
                         onCropFile(item.id);
                       }}
                       aria-label={`Crop ${item.name}`}
@@ -257,7 +239,6 @@ export default function WorkspaceTop({
         </section>
       )}
 
-      {/* First launch: one tap to pick how the app is used. Never blocks the screen; "Both" keeps everything. */}
       {!mode && onChangeMode && (
         <section className="rounded-3xl bg-white border border-black/[0.06] shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)] p-3">
           <h3 className="text-sm font-extrabold text-[#0B1220]">{t.modeTitle || 'What do you do?'}</h3>
@@ -280,46 +261,35 @@ export default function WorkspaceTop({
         </section>
       )}
 
-      {/* Tools: every tool stays reachable. The mode only decides order and what sits under "More tools". */}
       {(() => {
-        const byId = Object.fromEntries(actions.map((a) => [a.id, a]));
+        const byId = Object.fromEntries(actions.map((action) => [action.id, action]));
         const { primary, more } = orderForMode(mode);
         const moreHasActive = more.includes(activeTool);
         const visibleIds = showMore || moreHasActive ? [...primary, ...more] : primary;
+
         return (
           <>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {visibleIds.map((id, idx) => {
-                const act = byId[id];
-                // Odd number of cards: let the last one span the row on phones instead of sitting alone.
-                const lonelyLast = visibleIds.length % 2 === 1 && idx === visibleIds.length - 1;
-                const IconComp = act.IconComp;
-                const isActive = activeTool === act.id;
+              {visibleIds.map((id, index) => {
+                const action = byId[id];
+                const lonelyLast = visibleIds.length % 2 === 1 && index === visibleIds.length - 1;
+                const IconComp = action.IconComp;
+                const isActive = activeTool === action.id;
                 return (
                   <button
-                    key={act.id}
+                    key={action.id}
                     type="button"
-                    onClick={() => onSelectAction(act.id)}
-                    className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${
-                      isActive
-                        ? act.activeBorder + ' shadow-md'
-                        : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'
-                    }`}
+                    onClick={() => onSelectAction(action.id)}
+                    className={`${lonelyLast ? 'col-span-2 sm:col-span-1' : ''} min-w-0 min-h-[112px] rounded-3xl border border-black/[0.06] px-3 py-3 text-left transition-all cursor-pointer flex flex-col items-start justify-start gap-1.5 active:scale-[0.97] ${isActive ? 'ring-2 ring-[#2F5BFF] bg-[#F0F5FF] shadow-md' : 'bg-white hover:bg-white shadow-[0_4px_14px_-8px_rgba(15,23,42,0.18)]'}`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
                       <IconComp className="w-10 h-10 shrink-0 drop-shadow-2xs" />
-                      <span className={`inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold ${act.badgeStyle}`}>
-                        {act.badge}
+                      <span className="inline-block max-w-[60%] truncate px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-[#EEF2FF] text-[#4338CA]">
+                        {action.badge}
                       </span>
                     </div>
-                    <div className="text-[14px] font-extrabold text-[#0B1220] leading-tight break-words">
-                      {act.outcome}
-                    </div>
-                    <div className="text-[12px] text-[#475569] leading-snug break-words">
-                      {act.example}
-                    </div>
-                    <div className="mt-auto text-[11px] font-bold text-[#64748B] break-words">
-                      {act.title}
+                    <div className="mt-auto text-[12px] font-extrabold text-[#0B1220] leading-tight break-words">
+                      {action.title}
                     </div>
                   </button>
                 );
@@ -328,7 +298,7 @@ export default function WorkspaceTop({
             {more.length > 0 && !moreHasActive && (
               <button
                 type="button"
-                onClick={() => setShowMore((v) => !v)}
+                onClick={() => setShowMore((value) => !value)}
                 className="w-full min-h-[44px] rounded-2xl bg-white border border-black/[0.06] text-xs font-extrabold text-[#2F5BFF] cursor-pointer"
               >
                 {showMore ? (t.modeFewerTools || 'Show fewer') : `${t.modeMoreTools || 'More tools'} (${more.length})`}
@@ -337,7 +307,10 @@ export default function WorkspaceTop({
             {mode && onChangeMode && (
               <button
                 type="button"
-                onClick={() => { setShowMore(false); onChangeMode(''); }}
+                onClick={() => {
+                  setShowMore(false);
+                  onChangeMode('');
+                }}
                 className="text-[11px] font-bold text-[#64748B] hover:underline cursor-pointer min-h-[32px]"
               >
                 {({ cafe: t.modeCafe, business: t.modeBusiness, both: t.modeBoth }[mode] || '')} · {t.modeChange || 'Change'}

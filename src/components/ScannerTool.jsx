@@ -12,8 +12,6 @@ import {
   Upload,
   CheckCircle2,
   Copy,
-  Loader2,
-  Eye,
   ScanText,
   Share2,
 } from 'lucide-react';
@@ -677,578 +675,170 @@ export default function ScannerTool({
     { id: SCAN_MODES.GRAYSCALE, label: t.scanModeGrayscale || 'Grayscale' },
     { id: SCAN_MODES.BW, label: t.scanModeBw || 'Crisp B&W' },
   ];
-
   const activeCorners = activePage?.corners?.length === 4 ? activePage.corners : FULL_FRAME_CORNERS;
-  const polyPoints = activeCorners.map((c) => `${c.x * 100},${c.y * 100}`).join(' ');
+  const polyPoints = activeCorners.map((c) => (c.x * 100) + ',' + (c.y * 100)).join(' ');
+  const pageCount = batch?.pages?.length || 0;
+  const busy = Boolean(busyMsg || loadingBatch);
 
   return (
-    <div
-      className={fullTab ? 'space-y-4 select-none' : 'space-y-3'}
-      onPointerUp={commitFullTabDrag}
-      onPointerCancel={commitFullTabDrag}
-    >
-      {/* Hidden File Picker */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        accept="image/*"
-        multiple
-        className="hidden"
-        onChange={(e) => {
-          if (e.target.files?.length) handleAddFiles(e.target.files);
-          e.target.value = '';
-        }}
-      />
+    <div className={fullTab ? 'space-y-5 select-none' : 'space-y-4'} onPointerUp={commitFullTabDrag} onPointerCancel={commitFullTabDrag}>
+      <input ref={fileInputRef} type="file" accept="image/*,application/pdf,.pdf" multiple className="hidden" onChange={(e) => { if (e.target.files?.length) handleAddFiles(e.target.files); e.target.value = ''; }} />
 
-      {/* Top Privacy & Full-Tab Banner */}
-      <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 flex flex-wrap items-center justify-between gap-2 shadow-2xs">
-        <div className="flex items-center gap-2 min-w-0">
-          <WhatsAppIcon className="w-6 h-6 shrink-0" />
+      <header className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-white px-4 py-3 shadow-sm">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-emerald-50 text-emerald-600"><WhatsAppIcon className="h-6 w-6" /></div>
           <div className="min-w-0">
-            <h2 className="text-xs sm:text-sm font-extrabold text-[#0F172A] truncate">
-              {t.cardScannerTitle || 'WhatsApp & Document Scanner'}
-            </h2>
-            <p className="text-xs sm:text-xs font-semibold text-[#059669] flex items-center gap-1 truncate">
-              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>{t.scannerPrivacyBanner}</span>
-            </p>
+            <h2 className="truncate text-base font-bold tracking-tight text-slate-950">{t.cardScannerTitle || 'WhatsApp Scan'}</h2>
+            <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-emerald-700"><ShieldCheck className="h-3.5 w-3.5" /><span>{t.scannerPrivacyBanner || 'Private · processed on this device'}</span></div>
           </div>
         </div>
-
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{t.scannerDropBtn || 'Add Photos'}</span>
-          </button>
-
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          <button type="button" onClick={() => fileInputRef.current?.click()} disabled={busy} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 text-sm font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 sm:flex-none"><Upload className="h-4 w-4" />{t.scannerDropBtn || 'Add files'}</button>
           {!fullTab ? (
-            <button
-              type="button"
-              onClick={handleExpandFullTab}
-              className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer shadow-xs"
-            >
-              <Maximize2 className="w-3.5 h-3.5" />
-              <span>{t.scannerExpandTab || 'Expand to Full Tab'}</span>
-            </button>
-          ) : (
-            onExitFullTab && (
-              <button
-                type="button"
-                onClick={onExitFullTab}
-                className="px-3 py-2 min-h-[40px] rounded-xl bg-[#E2E8F0] hover:bg-[#CBD5E1] text-[#0F172A] text-xs font-extrabold cursor-pointer"
-              >
-                {t.scannerBackToApp || 'Back to FormMitra'}
-              </button>
-            )
+            <button type="button" onClick={handleExpandFullTab} className="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-slate-950 px-3.5 text-sm font-semibold text-white transition hover:bg-slate-800 sm:flex-none"><Maximize2 className="h-4 w-4" />{t.scannerExpandTab || 'Open workspace'}</button>
+          ) : onExitFullTab && (
+            <button type="button" onClick={onExitFullTab} className="inline-flex min-h-11 flex-1 items-center justify-center rounded-xl bg-slate-100 px-3.5 text-sm font-semibold text-slate-700 hover:bg-slate-200 sm:flex-none">{t.scannerBackToApp || 'Back to FormMitra'}</button>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Busy / Error Feedback */}
-      {(busyMsg || loadingBatch) && (
-        <ProcessingNotice
-          title={t.processingWaitTitle || 'Please wait — good things take time'}
-          subtitle={t.processingWaitSub || 'Preparing your document'}
-        />
-      )}
-      {errorMsg && (
-        <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl px-3 py-2 text-xs font-semibold text-[#BE123C]">
-          {errorMsg}
-        </div>
-      )}
+      {busy && <ProcessingNotice title={busyMsg || (t.processingWaitTitle || 'Preparing your scan')} subtitle={t.processingWaitSub || 'Your files stay on this device'} />}
+      {errorMsg && <div role="alert" className="flex items-start justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm font-medium text-rose-800"><span>{errorMsg}</span><button type="button" onClick={() => setErrorMsg('')} className="shrink-0 text-rose-700 underline underline-offset-2">Dismiss</button></div>}
 
-      {/* Empty Dropzone State */}
-      {!batch?.pages?.length ? (
-        <div
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault();
-            if (e.dataTransfer.files?.length) handleAddFiles(e.dataTransfer.files);
-          }}
-          className="bg-white/95 rounded-3xl border-2 border-dashed border-[#CBD5E1] p-6 text-center space-y-3"
-        >
-          <div className="w-12 h-12 rounded-2xl bg-[#ECFDF5] text-[#059669] mx-auto flex items-center justify-center">
-            <FileText className="w-6 h-6" />
+      {!pageCount ? (
+        <section onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files?.length) handleAddFiles(e.dataTransfer.files); }} className="relative overflow-hidden rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
+          <div aria-hidden="true" className="pointer-events-none absolute -right-16 -top-16 h-56 w-56 rounded-full bg-emerald-100/70 blur-2xl" />
+          <div aria-hidden="true" className="pointer-events-none absolute -bottom-24 -left-12 h-56 w-56 rounded-full bg-teal-50 blur-2xl" />
+          <div className="relative mx-auto flex max-w-xl flex-col items-center py-5 text-center sm:py-10">
+            <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-3xl bg-emerald-50 text-emerald-600 ring-1 ring-emerald-100"><FileText className="h-8 w-8" /></div>
+            <h3 className="text-xl font-bold tracking-tight text-slate-950 sm:text-2xl">{t.scannerEmptyTitle || 'Create a document scan'}</h3>
+            <p className="mt-2 max-w-sm text-sm leading-6 text-slate-500">{t.scannerEmptySub || 'Select document photos from WhatsApp or add files to combine them into one PDF.'}</p>
+            <button type="button" onClick={() => fileInputRef.current?.click()} disabled={busy} className="mt-6 inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-6 text-sm font-bold text-white shadow-lg shadow-emerald-600/20 transition hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-50 sm:w-auto"><Upload className="h-4 w-4" />{t.scannerDropBtn || 'Add photos or PDF'}</button>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-xs font-medium text-slate-400"><span className="inline-flex items-center gap-1.5"><ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />Private on-device processing</span><span>Images · PDF</span></div>
           </div>
-          <div className="space-y-1 max-w-md mx-auto">
-            <h3 className="text-sm font-extrabold text-[#0F172A]">{t.scannerEmptyTitle}</h3>
-            <p className="text-xs font-medium text-[#64748B] leading-relaxed">{t.scannerEmptySub}</p>
-          </div>
-          <ol className="text-left max-w-xs mx-auto space-y-1.5">
-            {[t.scannerStep1, t.scannerStep2, t.scannerStep3].map((label, i) => (
-              <li key={i} className="flex items-start gap-2 text-xs font-semibold text-[#334155]">
-                <span className="shrink-0 w-5 h-5 rounded-full bg-[#D1FAE5] text-[#047857] text-[11px] font-extrabold flex items-center justify-center">{i + 1}</span>
-                <span className="leading-snug">{label}</span>
-              </li>
-            ))}
-          </ol>
-          <div className="flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              onClick={() => fileInputRef.current?.click()}
-              className="px-4 py-2.5 rounded-2xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              <span>{t.scannerDropBtn}</span>
-            </button>
-          </div>
-          {isExtension && t.scannerWaHint && (
-            <p className="text-[11px] font-semibold text-[#64748B]">{t.scannerWaHint}</p>
-          )}
-        </div>
+        </section>
       ) : (
-        <div className={fullTab ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start' : 'space-y-3'}>
-          {/* Left / Top Column: Multi-Page Batch Strip + Export */}
-          <div className={fullTab ? 'lg:col-span-4 space-y-3' : 'space-y-3'}>
-            <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2.5 shadow-2xs">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-extrabold uppercase tracking-wider text-[#475569]">
-                  Pages ({batch.pages.length})
-                </span>
-                <button
-                  type="button"
-                  onClick={handleClearBatch}
-                  className="text-xs font-bold text-[#BE123C] hover:underline inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <span>{t.scannerClearBatch || 'Clear Batch'}</span>
-                </button>
+        <div className={fullTab ? 'grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(260px,340px)_minmax(0,1fr)]' : 'space-y-4'}>
+          <aside className="space-y-4">
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-3.5 shadow-sm sm:p-4">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <div><h3 className="text-sm font-bold text-slate-900">Pages</h3><p className="mt-0.5 text-xs text-slate-500">{pageCount} {pageCount === 1 ? 'page' : 'pages'} in this scan</p></div>
+                <button type="button" onClick={handleClearBatch} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"><Trash2 className="h-3.5 w-3.5" />Clear</button>
               </div>
-
-              <div className="flex gap-2 overflow-x-auto pb-1">
+              <div className="flex gap-2.5 overflow-x-auto pb-1">
                 {batch.pages.map((p, idx) => {
                   const isActive = p.id === activePage?.id;
                   return (
-                    <div
-                      key={p.id}
-                      onClick={() => setActivePageId(p.id)}
-                      className={`relative shrink-0 w-20 rounded-xl p-1 border cursor-pointer transition-all ${
-                        isActive
-                          ? 'border-[#2563EB] ring-2 ring-[#BFDBFE] bg-[#EFF6FF]'
-                          : 'border-[#CBD5E1] bg-[#F8FAFC]'
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRemovePage(p.id);
-                        }}
-                        aria-label={`Remove page ${idx + 1}`}
-                        className="absolute -top-2 -right-2 z-10 w-8 h-8 rounded-full shadow-md bg-[#0F172A] text-white flex items-center justify-center cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
+                    <div key={p.id} className={isActive ? 'group relative w-[88px] shrink-0 rounded-xl border border-emerald-500 bg-emerald-50/60 p-1.5 ring-2 ring-emerald-100' : 'group relative w-[88px] shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-1.5'}>
+                      <button type="button" onClick={() => setActivePageId(p.id)} aria-label={'Open page ' + (idx + 1)} className="block w-full text-left">
+                        <div className="relative h-[92px] overflow-hidden rounded-lg bg-slate-200">
+                          {pageThumbs[p.id] ? <img src={pageThumbs[p.id]} alt={p.name || ('Page ' + (idx + 1))} className="h-full w-full object-cover" /> : <div className="h-full w-full bg-slate-200" />}
+                          <span className="absolute bottom-1 left-1 rounded-md bg-slate-950/75 px-1.5 py-0.5 text-[10px] font-bold text-white">{idx + 1}</span>
+                          {isActive && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-emerald-400 ring-2 ring-white" />}
+                        </div>
+                        <span className="mt-1.5 block truncate px-0.5 text-[11px] font-semibold text-slate-600">{p.name || ('Page ' + (idx + 1))}</span>
                       </button>
-                      <span className="absolute top-1.5 left-1.5 px-1.5 py-0.2 rounded-full bg-[#0F172A]/80 text-white text-xs font-extrabold">
-                        {idx + 1}
-                      </span>
-                      {pageThumbs[p.id] ? (
-                        <img src={pageThumbs[p.id]} alt={p.name} className="w-full h-16 object-cover rounded-lg" />
-                      ) : (
-                        <div className="w-full h-16 rounded-lg bg-[#E2E8F0]" />
-                      )}
-                      <div className="flex items-center justify-between mt-1 px-0.5">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMovePage(idx, -1);
-                          }}
-                          className="p-0.5 rounded bg-white border border-[#CBD5E1] disabled:opacity-30 cursor-pointer"
-                          title="Move earlier"
-                        >
-                          <ArrowLeft className="w-2.5 h-2.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleRotatePage(p.id, 90);
-                          }}
-                          className="p-0.5 rounded bg-white border border-[#CBD5E1] cursor-pointer"
-                          title="Rotate 90°"
-                        >
-                          <RotateCw className="w-2.5 h-2.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === batch.pages.length - 1}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleMovePage(idx, 1);
-                          }}
-                          className="p-0.5 rounded bg-white border border-[#CBD5E1] disabled:opacity-30 cursor-pointer"
-                          title="Move later"
-                        >
-                          <ArrowRight className="w-2.5 h-2.5" />
-                        </button>
+                      <div className="mt-1 flex items-center justify-between gap-1">
+                        <button type="button" disabled={idx === 0} onClick={() => handleMovePage(idx, -1)} aria-label="Move page earlier" className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-white disabled:opacity-25"><ArrowLeft className="h-3.5 w-3.5" /></button>
+                        <button type="button" onClick={() => handleRotatePage(p.id, 90)} aria-label="Rotate page" className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-white"><RotateCw className="h-3.5 w-3.5" /></button>
+                        <button type="button" disabled={idx === pageCount - 1} onClick={() => handleMovePage(idx, 1)} aria-label="Move page later" className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-500 hover:bg-white disabled:opacity-25"><ArrowRight className="h-3.5 w-3.5" /></button>
+                        <button type="button" onClick={() => handleRemovePage(p.id)} aria-label={'Remove page ' + (idx + 1)} className="flex h-7 w-7 items-center justify-center rounded-lg text-rose-500 hover:bg-rose-50"><Trash2 className="h-3.5 w-3.5" /></button>
                       </div>
                     </div>
                   );
                 })}
+                <button type="button" onClick={() => fileInputRef.current?.click()} disabled={busy} className="flex h-[154px] w-[88px] shrink-0 flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-xs font-semibold text-slate-500 transition hover:border-emerald-400 hover:bg-emerald-50 hover:text-emerald-700 disabled:opacity-50"><Upload className="h-5 w-5" />Add</button>
               </div>
-            </div>
+            </section>
 
-            {/* Filter & Export Card */}
-            <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2.5 shadow-2xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-extrabold text-[#334155]">
-                  {t.scanModeLabel || 'Enhance:'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleModeChange(activePage?.scanMode || SCAN_MODES.MAGIC_COLOR, true)}
-                  className="text-xs font-bold text-[#2563EB] hover:underline cursor-pointer"
-                >
-                  {t.scannerApplyAllFilter || 'Apply Filter to All'}
-                </button>
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-bold text-slate-900">Export</h3><p className="mt-0.5 text-xs text-slate-500">Save your pages as a file</p></div><span className="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">{pageCount} {pageCount === 1 ? 'page' : 'pages'}</span></div>
+              <button type="button" disabled={busy} onClick={handleDownloadPdf} className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 text-sm font-bold text-white shadow-md shadow-emerald-600/15 transition hover:bg-emerald-700 disabled:opacity-50"><Download className="h-4 w-4" />Download PDF</button>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button type="button" disabled={busy} onClick={handleDownloadPng} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><FileText className="h-3.5 w-3.5" />Image</button>
+                <button type="button" disabled={busy} onClick={handleRunActiveOcr} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"><ScanText className="h-3.5 w-3.5" />Extract text</button>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
-                {modeOptions.map((m) => (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleModeChange(m.id, false)}
-                    className={`py-2 min-h-[40px] px-2 rounded-xl text-xs font-extrabold border cursor-pointer transition-all ${
-                      (activePage?.scanMode || SCAN_MODES.MAGIC_COLOR) === m.id
-                        ? 'bg-[#0F172A] text-white border-[#0F172A]'
-                        : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:bg-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
+              <details className="mt-3 border-t border-slate-100 pt-3">
+                <summary className="cursor-pointer list-none text-xs font-semibold text-slate-500 hover:text-slate-800">More export options</summary>
+                <div className="mt-3 space-y-3">
+                  <label className="flex items-center justify-between gap-3 text-xs font-medium text-slate-600"><span>Searchable PDF</span><input type="checkbox" checked={searchablePdf} onChange={(e) => setSearchablePdf(e.target.checked)} className="h-4 w-4 rounded accent-emerald-600" /></label>
+                  <label className="flex items-center justify-between gap-3 text-xs font-medium text-slate-600"><span>OCR language</span><select value={ocrLang} onChange={(e) => setOcrLang(e.target.value)} className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700"><option value="eng">English</option><option value="eng+hin">English + Hindi</option></select></label>
+                  {canNativeFileShare && <div className="grid grid-cols-2 gap-2">
+                    <button type="button" disabled={busy} onClick={handleSharePdf} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"><Share2 className="h-3.5 w-3.5" />Share PDF</button>
+                    <button type="button" disabled={busy} onClick={handleSharePng} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-sky-50 px-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-50"><Share2 className="h-3.5 w-3.5" />Share image</button>
+                  </div>}
+                </div>
+              </details>
+              {onSendToTool && <details className="mt-3 border-t border-slate-100 pt-3">
+                <summary className="cursor-pointer list-none text-xs font-semibold text-slate-500 hover:text-slate-800">Use in another tool</summary>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'aadhaar', label: t.cardAadhaarTitle || 'Read & Fill' },
+                    { id: 'pvc', label: t.cardPvcTitle || 'PVC Print' },
+                    { id: 'photo', label: t.cardPhotoTitle || 'Photo & Sign' },
+                    { id: 'pdf', label: t.cardPdfTitle || 'Shrink PDF' },
+                    { id: 'note_excel', label: t.cardNoteExcelTitle || 'Word / Excel' },
+                  ].map((tool) => <button key={tool.id} type="button" disabled={busy} onClick={() => handleSendToFormMitraTool(tool.id)} className="min-h-10 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50">{tool.label}</button>)}
+                </div>
+              </details>}
+            </section>
 
-              {/* Searchable PDF & OCR Options */}
-              <div className="pt-2 border-t border-black/[0.06] flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1E293B] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={searchablePdf}
-                    onChange={(e) => setSearchablePdf(e.target.checked)}
-                    className="rounded accent-[#059669]"
-                  />
-                  <span>{t.scannerSearchablePdf || 'Searchable PDF (300 DPI OCR)'}</span>
-                </label>
+            <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="mb-3 flex items-center justify-between gap-3"><div><h3 className="text-sm font-bold text-slate-900">Image quality</h3><p className="mt-0.5 text-xs text-slate-500">Choose how the page should look</p></div><button type="button" onClick={() => handleModeChange(activePage?.scanMode || SCAN_MODES.MAGIC_COLOR, true)} className="text-xs font-semibold text-emerald-700 hover:underline">Apply to all</button></div>
+              <div className="grid grid-cols-2 gap-2">{modeOptions.map((m) => <button key={m.id} type="button" onClick={() => handleModeChange(m.id, false)} className={((activePage?.scanMode || SCAN_MODES.MAGIC_COLOR) === m.id) ? 'min-h-10 rounded-xl border border-emerald-600 bg-emerald-50 px-3 text-xs font-semibold text-emerald-800' : 'min-h-10 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 hover:bg-slate-50'}>{m.label}</button>)}</div>
+            </section>
+          </aside>
 
-                <select
-                  value={ocrLang}
-                  onChange={(e) => setOcrLang(e.target.value)}
-                  className="px-2 py-2 min-h-[40px] rounded-lg border border-[#CBD5E1] bg-white text-xs font-bold text-[#334155]"
-                >
-                  <option value="eng">English OCR</option>
-                  <option value="eng+hin">Eng + Hindi OCR</option>
-                </select>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={Boolean(busyMsg)}
-                  onClick={handleDownloadPdf}
-                  className="py-2.5 px-3 rounded-xl bg-gradient-to-r from-[#059669] to-[#047857] hover:from-[#047857] hover:to-[#065F46] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
-                >
-                  <FileText className="w-4 h-4" />
-                  <span>{t.scannerExportPdf || 'Download Multi-Page PDF'}</span>
-                </button>
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMsg)}
-                    onClick={handleDownloadPng}
-                    className="py-2.5 px-2 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>PNG</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMsg)}
-                    onClick={handleRunActiveOcr}
-                    className="py-2.5 px-2 rounded-xl bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <ScanText className="w-3.5 h-3.5" />
-                    <span>OCR</span>
-                  </button>
+          <main className="min-w-0 space-y-4">
+            <section className="overflow-hidden rounded-2xl border border-slate-200/80 bg-white shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                <div className="min-w-0"><h3 className="truncate text-sm font-bold text-slate-900">{activePage?.name || 'Preview'}</h3><p className="mt-0.5 text-xs text-slate-500">Page {Math.max(0, batch.pages.findIndex((p) => p.id === activePage?.id) + 1)} of {pageCount}</p></div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button type="button" onClick={() => activePage && handleRotatePage(activePage.id, 90)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"><RotateCw className="h-3.5 w-3.5" />Rotate</button>
+                  {fullTab ? <>
+                    <button type="button" onClick={handleAutoDetectActive} className="min-h-9 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Auto crop</button>
+                    <button type="button" onClick={() => persistBatchUpdate((curr) => ({ ...curr, pages: curr.pages.map((p) => p.id === activePage?.id ? { ...p, corners: FULL_FRAME_CORNERS, detector: 'manual' } : p) }))} className="min-h-9 rounded-lg border border-slate-200 px-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Full image</button>
+                    <button type="button" onClick={() => setShowEnhancedFull((v) => !v)} className="min-h-9 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-700">{showEnhancedFull ? 'Edit crop' : 'Preview result'}</button>
+                  </> : <button type="button" onClick={() => setCropModalOpen(true)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 text-xs font-semibold text-white hover:bg-slate-700"><Scissors className="h-3.5 w-3.5" />Crop</button>}
                 </div>
               </div>
-
-              {canNativeFileShare && (
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMsg)}
-                    onClick={handleSharePdf}
-                    className="py-2 px-2 rounded-xl bg-[#ECFDF5] hover:bg-[#D1FAE5] text-[#047857] text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{t.sharePdfBtn || 'Share PDF'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(busyMsg)}
-                    onClick={handleSharePng}
-                    className="py-2 px-2 rounded-xl bg-[#F0F9FF] hover:bg-[#E0F2FE] text-[#0369A1] text-xs font-extrabold inline-flex items-center justify-center gap-1 cursor-pointer"
-                  >
-                    <Share2 className="w-3.5 h-3.5" />
-                    <span>{t.sharePngBtn || 'Share PNG'}</span>
-                  </button>
-                </div>
-              )}
-
-              {/* Send to FormMitra Tools */}
-              {onSendToTool && (
-                <div className="pt-2 border-t border-black/[0.06] space-y-1.5">
-                  <div className="text-xs font-extrabold uppercase tracking-wider text-[#64748B]">
-                    {t.scannerSendToTitle || 'Send Scanned Pages to FormMitra:'}
-                  </div>                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
-                    {[
-                      { id: 'aadhaar', label: t.cardAadhaarTitle || 'Read & Fill' },
-                      { id: 'pvc', label: t.cardPvcTitle || 'PVC Print' },
-                      { id: 'photo', label: t.cardPhotoTitle || 'Photo & Sign' },
-                      { id: 'pdf', label: t.cardPdfTitle || 'Shrink PDF' },
-                      { id: 'note_excel', label: t.cardNoteExcelTitle || 'Word / Excel' },
-                    ].map((tool) => (
-                      <button
-                        key={tool.id}
-                        type="button"
-                        disabled={Boolean(busyMsg)}
-                        onClick={() => handleSendToFormMitraTool(tool.id)}
-                        className="py-2 min-h-[40px] px-2 rounded-xl bg-[#F8FAFC] hover:bg-[#E0F2FE] border border-[#CBD5E1] text-[#0F172A] text-xs font-bold cursor-pointer truncate"
-                      >
-                        {tool.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right / Bottom Column: Interactive Preview or Full-Tab 4-Corner Editor */}
-          <div className={fullTab ? 'lg:col-span-8 space-y-3' : 'space-y-3'}>
-            <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2.5 shadow-2xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-extrabold text-[#0F172A]">
-                    {activePage?.name || 'Document Page'}
-                  </span>
-                  {activePage?.detector && (
-                    <span className="px-2 py-0.5 rounded-full bg-[#F1F5F9] text-[#475569] text-xs font-bold">
-                      {activePage.detector}
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => activePage && handleRotatePage(activePage.id, 90)}
-                    className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <RotateCw className="w-3.5 h-3.5" />
-                    <span>{t.rotate90 || 'Rotate 90°'}</span>
-                  </button>
-
-                  {fullTab ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleAutoDetectActive}
-                        className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#E0F2FE] hover:bg-[#BAE6FD] text-[#0369A1] text-xs font-bold cursor-pointer"
-                      >
-                        {t.scannerAutoDetectBtn || 'Auto-Detect'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          persistBatchUpdate((curr) => ({
-                            ...curr,
-                            pages: curr.pages.map((p) =>
-                              p.id === activePage?.id ? { ...p, corners: FULL_FRAME_CORNERS, detector: 'manual' } : p
-                            ),
-                          }))
-                        }
-                        className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#334155] text-xs font-bold cursor-pointer"
-                      >
-                        {t.fullImageBtn || 'Full Image'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowEnhancedFull((v) => !v)}
-                        className={`px-2.5 py-2 min-h-[40px] rounded-xl text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer ${
-                          showEnhancedFull ? 'bg-[#059669] text-white' : 'bg-[#ECFDF5] text-[#047857]'
-                        }`}
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>{showEnhancedFull ? (t.editCornersBtn || 'Edit Corners') : (t.previewScanBtn || 'Preview Scan')}</span>
-                      </button>
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setCropModalOpen(true)}
-                      className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Scissors className="w-3.5 h-3.5" />
-                      <span>{t.adjustCropBtn || 'Adjust Corners / Crop'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Canvas Area */}
               {fullTab && !showEnhancedFull ? (
-                <div
-                  className="bg-[#0F172A] rounded-2xl p-3 flex items-center justify-center overflow-hidden"
-                  onPointerMove={(e) => {
-                    if (draggingIdx === -1) return;
-                    e.preventDefault();
-                    updateFullTabCornerFromPointer(e.clientX, e.clientY, draggingIdx);
-                  }}
-                >
-                  <div
-                    ref={editorContainerRef}
-                    className="relative inline-block touch-none max-w-full"
-                    style={{ maxHeight: '72vh' }}
-                  >
-                    {activeRawUrl && (
-                      <img
-                        src={activeRawUrl}
-                        alt={activePage?.name || 'Scan source'}
-                        draggable={false}
-                        className="block max-h-[70vh] max-w-full w-auto h-auto rounded-lg"
-                      />
-                    )}
-                    <svg
-                      viewBox="0 0 100 100"
-                      preserveAspectRatio="none"
-                      className="absolute inset-0 w-full h-full pointer-events-none"
-                    >
-                      <polygon
-                        points={polyPoints}
-                        fill="rgba(16, 185, 129, 0.16)"
-                        stroke="#34D399"
-                        strokeWidth="0.7"
-                        vectorEffect="non-scaling-stroke"
-                      />
-                    </svg>
-                    {activeCorners.map((pt, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        aria-label={`Corner ${idx + 1}`}
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          setDraggingIdx(idx);
-                        }}
-                        style={{
-                          left: `${pt.x * 100}%`,
-                          top: `${pt.y * 100}%`,
-                          transform: 'translate(-50%, -50%)',
-                        }}
-                        className="absolute w-9 h-9 rounded-full bg-[#10B981] border-2 border-white shadow-lg cursor-grab active:cursor-grabbing flex items-center justify-center touch-none"
-                      >
-                        <span className="w-2 h-2 rounded-full bg-white" />
-                      </button>
-                    ))}
+                <div className="flex min-h-[320px] items-center justify-center overflow-hidden bg-slate-950 p-3 sm:min-h-[520px]" onPointerMove={(e) => { if (draggingIdx === -1) return; e.preventDefault(); updateFullTabCornerFromPointer(e.clientX, e.clientY, draggingIdx); }}>
+                  <div ref={editorContainerRef} className="relative inline-block max-w-full touch-none" style={{ maxHeight: '72vh' }}>
+                    {activeRawUrl && <img src={activeRawUrl} alt={activePage?.name || 'Original page'} draggable={false} className="block max-h-[70vh] max-w-full rounded-lg object-contain" />}
+                    <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full"><polygon points={polyPoints} fill="rgba(16,185,129,.15)" stroke="#34D399" strokeWidth="0.7" vectorEffect="non-scaling-stroke" /></svg>
+                    {activeCorners.map((pt, idx) => <button key={idx} type="button" aria-label={'Crop corner ' + (idx + 1)} onPointerDown={(e) => { e.preventDefault(); e.stopPropagation(); setDraggingIdx(idx); }} style={{ left: (pt.x * 100) + '%', top: (pt.y * 100) + '%', transform: 'translate(-50%, -50%)' }} className="absolute flex h-9 w-9 items-center justify-center rounded-full border-2 border-white bg-emerald-500 shadow-lg touch-none"><span className="h-2 w-2 rounded-full bg-white" /></button>)}
                   </div>
                 </div>
-              ) : (
-                <div className="bg-[#0F172A] rounded-2xl p-2.5 flex items-center justify-center">
-                  {activeProcessedUrl ? (
-                    <img
-                      src={activeProcessedUrl}
-                      alt={activePage?.name || 'Enhanced scan'}
-                      className="max-h-[65vh] max-w-full w-auto h-auto rounded-lg shadow-md"
-                    />
-                  ) : (
-                    <div className="h-48 flex items-center justify-center text-xs text-slate-400">
-                      Rendering preview…
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
+              ) : <div className="flex min-h-[280px] items-center justify-center bg-slate-950 p-3 sm:min-h-[440px]">{activeProcessedUrl ? <img src={activeProcessedUrl} alt={activePage?.name || 'Processed page'} className="max-h-[65vh] max-w-full rounded-lg object-contain shadow-2xl" /> : <div className="py-16 text-sm text-slate-400">Preparing preview…</div>}</div>}
+            </section>
 
-            {/* Extracted OCR Text Box */}
-            {ocrPreviewText && (
-              <div className="bg-white/95 rounded-2xl border border-black/[0.06] p-3 space-y-2 shadow-2xs">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-extrabold text-[#0F172A] inline-flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4 text-[#059669]" />
-                    <span>Extracted Text (300 DPI Local OCR)</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard?.writeText(ocrPreviewText);
-                      setOcrCopied(true);
-                      setTimeout(() => setOcrCopied(false), 1800);
-                    }}
-                    className="px-2.5 py-2 min-h-[40px] rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-xs font-bold text-[#0F172A] inline-flex items-center gap-1 cursor-pointer"
-                  >
-                    <Copy className="w-3 h-3" />
-                    <span>{ocrCopied ? 'Copied!' : 'Copy'}</span>
-                  </button>
-                </div>
-                <textarea
-                  value={ocrPreviewText}
-                  onChange={(e) => setOcrPreviewText(e.target.value)}
-                  rows={5}
-                  className="w-full rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-2.5 text-xs font-mono text-[#0F172A] focus:outline-none"
-                />
-              </div>
-            )}
-          </div>
+            {ocrPreviewText && <section className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+              <div className="mb-2 flex items-center justify-between gap-3"><h3 className="inline-flex items-center gap-2 text-sm font-bold text-slate-900"><CheckCircle2 className="h-4 w-4 text-emerald-600" />Extracted text</h3><button type="button" onClick={() => { navigator.clipboard?.writeText(ocrPreviewText); setOcrCopied(true); setTimeout(() => setOcrCopied(false), 1800); }} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-200 px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"><Copy className="h-3.5 w-3.5" />{ocrCopied ? 'Copied' : 'Copy'}</button></div>
+              <textarea value={ocrPreviewText} onChange={(e) => setOcrPreviewText(e.target.value)} rows={5} className="w-full rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs leading-5 text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </section>}
+          </main>
         </div>
       )}
 
-      {/* Compact Side-Panel Modal Fallback for Quick 4-Corner Crop */}
-      {!fullTab && (
-        <CardCropModal
-          open={cropModalOpen}
-          title={t.adjustCropBtn || 'Adjust Corners / Crop'}
-          sourceCanvas={
-            activePage
-              ? rotatedCanvasCacheRef.current.get(`${activePage.id}:${((activePage.rotationDeg || 0) % 360 + 360) % 360}`) || null
-              : null
-          }
-          initialCorners={activePage?.corners || FULL_FRAME_CORNERS}
-          fixedAspect={null}
-          targetWidth={1800}
-          showEAadhaarShortcuts={false}
-          showScanModes={true}
-          defaultScanMode={activePage?.scanMode || SCAN_MODES.MAGIC_COLOR}
-          t={t}
-          onCancel={() => setCropModalOpen(false)}
-          onApply={async (_flatCanvas, meta) => {
-            setCropModalOpen(false);
-            if (!activePage) return;
-            await persistBatchUpdate((curr) => ({
-              ...curr,
-              pages: curr.pages.map((p) =>
-                p.id === activePage.id
-                  ? {
-                      ...p,
-                      corners: meta?.corners || p.corners,
-                      scanMode: meta?.scanMode || p.scanMode,
-                      detector: 'manual',
-                    }
-                  : p
-              ),
-            }));
-          }}
-        />
-      )}
+      {!fullTab && <CardCropModal
+        open={cropModalOpen}
+        title={t.adjustCropBtn || 'Crop page'}
+        sourceCanvas={activePage ? rotatedCanvasCacheRef.current.get(activePage.id + ':' + (((activePage.rotationDeg || 0) % 360 + 360) % 360)) || null : null}
+        initialCorners={activePage?.corners || FULL_FRAME_CORNERS}
+        fixedAspect={null}
+        targetWidth={1800}
+        showEAadhaarShortcuts={false}
+        showScanModes={true}
+        defaultScanMode={activePage?.scanMode || SCAN_MODES.MAGIC_COLOR}
+        t={t}
+        onCancel={() => setCropModalOpen(false)}
+        onApply={async (_flatCanvas, meta) => {
+          setCropModalOpen(false);
+          if (!activePage) return;
+          await persistBatchUpdate((curr) => ({ ...curr, pages: curr.pages.map((p) => p.id === activePage.id ? { ...p, corners: meta?.corners || p.corners, scanMode: meta?.scanMode || p.scanMode, detector: 'manual' } : p) }));
+        }}
+      />}
     </div>
   );
 }
