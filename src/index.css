@@ -63,6 +63,15 @@
   animation: fm-progress-sweep 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+.fm-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.fm-no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .fm-progress-indeterminate {
     animation-duration: 3s;

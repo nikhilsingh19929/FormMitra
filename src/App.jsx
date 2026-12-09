@@ -2627,7 +2627,7 @@ export default function App() {
         onVoiceToggle={handleVoiceToggle}
       />
 
-      <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
         {voiceFeedback && (
           <div className="bg-[#0F172A] text-white rounded-2xl px-3.5 py-2 text-xs font-bold flex items-center justify-between gap-2">
             <span>{voiceFeedback}</span>
@@ -2667,9 +2667,11 @@ export default function App() {
           </div>
         )}
 
-        {/* Persistent Upload Bar, File Tray, & 6 Action Switchers */}
+        {/* Adaptive Tool Launcher, Contextual Intake & File Tray */}
         <WorkspaceTop
           t={t}
+          lang={lang}
+          isExtension={isExtension}
           activeTool={activeTool}
           onSelectAction={handleSelectAction}
           customerFiles={customerFiles}
