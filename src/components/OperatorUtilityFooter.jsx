@@ -1,7 +1,23 @@
 import React from 'react';
-import { Zap, Download, IndianRupee, CalendarClock } from 'lucide-react';
+import { Zap, Download, IndianRupee, CalendarClock, ChevronRight } from 'lucide-react';
 import { ChromeLogoIcon, WhatsAppIcon } from './AppIcons';
 import { summarizeLedger } from '../utils/operatorLedger';
+
+/** iOS "Settings"-style grouped row: icon tile, label, optional trailing badge, chevron. 52px+ tap target. */
+function Row({ icon, label, badge, badgeClass = 'bg-slate-100 text-slate-600', onClick, first }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex min-h-[54px] w-full items-center gap-3 px-3.5 py-2 text-left transition-colors active:bg-slate-100 ${first ? '' : 'border-t border-slate-100'}`}
+    >
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-slate-50">{icon}</span>
+      <span className="min-w-0 flex-1 text-[15px] font-semibold leading-tight tracking-tight text-slate-900">{label}</span>
+      {badge ? <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeClass}`}>{badge}</span> : null}
+      <ChevronRight className="h-4 w-4 shrink-0 text-slate-300" />
+    </button>
+  );
+}
 
 export default function OperatorUtilityFooter({
   t,
@@ -17,50 +33,99 @@ export default function OperatorUtilityFooter({
   setRadarOpen,
   ledgerEntries,
   customDeadlines,
+  onAction = null,
 }) {
+  const run = (fn) => (...args) => {
+    onAction?.();
+    fn?.(...args);
+  };
   return (
-    <div className="space-y-2.5 pt-1">
+    <div className="space-y-3 pt-1">
+      {/* Pro: calm graphite card with a soft accent glow (Apple One / Music style) instead of a loud amber banner */}
+      <button
+        type="button"
+        onClick={run(() => setProOpen(true))}
+        className="group relative flex w-full items-center gap-3.5 overflow-hidden rounded-[24px] bg-[#1C1C1E] px-4 py-3.5 text-left shadow-[0_14px_30px_-16px_rgba(0,0,0,0.6)] transition-transform active:scale-[0.98]"
+      >
+        <span aria-hidden="true" className="pointer-events-none absolute -right-10 -top-12 h-36 w-36 rounded-full bg-[#007AFF]/30 blur-2xl" />
+        <span className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-gradient-to-br from-[#0A84FF] to-[#5E5CE6] shadow-[inset_0_1px_0_rgba(255,255,255,0.35)]">
+          <Zap className="h-5 w-5 fill-white text-white" />
+        </span>
+        <span className="relative min-w-0 flex-1">
+          <span className="block text-[15px] font-semibold leading-snug tracking-tight text-white">{t.proBtn}</span>
+          <span className="mt-0.5 block text-[12px] leading-snug text-white/60">{t.proSub}</span>
+        </span>
+        <ChevronRight className="relative h-5 w-5 shrink-0 text-white/40 transition-transform group-hover:translate-x-0.5" />
+      </button>
+
+      {/* Quick utilities as one inset grouped list */}
+      <div className="overflow-hidden rounded-[20px] bg-white shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+        <Row
+          first
+          onClick={run(() => setLedgerOpen(true))}
+          icon={<IndianRupee className="h-[18px] w-[18px] text-[#059669]" />}
+          label={t.ledgerBtn}
+          badge={`₹${summarizeLedger(ledgerEntries).todayTotal}`}
+          badgeClass="bg-[#ECFDF5] text-[#047857]"
+        />
+        <Row
+          onClick={run(() => setRadarOpen(true))}
+          icon={<CalendarClock className="h-[18px] w-[18px] text-[#007AFF]" />}
+          label={t.radarBtn}
+          badge={customDeadlines.length > 0 ? `${customDeadlines.length} saved` : 'Portals'}
+          badgeClass="bg-[#E0F2FE] text-[#0369A1]"
+        />
+        {!isExtension && (
+          <Row
+            onClick={run(shareOnWhatsApp)}
+            icon={<WhatsAppIcon className="h-5 w-5" />}
+            label={t.shareWhatsApp}
+          />
+        )}
+      </div>
+
+      {/* Android app: stacked so the text gets full width instead of a squeezed column */}
       {!isExtension && !isAndroidApp && isMobileViewport && (
-        <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
-            <WhatsAppIcon className="w-5 h-5 shrink-0" />
-            <span className="leading-snug">{t.mobileAppHint || t.mobileShareHint}</span>
+        <div className="rounded-[20px] bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+          <div className="flex items-start gap-3">
+            <WhatsAppIcon className="mt-0.5 h-6 w-6 shrink-0" />
+            <p className="text-[13px] font-medium leading-snug text-slate-700">{t.mobileAppHint || t.mobileShareHint}</p>
           </div>
           <a
             href="/formmitra-mobile.apk"
             download="formmitra-mobile.apk"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold shrink-0"
+            className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#007AFF] text-[14px] font-semibold text-white transition-transform active:scale-[0.98]"
           >
-            <Download className="w-3.5 h-3.5" />
+            <Download className="h-4 w-4" />
             <span>{t.downloadApkBtn}</span>
           </a>
         </div>
       )}
 
       {!isExtension && !isAndroidApp && !isMobileViewport && (
-        <div className="bg-white/90 border border-black/[0.06] rounded-2xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 text-xs font-semibold text-[#1E293B] min-w-0 flex-1">
-            <ChromeLogoIcon className="w-6 h-6 shrink-0" />
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[13px] font-medium text-slate-700">
+            <ChromeLogoIcon className="h-6 w-6 shrink-0" />
             <span className="leading-snug">{t.desktopWaHint || t.installExtBanner}</span>
             {webBridgeReady && (
-              <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] text-[#047857] text-[10px] font-extrabold shrink-0">
+              <span className="shrink-0 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[10px] font-bold text-[#047857]">
                 {t.extActiveBadge}
               </span>
             )}
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             <a
               href="/formmitra-extension.zip"
               download="formmitra-extension.zip"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#0F172A] hover:bg-[#1E293B] text-white text-[11px] font-bold"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full bg-[#007AFF] px-4 text-[13px] font-semibold text-white transition-transform active:scale-[0.98]"
             >
-              <Download className="w-3.5 h-3.5" />
+              <Download className="h-3.5 w-3.5" />
               <span>{t.downloadExtBtn}</span>
             </a>
             <button
               type="button"
               onClick={() => setExtNotice((v) => !v)}
-              className="px-3 py-1.5 rounded-full bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#0F172A] text-[11px] font-bold cursor-pointer"
+              className="min-h-[40px] cursor-pointer rounded-full bg-slate-100 px-4 text-[13px] font-semibold text-slate-900 transition-colors hover:bg-slate-200"
             >
               {t.installExtBtn}
             </button>
@@ -69,17 +134,13 @@ export default function OperatorUtilityFooter({
       )}
 
       {extNotice && !isExtension && !isAndroidApp && !isMobileViewport && (
-        <div className="bg-white rounded-2xl border border-black/[0.08] shadow-md p-3.5 text-xs text-[#334155] space-y-1">
-          <div className="font-bold text-[#0F172A] flex items-center justify-between gap-2">
+        <div className="space-y-1 rounded-[20px] bg-white p-3.5 text-[13px] text-slate-700 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
+          <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
             <span className="flex items-center gap-2">
-              <ChromeLogoIcon className="w-4 h-4" />
+              <ChromeLogoIcon className="h-4 w-4" />
               <span>{t.extGuideTitle}</span>
             </span>
-            <a
-              href="/formmitra-mobile.apk"
-              download="formmitra-mobile.apk"
-              className="text-[11px] text-[#0284C7] hover:underline font-bold"
-            >
+            <a href="/formmitra-mobile.apk" download="formmitra-mobile.apk" className="text-[12px] font-semibold text-[#007AFF] hover:underline">
               {t.downloadApkBtn}
             </a>
           </div>
@@ -88,63 +149,6 @@ export default function OperatorUtilityFooter({
           <p>3. {t.extStep2}</p>
         </div>
       )}
-
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-        <button
-          type="button"
-          onClick={() => setProOpen(true)}
-          className="flex-1 text-left inline-flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl bg-gradient-to-r from-[#FFFBEB] to-[#FEF3C7] border border-[#F59E0B]/40 shadow-xs hover:-translate-y-0.5 active:scale-[0.98] transition-all cursor-pointer"
-        >
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#FBBF24] to-[#D97706] text-white flex items-center justify-center shrink-0">
-            <Zap className="w-4 h-4 fill-white" />
-          </div>
-          <div>
-            <div className="text-xs font-extrabold text-[#78350F] leading-tight">{t.proBtn}</div>
-            <div className="text-[11px] font-semibold text-[#B45309] mt-0.5">{t.proSub}</div>
-          </div>
-        </button>
-
-        {!isExtension && (
-          <button
-            type="button"
-            onClick={shareOnWhatsApp}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-white border border-black/[0.06] shadow-xs hover:-translate-y-0.5 active:scale-[0.98] text-[#0F172A] text-xs font-extrabold cursor-pointer transition-all"
-          >
-            <WhatsAppIcon className="w-5 h-5 shrink-0" />
-            <span>{t.shareWhatsApp}</span>
-          </button>
-        )}
-      </div>
-
-      {/* Operator Quick Utilities: Earnings Ledger & Deadline Radar */}
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={() => setLedgerOpen(true)}
-          className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <IndianRupee className="w-3.5 h-3.5 text-[#059669]" />
-            <span>{t.ledgerBtn}</span>
-          </span>
-          <span className="px-2 py-0.5 rounded-full bg-[#ECFDF5] text-[#047857] text-[10px] font-extrabold">
-            ₹{summarizeLedger(ledgerEntries).todayTotal}
-          </span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setRadarOpen(true)}
-          className="inline-flex items-center justify-between gap-2 px-3.5 py-2 rounded-2xl bg-white/90 border border-black/[0.06] shadow-2xs hover:bg-white text-xs font-bold text-[#0F172A] cursor-pointer"
-        >
-          <span className="inline-flex items-center gap-1.5">
-            <CalendarClock className="w-3.5 h-3.5 text-[#0284C7]" />
-            <span>{t.radarBtn}</span>
-          </span>
-          <span className="px-2 py-0.5 rounded-full bg-[#E0F2FE] text-[#0369A1] text-[10px] font-extrabold">
-            {customDeadlines.length > 0 ? `${customDeadlines.length} saved` : 'Portals'}
-          </span>
-        </button>
-      </div>
     </div>
   );
 }

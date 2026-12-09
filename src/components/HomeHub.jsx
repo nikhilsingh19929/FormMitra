@@ -82,6 +82,7 @@ export default function WorkspaceTop({
   isBusy,
   mode = '',
   onChangeMode = null,
+  sheetExtras = null,
 }) {
   const [focusedView, setFocusedView] = useState(() => customerFiles.length > 0);
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -464,6 +465,7 @@ export default function WorkspaceTop({
         modeChoices={onChangeMode ? modeChoices : null}
         onChangeMode={onChangeMode}
         title={ui('All tools', 'सभी टूल')}
+        extras={typeof sheetExtras === 'function' ? sheetExtras(() => setSheetOpen(false)) : sheetExtras}
       />
     </div>
   );
@@ -476,7 +478,7 @@ const SPRING = 'cubic-bezier(0.32, 0.72, 0, 1)';
 function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
   useEffect(() => {
     const prev = document.body.style.paddingBottom;
-    document.body.style.paddingBottom = 'calc(84px + env(safe-area-inset-bottom))';
+    document.body.style.paddingBottom = 'calc(104px + env(safe-area-inset-bottom))';
     return () => { document.body.style.paddingBottom = prev; };
   }, []);
 
@@ -489,7 +491,7 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
       className="fixed inset-x-0 bottom-0 z-40 flex justify-center px-3 pointer-events-none"
       style={{ paddingBottom: 'calc(env(safe-area-inset-bottom) + 8px)' }}
     >
-      <div className="pointer-events-auto flex w-full max-w-md items-stretch gap-0.5 rounded-[26px] border border-white/60 bg-white/75 p-1.5 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150">
+      <div className="pointer-events-auto flex w-full max-w-md items-stretch gap-0.5 rounded-[28px] border border-white/60 bg-white/80 p-2 shadow-[0_12px_40px_-12px_rgba(15,23,42,0.35)] backdrop-blur-2xl backdrop-saturate-150">
         {slots.map((id) => {
           const action = byId[id];
           const Icon = action.IconComp;
@@ -500,11 +502,11 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
               type="button"
               onClick={() => onSelect(id)}
               aria-current={active ? 'page' : undefined}
-              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 transition-all active:scale-95 ${active ? 'bg-[#007AFF]/10' : ''}`}
+              className={`relative flex min-w-0 flex-1 flex-col items-center justify-center gap-1 rounded-[22px] px-0.5 py-2 transition-all active:scale-95 ${active ? 'bg-[#007AFF]/10' : ''}`}
               style={{ transitionTimingFunction: SPRING, transitionDuration: '350ms' }}
             >
-              <Icon className={`h-7 w-7 shrink-0 transition-transform ${active ? 'scale-110' : 'opacity-90'}`} />
-              <span className={`w-full truncate text-center text-[10px] leading-tight tracking-tight ${active ? 'font-bold text-[#007AFF]' : 'font-medium text-slate-500'}`}>
+              <Icon className={`h-9 w-9 shrink-0 transition-transform ${active ? 'scale-105' : 'opacity-90'}`} />
+              <span className={`line-clamp-2 flex min-h-[26px] w-full items-center justify-center break-words text-center text-[11px] leading-[1.15] tracking-tight ${active ? 'font-bold text-[#007AFF]' : 'font-medium text-slate-600'}`}>
                 {action.title}
               </span>
             </button>
@@ -514,12 +516,12 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
           type="button"
           onClick={onMore}
           aria-haspopup="dialog"
-          className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[20px] px-1 py-1.5 text-slate-500 transition-transform active:scale-95"
+          className="flex w-[60px] shrink-0 flex-col items-center justify-center gap-1 rounded-[22px] px-0.5 py-2 text-slate-600 transition-transform active:scale-95"
         >
-          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-900/[0.06]">
-            <LayoutGrid className="h-4 w-4" />
+          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-900/[0.06]">
+            <LayoutGrid className="h-[18px] w-[18px]" />
           </span>
-          <span className="text-[10px] font-medium leading-tight">{moreLabel}</span>
+          <span className="flex min-h-[26px] items-center text-[11px] font-medium leading-tight">{moreLabel}</span>
         </button>
       </div>
     </nav>,
@@ -528,7 +530,7 @@ function ToolDock({ ids, byId, activeTool, onSelect, onMore, moreLabel }) {
 }
 
 /** Draggable bottom sheet: drag the handle down (or tap the backdrop / Esc) to dismiss. */
-function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, mode, modeChoices, onChangeMode, title }) {
+function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, mode, modeChoices, onChangeMode, title, extras = null }) {
   const [drag, setDrag] = useState(0);
   const [mounted, setMounted] = useState(open);
   const [shown, setShown] = useState(false);
@@ -635,6 +637,8 @@ function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, 
               );
             })}
           </ul>
+
+          {extras ? <div className="mt-3 pb-1">{extras}</div> : null}
         </div>
       </div>
     </div>,

@@ -2694,6 +2694,24 @@ export default function App() {
           isBusy={job.active}
           mode={mode}
           onChangeMode={setMode}
+          sheetExtras={(closeSheet) => (
+            <OperatorUtilityFooter
+            t={t}
+            isExtension={isExtension}
+            isAndroidApp={isAndroidApp}
+            isMobileViewport={isMobileViewport}
+            webBridgeReady={webBridgeReady}
+            extNotice={extNotice}
+            setExtNotice={setExtNotice}
+            setProOpen={setProOpen}
+            shareOnWhatsApp={shareOnWhatsApp}
+            setLedgerOpen={setLedgerOpen}
+            setRadarOpen={setRadarOpen}
+            ledgerEntries={ledgerEntries}
+            customDeadlines={customDeadlines}
+              onAction={closeSheet}
+            />
+          )}
         />
 
         {detectedKindInfo && customerFiles.length > 0 && !routeNotice && (
@@ -2979,21 +2997,6 @@ export default function App() {
           <BizMitraDesk state={bizState} setState={setBizState} lang={lang} />
         )}
 
-        <OperatorUtilityFooter
-          t={t}
-          isExtension={isExtension}
-          isAndroidApp={isAndroidApp}
-          isMobileViewport={isMobileViewport}
-          webBridgeReady={webBridgeReady}
-          extNotice={extNotice}
-          setExtNotice={setExtNotice}
-          setProOpen={setProOpen}
-          shareOnWhatsApp={shareOnWhatsApp}
-          setLedgerOpen={setLedgerOpen}
-          setRadarOpen={setRadarOpen}
-          ledgerEntries={ledgerEntries}
-          customDeadlines={customDeadlines}
-        />
       </main>
 
       {/* Live Camera Modal (Desktop / Fallback) */}
