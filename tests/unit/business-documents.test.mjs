@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createEmptyBizState, computePartyBalances, mergeBizStates, exportBizBackup, saveBizState, loadBizState } from '../../src/core/bizmitraStore.js';
+import { applyBusinessType } from '../../src/core/businessTypes.js';
 const api = await import('../../src/core/businessDocuments.js').catch(() => ({}));
 function draft(overrides = {}) {
   assert.equal(typeof api.createBusinessDraft, 'function', 'business document workflow is implemented');
@@ -48,6 +49,36 @@ test('business profile is distinct from the recipient and historical seller deta
   assert.equal(out.document.sellerSnapshot.name, 'Verma Works');
   state.businessProfile.name = 'Changed later';
   assert.equal(out.document.sellerSnapshot.name, 'Verma Works');
+});
+test('business presets customize exported document titles using the saved seller snapshot', () => {
+  const state = createEmptyBizState();
+  state.businessProfile = applyBusinessType(state.businessProfile, 'contractor', 'en');
+  const out = api.saveBusinessDocument(state, draft());
+  const payload = api.businessDocumentPayload(out.state, { kind: 'quotation', id: out.document.id });
+  assert.match(payload.header.title, /^Work Quotation /);
+});
+test('chosen document formats are saved, exported, and only carry to invoices when directly selected', () => {
+  const defaultQuote = api.saveBusinessDocument(createEmptyBizState(), draft());
+  const defaultQuotePayload = api.businessDocumentPayload(defaultQuote.state, { kind: 'quotation', id: defaultQuote.document.id });
+  assert.match(defaultQuotePayload.header.title, /^Quotation /);
+  const defaultInvoice = api.saveBusinessDocument(createEmptyBizState(), draft({ kind: 'invoice' }));
+  const defaultInvoicePayload = api.businessDocumentPayload(defaultInvoice.state, { kind: 'invoice', id: defaultInvoice.document.id });
+  assert.match(defaultInvoicePayload.header.title, /^Invoice /);
+
+  const quotation = api.saveBusinessDocument(createEmptyBizState(), draft({ docType: 'estimate' }));
+  assert.equal(quotation.document.docType, 'estimate');
+  const quotePayload = api.businessDocumentPayload(quotation.state, { kind: 'quotation', id: quotation.document.id });
+  assert.match(quotePayload.header.title, /^Estimate /);
+
+  const converted = api.convertBusinessQuotation(quotation.state, quotation.document.id);
+  assert.equal(converted.document.docType, undefined);
+  const invoicePayload = api.businessDocumentPayload(converted.state, { kind: 'invoice', id: converted.document.id });
+  assert.match(invoicePayload.header.title, /^Invoice /);
+
+  const directInvoice = api.saveBusinessDocument(createEmptyBizState(), draft({ kind: 'invoice', docType: 'cash_memo' }));
+  assert.equal(directInvoice.document.docType, 'cash_memo');
+  const directPayload = api.businessDocumentPayload(directInvoice.state, { kind: 'invoice', id: directInvoice.document.id });
+  assert.match(directPayload.header.title, /^Cash Memo /);
 });
 test('saving a reviewed quotation twice is idempotent and posts no receivable or inventory', () => {
   const d = draft();

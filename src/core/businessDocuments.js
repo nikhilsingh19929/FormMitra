@@ -1,5 +1,6 @@
 import { LABELS } from '../utils/noteMeta.js';
 import { businessCopy } from './businessCopy.js';
+import { docFormatLabel, docFormatOptions } from './businessTypes.js';
 import { createQuotationFromNote, createInvoiceFromQuotation, recordInvoicePayment, addKhataEvent, computeInvoiceTax, roundMoney } from './bizmitraStore.js';
 
 const text = value => String(value ?? '').trim();
@@ -94,7 +95,8 @@ export function saveBusinessDocument(state, draft) {
     lineSubtotal: checked.lineSubtotal, discount: checked.discount, total: checked.total, taxTotal: checked.taxTotal,
     sellerSnapshot: { ...state.businessProfile }, notes: text(draft.notes),
     customerAddress: text(draft.customerAddress), customerGstin: text(draft.customerGstin),
-    workflow: 'simple', directInvoice: draft.kind === 'invoice' };
+    workflow: 'simple', directInvoice: draft.kind === 'invoice',
+    ...(draft.docType ? { docType: text(draft.docType) } : {}) };
   const next = { ...created.state,
     quotations: created.state.quotations.map(row => row.id === created.quotation.id ? quote : row),
     businessDrafts: (state.businessDrafts || []).filter(row => row.id !== draft.id) };
@@ -123,7 +125,8 @@ export function convertBusinessQuotation(state, quotationId) {
     status: paidAmount >= created.invoice.total ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid',
     workflow: 'simple', sourceDocKey: quote.sourceDocKey, lineSubtotal: quote.lineSubtotal ?? quote.subtotal,
     discount: quote.discount || 0, sellerSnapshot: quote.sellerSnapshot || { ...state.businessProfile },
-    customerAddress: quote.customerAddress || '', customerGstin: quote.customerGstin || '', notes: quote.notes || '' };
+    customerAddress: quote.customerAddress || '', customerGstin: quote.customerGstin || '', notes: quote.notes || '',
+    ...(quote.directInvoice && quote.docType ? { docType: quote.docType } : {}) };
   return { state: { ...created.state, invoices: created.state.invoices.map(row => row.id === document.id ? document : row) }, document, errors: [] };
 }
 
@@ -193,7 +196,9 @@ export function businessDocumentPayload(state, ref, { paymentId = '', lang = 'en
   if (paymentId && !payment) throw new Error('Payment not found');
   const money = value => `INR ${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const number = ref.kind === 'invoice' ? doc.invoiceNo : doc.quoteNo;
-  const label = payment ? c('Payment Received') : ref.kind === 'invoice' ? c('Invoices') : L.sheet;
+  const documentLabel = docFormatLabel(doc.docType, ref.kind, lang)
+    || docFormatOptions(ref.kind, seller.businessCategory, lang)[0].label;
+  const label = payment ? c('Payment Received') : documentLabel;
   const blocks = [
     { type: 'paragraph', text: [seller.name, seller.workType, seller.phone, seller.gstin && `GSTIN: ${seller.gstin}`].filter(Boolean).join(' | ') },
     { type: 'paragraph', text: `${c('Customer name')}: ${doc.partyName || c('Customer name')} ${doc.phone || ''}` },

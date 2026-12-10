@@ -10,6 +10,7 @@ export function createEmptyBizState() {
     version: 1,
     businessProfile: {
       businessType: '',
+      businessCategory: '',
       workType: '',
       terms: '',
       name: '',

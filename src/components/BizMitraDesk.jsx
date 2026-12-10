@@ -328,8 +328,11 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
               {ui('BIZMITRA WORKSPACE', 'बिज़मित्र कार्यक्षेत्र')}
             </div>
             <h2 className="text-[22px] font-bold tracking-tight text-black">
-              {state.businessProfile?.name || ui('Business Operations', 'व्यवसाय प्रबंधन')}
+              {ui('Business Dashboard', 'बिज़नेस डैशबोर्ड')}
             </h2>
+            {state.businessProfile?.name ? (
+              <div className="mt-0.5 text-[13px] font-semibold text-[#6C6C70]">{state.businessProfile.name}</div>
+            ) : null}
           </div>
 
           <button

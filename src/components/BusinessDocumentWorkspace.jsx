@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, Share2, Plus, Trash2, Eye, Settings2 } from 'lucide-react';
 import { LABELS } from '../utils/noteMeta.js';
 import { businessCopy } from '../core/businessCopy.js';
+import { BUSINESS_TYPES, businessTypeById, applyBusinessType, docFormatOptions, pick } from '../core/businessTypes.js';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
   saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
   getBusinessPayments, businessDocumentSummary, businessDocumentPayload } from '../core/businessDocuments.js';
@@ -13,12 +14,12 @@ const cash = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximum
 
 export default function BusinessDocumentWorkspace({ state, setState, scan = {}, lang = 'en', t, onFiles }) {
   const c = key => businessCopy(key, lang), L = LABELS[lang] || LABELS.en;
-  const [draft, setDraft] = useState(null), [kind, setKind] = useState('quotation');
+  const [draft, setDraft] = useState(null), [kind, setKind] = useState('quotation'), [docType, setDocType] = useState('');
   const [selected, setSelected] = useState(null), [errors, setErrors] = useState([]);
   const [amount, setAmount] = useState(''), [paymentMode, setPaymentMode] = useState('cash');
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState('');
-  const [profileOpen, setProfileOpen] = useState(!state.businessProfile.name);
+  const [profileOpen, setProfileOpen] = useState(false);
   const sourceRef = useRef('');
   const fingerprint = scan.ready ? `${scan.sourceDocKey}:${JSON.stringify(scan.rows)}` : '';
   useEffect(() => {
@@ -49,6 +50,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   }, [draft]);
 
   const profile = state.businessProfile;
+  const bizType = businessTypeById(profile.businessCategory);
   const selectedRef = selected?.quotationId
     ? (() => { const invoice = state.invoices.find(row => row.quotationId === selected.quotationId);
       return invoice ? { kind: 'invoice', id: invoice.id } : { kind: 'quotation', id: selected.quotationId }; })()
@@ -66,14 +68,14 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   };
   const save = () => {
     if (scan.busy || (scan.sourceDocKey && !scan.ready)) return;
-    const result = saveBusinessDocument(state, { ...draft, kind });
+    const result = saveBusinessDocument(state, { ...draft, kind, docType });
     setErrors(result.errors);
     if (!result.document) {
       const issue = result.errors.find(row => row.row != null);
       if (issue) globalThis.document.getElementById(`business-${issue.row}-${issue.field}`)?.focus();
       return;
     }
-    setState(previous => saveBusinessDocument(previous, { ...draft, kind }).state);
+    setState(previous => saveBusinessDocument(previous, { ...draft, kind, docType }).state);
     setSelected({ quotationId: `quote-${draft.id}` }); setDraft(null); setAmount('');
   };
   const addPayment = event => {
@@ -115,6 +117,30 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     .sort((a, b) => b.row.createdAt - a.row.createdAt);
 
   return <section id="business-operations" className="space-y-3 scroll-mt-20" data-testid="business-document-workspace">
+    <div className="space-y-2" data-testid="business-output-picker">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
+          {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); setDocType(''); if (draft) update({ kind: value }); }}
+            aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
+            {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="text-[11px] font-bold">{lang === 'hi' ? 'दस्तावेज़ का प्रकार' : 'Document type'}
+          <select className={input} aria-label={lang === 'hi' ? 'दस्तावेज़ का प्रकार' : 'Document type'} value={docType} onChange={e => setDocType(e.target.value)}>
+            {docFormatOptions(kind, profile.businessCategory, lang).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+          </select>
+        </label>
+        <label className="text-[11px] font-bold">{lang === 'hi' ? 'व्यवसाय का प्रकार' : 'Business type'}
+          <select className={input} aria-label={lang === 'hi' ? 'व्यवसाय का प्रकार' : 'Business type'} value={profile.businessCategory || ''}
+            onChange={e => { const id = e.target.value; setDocType(''); setState(previous => ({ ...previous, businessProfile: applyBusinessType(previous.businessProfile, id, lang) })); }}>
+            <option value="">{lang === 'hi' ? 'चुनें' : 'Select'}</option>
+            {BUSINESS_TYPES.map(row => <option key={row.id} value={row.id}>{lang === 'hi' ? row.hi : row.en}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
+
     <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={profileOpen} onToggle={event => setProfileOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-xs font-bold text-[#007AFF] flex items-center gap-1.5"><Settings2 className="w-4 h-4" />{c('Business / Shop Name')}</summary>
       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -126,12 +152,6 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <label className="text-xs font-bold sm:col-span-2">{c('Note (optional)')}<textarea className={input} value={profile.terms || ''} onChange={e => setProfile('terms', e.target.value)} /></label>
       </div>
     </details>
-
-    <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
-      {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); if (draft) update({ kind: value }); }}
-        aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
-        {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
-    </div>
 
     {errors.length > 0 && <div role="alert" className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 text-xs font-semibold text-[#92400E]">
       {errors.some(issue => issue.code === 'payment') ? `${c('Amount ₹')} · ${c('Due')}: ${cash(summary?.balance)}` : errors.some(issue => issue.code === 'review') ? c('Confirm & Save Entry') : t.lowQualitySub}
@@ -154,8 +174,8 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
           <button className="p-2 text-slate-500 cursor-pointer" type="button" aria-label={`Remove row ${index + 1}`} onClick={() => update({ rows: draft.rows.filter((_,i) => i !== index) })}><Trash2 className="w-4 h-4" /></button>
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <input className={input} aria-label={`${L.size} ${index + 1}`} placeholder={L.size} value={row.measure} onChange={e => editRow(index,'measure',e.target.value)} />
-          <input className={input} aria-label={`${L.unit} ${index + 1}`} placeholder={L.unit} value={row.unit} onChange={e => editRow(index,'unit',e.target.value)} />
+          <input className={input} aria-label={`${L.size} ${index + 1}`} placeholder={bizType ? pick(bizType.measure, lang) : L.size} value={row.measure} onChange={e => editRow(index,'measure',e.target.value)} />
+          <input className={input} aria-label={`${L.unit} ${index + 1}`} placeholder={L.unit} list={bizType ? 'business-units' : undefined} value={row.unit} onChange={e => editRow(index,'unit',e.target.value)} />
         </div>
         <div className="flex gap-2 text-xs">
           {['quantity','fixed'].map(value => <button key={value} className={`${button} ${row.pricingMode === value ? 'border-[#007AFF] text-[#007AFF]' : ''}`} type="button" onClick={() => editRow(index,'pricingMode',value)}>{value === 'fixed' ? L.amount : `${L.qty} × ${L.rate}`}</button>)}
@@ -168,6 +188,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         </div>
         {checked.errors.some(issue => issue.row === index) && <p className="text-xs font-bold text-[#92400E]">{t.lowQualitySub}</p>}
       </div>)}
+      {bizType && <datalist id="business-units">{bizType.units.map(unit => <option key={unit} value={unit} />)}</datalist>}
       {preview && <img src={preview} alt={c('Details')} className="max-h-80 w-full object-contain rounded-xl border border-[#E2E8F0]" />}
       <button className={button} type="button" onClick={() => update({ rows: [...draft.rows, { id: businessId(), item: '', measure:'', unit:'', qty:'', rate:'', amount:'', pricingMode:'quantity' }] })}><Plus className="w-3.5 h-3.5 inline mr-1" />{c('Add Row')}</button>
       <details className="rounded-xl border border-[#E2E8F0] p-3">

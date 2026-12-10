@@ -12,6 +12,7 @@ import BizMitraDesk from './components/BizMitraDesk';
 import BusinessDocumentWorkspace from './components/BusinessDocumentWorkspace';
 import { businessCopy } from './core/businessCopy';
 import OperatorUtilityFooter from './components/OperatorUtilityFooter';
+import BusinessTypePicker from './components/BusinessTypePicker';
 import AuthModal from './components/AuthModal';
 import { fetchMe, syncBizStateToCloud } from './utils/accountSync';
 import AadhaarTool from './components/AadhaarTool';
@@ -216,7 +217,7 @@ export default function App() {
   const [selectedFileIds, setSelectedFileIds] = useState([]);
   const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
   const [converterMode, setConverterMode] = useState('excel');
-  const [businessWorkspaceRequest, setBusinessWorkspaceRequest] = useState(0);
+  const [businessDashboardRequest, setBusinessDashboardRequest] = useState(0);
   const [recoverySnapshot, setRecoverySnapshot] = useState(null);
   const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
   const swPendingReloadRef = useRef(false);
@@ -245,6 +246,10 @@ export default function App() {
   const toolMode = bizState.businessProfile.businessType === 'cafe' ? 'cafe' : 'business';
   const bizStateRef = useRef(bizState);
   bizStateRef.current = bizState;
+  useEffect(() => {
+    if (!businessDashboardRequest || activeTool !== 'note_excel') return;
+    document.getElementById('business-dashboard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [businessDashboardRequest, activeTool]);
   const [authUser, setAuthUser] = useState(null);
   const [authOpen, setAuthOpen] = useState(false);
   const [bizLastSyncedAt, setBizLastSyncedAt] = useState(null);
@@ -2704,10 +2709,10 @@ export default function App() {
           ...previous,
           businessProfile: { ...previous.businessProfile, businessType },
         }))}
-        onOpenBusinessOperations={() => {
+        onOpenBusinessDashboard={() => {
           autoRouteRef.current = false;
           setActiveTool('note_excel');
-          setBusinessWorkspaceRequest((request) => request + 1);
+          setBusinessDashboardRequest((request) => request + 1);
         }}
       />
 
@@ -2767,7 +2772,9 @@ export default function App() {
           onOpenCamera={openCamera}
           isBusy={job.active}
           mode={toolMode}
-          sheetExtras={(closeSheet) => (
+          sheetExtras={(closeSheet) => (<>
+            {toolMode === 'business' && <BusinessTypePicker lang={lang} profile={bizState.businessProfile}
+              onChange={(next) => setBizState((previous) => ({ ...previous, businessProfile: next(previous.businessProfile) }))} />}
             <OperatorUtilityFooter
             t={t}
             isExtension={isExtension}
@@ -2787,7 +2794,7 @@ export default function App() {
             onOpenAuth={() => setAuthOpen(true)}
               onAction={closeSheet}
             />
-          )}
+          </>)}
         />
 
         {detectedKindInfo && customerFiles.length > 0 && !routeNotice && (
@@ -3045,7 +3052,6 @@ export default function App() {
             onToggleAi={(next) => setAiEnabled(Boolean(next))}
             mode={converterMode}
             setMode={setConverterMode}
-            businessWorkspaceRequest={businessWorkspaceRequest}
             renderBusinessWorkspace={scan => <BusinessDocumentWorkspace state={bizState} setState={setBizState} scan={scan} lang={lang} t={t} />}
             precomputedByEntryId={precomputedNoteByEntry}
             savedEditsByDocKey={noteEditsByDocKey}
@@ -3071,10 +3077,9 @@ export default function App() {
           </div>
         )}
 
-        {activeTool === 'note_excel' && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3">
-          <summary className="text-xs font-bold cursor-pointer">{businessCopy('Business Operations', lang)}</summary>
+        {activeTool === 'note_excel' && <section id="business-dashboard" aria-label={businessCopy('Business Dashboard', lang)} className="scroll-mt-20 rounded-2xl border border-[#E4E8EC] bg-white p-3">
           <BizMitraDesk state={bizState} setState={setBizState} lang={lang} />
-        </details>}
+        </section>}
 
       </main>
 

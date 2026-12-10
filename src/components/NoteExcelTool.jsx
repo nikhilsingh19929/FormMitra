@@ -64,7 +64,6 @@ export default function NoteExcelTool({
   onSaveAsQuotation = null,
   onSaveAsPurchaseBill = null,
   renderBusinessWorkspace = null,
-  businessWorkspaceRequest = 0,
 }) {
   const [businessView, setBusinessView] = useState('documents');
   const businessSourceRef = useRef(null);
@@ -76,17 +75,6 @@ export default function NoteExcelTool({
     if (setMode) setMode(next);
     else setLocalMode(next);
   };
-  useEffect(() => {
-    if (!businessWorkspaceRequest) return;
-    setBusinessView('documents');
-    if (setMode) setMode('excel');
-    else setLocalMode('excel');
-  }, [businessWorkspaceRequest]);
-  useEffect(() => {
-    if (businessWorkspaceRequest && businessView === 'documents' && activeMode === 'excel') {
-      document.getElementById('business-operations')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
-  }, [businessWorkspaceRequest, businessView, activeMode]);
 
   const [docKey, setDocKey] = useState('');
   const [header, setHeader] = useState({ title: '', date: '' });

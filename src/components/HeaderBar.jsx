@@ -14,7 +14,7 @@ export default function HeaderBar({
   voiceSupported = false, voiceListening = false, onVoiceToggle = null,
   authUser = null, onOpenAuth = null,
   bizType = '', onBizType = null,
-  onOpenBusinessOperations = null,
+  onOpenBusinessDashboard = null,
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 56 });
@@ -35,7 +35,7 @@ export default function HeaderBar({
   };
   const run = (fn) => () => { setOpen(false); haptic(8); fn?.(); };
   const attention = parkedList.length > 0 || voiceListening;
-  const bizLabel = businessCopy('Business Operations', lang);
+  const bizLabel = businessCopy('Business Dashboard', lang);
   const hasMenuItems = Boolean(
     onBizType || canPark || parkedList.length || (voiceSupported && onVoiceToggle) || onOpenAuth
   );
@@ -114,8 +114,8 @@ export default function HeaderBar({
                     </button>
                   );
                 })}
-                {onOpenBusinessOperations && (
-                  <button type="button" role="menuitem" onClick={run(onOpenBusinessOperations)} className={row}>
+                {onOpenBusinessDashboard && (
+                  <button type="button" role="menuitem" onClick={run(onOpenBusinessDashboard)} className={row}>
                     <Briefcase className="h-4 w-4 shrink-0 text-slate-500" /><span>{bizLabel}</span>
                   </button>
                 )}

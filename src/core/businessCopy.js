@@ -4,7 +4,7 @@ const COPY = {
   "Amount ₹": "राशि ₹",
   "Bank": "बैंक",
   "Business / Shop Name": "दुकान / व्यवसाय का नाम",
-  "Business Operations": "व्यवसाय प्रबंधन",
+  "Business Dashboard": "बिज़नेस डैशबोर्ड",
   "Cash": "नकद",
   "Confirm & Save Entry": "पुष्टि करें और सहेजें",
   "Customer name": "ग्राहक का नाम",
