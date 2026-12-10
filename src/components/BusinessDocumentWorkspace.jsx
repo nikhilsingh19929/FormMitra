@@ -126,10 +126,6 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       <summary className="cursor-pointer text-xs font-bold text-[#007AFF] flex items-center gap-1.5"><Settings2 className="w-4 h-4" />{c('Business / Shop Name')}</summary>
       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
         <label className="text-xs font-bold">{c('Business / Shop Name')}<input className={input} aria-label={c('Business / Shop Name')} value={profile.name} onChange={e => setProfile('name', e.target.value)} /></label>
-        <label className="text-xs font-bold">{c('Business Operations')}<select className={input} aria-label={c('Business Operations')} value={profile.businessType || ''} onChange={e => setProfile('businessType', e.target.value)}>
-          <option value="">{c('Business Operations')}</option>
-          {['cafe', 'business'].map(id => <option value={id} key={id}>{getModeConfig(id)[lang === 'hi' ? 'labelHi' : 'labelEn']}</option>)}
-        </select></label>
         <label className="text-xs font-bold">{c('Main item / scope')}<input className={input} aria-label={c('Main item / scope')} value={profile.workType || ''} onChange={e => setProfile('workType', e.target.value)} /></label>
         <label className="text-xs font-bold">{c('Phone')}<input className={input} aria-label={c('Phone')} value={profile.phone} onChange={e => setProfile('phone', e.target.value)} /></label>
         <label className="text-xs font-bold">{c('UPI ID (for reminders)')}<input className={input} value={profile.upiId} onChange={e => setProfile('upiId', e.target.value)} /></label>
@@ -137,6 +133,11 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <label className="text-xs font-bold sm:col-span-2">{c('Note (optional)')}<textarea className={input} value={profile.terms || ''} onChange={e => setProfile('terms', e.target.value)} /></label>
       </div>
     </details>
+
+    <label className="block rounded-2xl border border-[#E4E8EC] bg-white p-3 text-xs font-bold">{c('Business Operations')}<select className={input} aria-label={c('Business Operations')} value={profile.businessType || ''} onChange={e => setProfile('businessType', e.target.value)}>
+      <option value="">{c('Business Operations')}</option>
+      {['cafe', 'business'].map(id => <option value={id} key={id}>{getModeConfig(id)[lang === 'hi' ? 'labelHi' : 'labelEn']}</option>)}
+    </select></label>
 
     <div className="flex flex-wrap items-center gap-2">
       <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">

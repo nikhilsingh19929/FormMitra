@@ -346,7 +346,7 @@ export default function WorkspaceTop({
                 <span className="text-center break-words">{t.quickPdfBtn || 'PDF / Files'}</span>
               </button>
             </div>
-            <p className="mt-2.5 text-xs text-white/85">
+            <p className="hidden sm:block mt-2.5 text-xs text-white/85">
               {isExtension
                 ? ui('Drop files here to process on this device.', 'फाइल यहाँ डालें या ऊपर से चुनें।')
                 : t.quickPasteHint}

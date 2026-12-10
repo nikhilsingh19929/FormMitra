@@ -26,7 +26,6 @@ import {
   saveCachedOcrResult,
 } from '../utils/whatsappBatchStore';
 import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName, sectionTotalMismatches } from '../utils/noteMeta';
-import { NoteExcelCandyIcon } from './AppIcons';
 import { isFlagOn } from '../config/flags';
 import { recommendOutputFormat } from '../pipeline/recommendOutput';
 
@@ -362,18 +361,6 @@ export default function NoteExcelTool({
   return (
     <div className="bg-white/95 backdrop-blur-md rounded-3xl border border-black/[0.06] shadow-[0_12px_32px_-10px_rgba(15,23,42,0.10)] overflow-hidden">
       <div className="bg-gradient-to-r from-[#EDE9FE]/80 to-[#F5F3FF] border-b border-[#DDD6FE] px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
-        <div className="flex items-center gap-3 min-w-0">
-          <NoteExcelCandyIcon className="w-10 h-10 shrink-0 drop-shadow-xs" />
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A] leading-tight">
-              {t.noteExcelTitle || 'Word & Excel Converter'}
-            </h2>
-            <p className="text-[11px] font-medium text-[#6D28D9] mt-0.5 leading-snug">
-              {t.noteExcelSub}
-            </p>
-          </div>
-        </div>
-
         <div className="flex flex-wrap items-center gap-1.5">
           {renderBusinessWorkspace && <button type="button" onClick={() => {setBusinessView('documents');updateMode('excel');}} aria-pressed={businessView === 'documents' && activeMode === 'excel'} className={`px-2.5 py-1 rounded-lg border border-[#C4B5FD] text-[11px] font-extrabold cursor-pointer ${businessView === 'documents' && activeMode === 'excel' ? 'bg-[#2563EB] text-white' : 'bg-white text-[#334155]'}`}>{LABELS[lang]?.sheet || LABELS.en.sheet}</button>}
           {/* Separated Word vs Excel mode switcher (Word default & first) */}
