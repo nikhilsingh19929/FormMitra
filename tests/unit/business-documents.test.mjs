@@ -57,6 +57,20 @@ test('business presets customize exported document titles using the saved seller
   const payload = api.businessDocumentPayload(out.state, { kind: 'quotation', id: out.document.id });
   assert.match(payload.header.title, /^Work Quotation /);
 });
+test('optional business header line is included in exported document payloads', () => {
+  const state = createEmptyBizState();
+  state.businessProfile.invocation = 'ॐ';
+  const out = api.saveBusinessDocument(state, draft());
+  const payload = api.businessDocumentPayload(out.state, { kind: 'quotation', id: out.document.id });
+  assert.equal(payload.header.invocation, 'ॐ');
+});
+test('optional business header line is included in exported document payloads', () => {
+  const state = createEmptyBizState();
+  state.businessProfile.invocation = 'ॐ';
+  const out = api.saveBusinessDocument(state, draft());
+  const payload = api.businessDocumentPayload(out.state, { kind: 'quotation', id: out.document.id });
+  assert.equal(payload.header.invocation, 'ॐ');
+});
 test('chosen document formats are saved, exported, and only carry to invoices when directly selected', () => {
   const defaultQuote = api.saveBusinessDocument(createEmptyBizState(), draft());
   const defaultQuotePayload = api.businessDocumentPayload(defaultQuote.state, { kind: 'quotation', id: defaultQuote.document.id });

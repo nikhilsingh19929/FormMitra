@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Download, Share2, Plus, Trash2, Eye, Settings2 } from 'lucide-react';
 import { LABELS } from '../utils/noteMeta.js';
 import { businessCopy } from '../core/businessCopy.js';
-import { BUSINESS_TYPES, businessTypeById, applyBusinessType, docFormatOptions, pick } from '../core/businessTypes.js';
+import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFormatOptions, pick } from '../core/businessTypes.js';
+import PickerSheet from './PickerSheet.jsx';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
   saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
   getBusinessPayments, businessDocumentSummary, businessDocumentPayload } from '../core/businessDocuments.js';
@@ -20,6 +21,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState('');
   const [profileOpen, setProfileOpen] = useState(false);
+  const [invocationCustom, setInvocationCustom] = useState(false);
   const sourceRef = useRef('');
   const fingerprint = scan.ready ? `${scan.sourceDocKey}:${JSON.stringify(scan.rows)}` : '';
   useEffect(() => {
@@ -51,6 +53,16 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
 
   const profile = state.businessProfile;
   const bizType = businessTypeById(profile.businessCategory);
+  const hi = lang === 'hi';
+  const docOptions = [['quotation', L.sheet], ['invoice', c('Invoices')]].flatMap(([family, group]) =>
+    docFormatOptions(family, profile.businessCategory, lang).map(option => ({ id: `${family}:${option.id}`, label: option.label, group })));
+  const typeOptions = [{ id: '', label: hi ? 'कोई नहीं' : 'None' },
+    ...BUSINESS_TYPES.map(row => ({ id: row.id, label: hi ? row.hi : row.en }))];
+  const invocationMode = invocationCustom || (profile.invocation && !INVOCATIONS.includes(profile.invocation))
+    ? '__custom' : (profile.invocation || '');
+  const invocationOptions = [{ id: '', label: hi ? 'कोई नहीं' : 'None' },
+    ...INVOCATIONS.map(text => ({ id: text, label: text })),
+    { id: '__custom', label: hi ? 'अपना लिखें…' : 'Write your own…' }];
   const selectedRef = selected?.quotationId
     ? (() => { const invoice = state.invoices.find(row => row.quotationId === selected.quotationId);
       return invoice ? { kind: 'invoice', id: invoice.id } : { kind: 'quotation', id: selected.quotationId }; })()
@@ -108,7 +120,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   };
   const whatsApp = () => {
     const payload = businessDocumentPayload(state, selectedRef, { lang });
-    const body = [payload.header.title, ...payload.docBlocks.map(block => block.type === 'table'
+    const body = [payload.header.invocation, payload.header.title, ...payload.docBlocks.map(block => block.type === 'table'
       ? block.rows.map(row => row.join(' | ')).join('\n') : block.text)].filter(Boolean).join('\n');
     window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
   };
@@ -118,27 +130,19 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
 
   return <section id="business-operations" className="space-y-3 scroll-mt-20" data-testid="business-document-workspace">
     <div className="space-y-2" data-testid="business-output-picker">
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
-          {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); setDocType(''); if (draft) update({ kind: value }); }}
-            aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
-            {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
-        </div>
-      </div>
       <div className="grid grid-cols-2 gap-2">
-        <label className="text-[11px] font-bold">{lang === 'hi' ? 'दस्तावेज़ का प्रकार' : 'Document type'}
-          <select className={input} aria-label={lang === 'hi' ? 'दस्तावेज़ का प्रकार' : 'Document type'} value={docType} onChange={e => setDocType(e.target.value)}>
-            {docFormatOptions(kind, profile.businessCategory, lang).map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-          </select>
-        </label>
-        <label className="text-[11px] font-bold">{lang === 'hi' ? 'व्यवसाय का प्रकार' : 'Business type'}
-          <select className={input} aria-label={lang === 'hi' ? 'व्यवसाय का प्रकार' : 'Business type'} value={profile.businessCategory || ''}
-            onChange={e => { const id = e.target.value; setDocType(''); setState(previous => ({ ...previous, businessProfile: applyBusinessType(previous.businessProfile, id, lang) })); }}>
-            <option value="">{lang === 'hi' ? 'चुनें' : 'Select'}</option>
-            {BUSINESS_TYPES.map(row => <option key={row.id} value={row.id}>{lang === 'hi' ? row.hi : row.en}</option>)}
-          </select>
-        </label>
+        <PickerSheet label={hi ? 'दस्तावेज़ का प्रकार' : 'Document type'} value={`${kind}:${docType}`} options={docOptions}
+          onChange={id => { const [family, name] = id.split(':'); setKind(family); setDocType(name); if (draft) update({ kind: family }); }} />
+        <PickerSheet label={hi ? 'व्यवसाय का प्रकार' : 'Business type'} value={profile.businessCategory || ''} options={typeOptions}
+          placeholder={hi ? 'चुनें' : 'Select'}
+          onChange={id => { setDocType(''); setState(previous => ({ ...previous, businessProfile: applyBusinessType(previous.businessProfile, id, lang) })); }} />
       </div>
+      <PickerSheet label={hi ? 'दस्तावेज़ के ऊपर (वैकल्पिक)' : 'Header line (optional)'} value={invocationMode} options={invocationOptions}
+        onChange={id => {
+          if (id === '__custom') { setInvocationCustom(true); return; }
+          setInvocationCustom(false); setProfile('invocation', id);
+        }} />
+      {invocationMode === '__custom' && <input className={input} aria-label={hi ? 'अपना शीर्ष वाक्य' : 'Custom header line'} value={profile.invocation || ''} onChange={e => setProfile('invocation', e.target.value)} />}
     </div>
 
     <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={profileOpen} onToggle={event => setProfileOpen(event.currentTarget.open)}>

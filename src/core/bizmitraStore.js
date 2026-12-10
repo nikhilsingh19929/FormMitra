@@ -13,6 +13,7 @@ export function createEmptyBizState() {
       businessCategory: '',
       workType: '',
       terms: '',
+      invocation: '',
       name: '',
       phone: '',
       upiId: '',

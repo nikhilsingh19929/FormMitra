@@ -25,6 +25,8 @@ test('business presets update their own suggestions but preserve custom profile 
 test('selected business category survives local BizMitra save and reload', () => {
   const state = createEmptyBizState();
   state.businessProfile = applyBusinessType(state.businessProfile, 'pharmacy', 'hi');
+  state.businessProfile.invocation = 'ॐ';
+  state.businessProfile.invocation = 'ॐ';
   const values = new Map();
   const storage = {
     getItem: key => values.get(key) || null,
@@ -33,6 +35,8 @@ test('selected business category survives local BizMitra save and reload', () =>
 
   assert.equal(saveBizState(state, storage), true);
   assert.equal(loadBizState(storage).businessProfile.businessCategory, 'pharmacy');
+  assert.equal(loadBizState(storage).businessProfile.invocation, 'ॐ');
+  assert.equal(loadBizState(storage).businessProfile.invocation, 'ॐ');
 });
 
 test('document format options use the selected business preset and localized alternatives', () => {

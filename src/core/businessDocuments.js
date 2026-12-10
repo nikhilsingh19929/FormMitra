@@ -223,5 +223,7 @@ export function businessDocumentPayload(state, ref, { paymentId = '', lang = 'en
     { type: 'heading', text: `${c('Due')}: ${money(summary.balance)}` });
   if (!payment && doc.notes) blocks.push({ type: 'paragraph', text: doc.notes });
   if (seller.upiId && summary.balance > 0) blocks.push({ type: 'paragraph', text: `UPI: ${seller.upiId}` });
-  return { header: { title: `${label} ${number}`, date: new Date(doc.createdAt).toLocaleDateString('en-IN') }, docBlocks: blocks, footer: {}, mode: 'word', lang };
+  return { header: { ...(text(seller.invocation) ? { invocation: text(seller.invocation) } : {}),
+    title: `${label} ${number}`, date: new Date(doc.createdAt).toLocaleDateString('en-IN') },
+  docBlocks: blocks, footer: {}, mode: 'word', lang };
 }

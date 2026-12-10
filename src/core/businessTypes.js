@@ -113,3 +113,9 @@ export function docFormatLabel(docType, kind, lang = 'en') {
   const row = DOC_FORMATS[family].find(item => item.id === docType);
   return row ? pick(row, lang) : '';
 }
+
+export const INVOCATIONS = Object.freeze([
+  '॥ श्री गणेशाय नमः ॥', 'ॐ', '॥ श्री राम ॥', 'जय श्री राम', 'जय श्री कृष्ण', 'ॐ नमः शिवाय',
+  'जय माता दी', 'जय बजरंग बली', '॥ श्री लक्ष्मी नमः ॥', 'ॐ साईं राम', 'जय जिनेन्द्र',
+  'वाहेगुरु जी का खालसा, वाहेगुरु जी की फतेह', '786',
+]);
