@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Lock, KeyRound, Plus, Copy, Check, RefreshCw, Pause, Play, Trash2, CalendarPlus, LogOut, Search, ShieldCheck, AlertCircle } from 'lucide-react';
+import { Lock, KeyRound, Plus, Copy, Check, RefreshCw, Pause, Play, Trash2, CalendarPlus, LogOut, Search, ShieldCheck, AlertCircle, Users } from 'lucide-react';
+import { fetchMe, getSavedAuthToken, loginAccount, logoutAccount } from '../utils/accountSync';
 
 const ADMIN_SESSION_STORAGE = 'fm_admin_session_secret';
 
@@ -24,15 +25,21 @@ function keyStatus(item) {
 }
 
 export default function AdminConsole() {
+  const [loginMode, setLoginMode] = useState('account'); // 'account' | 'secret'
+  const [identifierInput, setIdentifierInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [secretInput, setSecretInput] = useState('');
   const [adminSecret, setAdminSecret] = useState(() => {
     try { return sessionStorage.getItem(ADMIN_SESSION_STORAGE) || ''; } catch { return ''; }
   });
+  const [adminUser, setAdminUser] = useState(null);
+  const [activeTab, setActiveTab] = useState('keys'); // 'keys' | 'users'
+  const [usersList, setUsersList] = useState([]);
   const [unlocked, setUnlocked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [items, setItems] = useState([]);
-  const [meta, setMeta] = useState({ envKeysCount: 0, freeScansLimit: 10 });
+  const [meta, setMeta] = useState({ envKeysCount: 0, freeScansLimit: 10, backend: '' });
   const [search, setSearch] = useState('');
 
   const [label, setLabel] = useState('');
@@ -42,13 +49,16 @@ export default function AdminConsole() {
   const [lastCreated, setLastCreated] = useState(null);
   const [copiedId, setCopiedId] = useState('');
 
-  const apiCall = async (action, payload = {}, overrideSecret = null) => {
+  const callEndpoint = async (path, action, payload = {}, overrideSecret = null) => {
     const activeSecret = overrideSecret ?? adminSecret;
-    const resp = await fetch('/api/admin-keys', {
+    const token = getSavedAuthToken();
+    const resp = await fetch(path, {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'X-Admin-Secret': activeSecret,
+        ...(activeSecret ? { 'X-Admin-Secret': activeSecret } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
       body: JSON.stringify({ action, ...payload }),
     });
@@ -61,18 +71,24 @@ export default function AdminConsole() {
     return data;
   };
 
+  const apiCall = (action, payload = {}, overrideSecret = null) =>
+    callEndpoint('/api/admin-keys', action, payload, overrideSecret);
+
   const loadList = async (overrideSecret = null) => {
     setBusy(true);
     setError('');
     try {
       const data = await apiCall('list', {}, overrideSecret);
       setItems(Array.isArray(data.items) ? data.items : []);
-      setMeta({ envKeysCount: data.envKeysCount || 0, freeScansLimit: data.freeScansLimit || 10 });
+      setMeta({ envKeysCount: data.envKeysCount || 0, freeScansLimit: data.freeScansLimit || 10, backend: data.backend || '' });
       setUnlocked(true);
       if (overrideSecret != null) {
         setAdminSecret(overrideSecret);
         try { sessionStorage.setItem(ADMIN_SESSION_STORAGE, overrideSecret); } catch {}
       }
+      callEndpoint('/api/auth', 'list_users', {}, overrideSecret)
+        .then((uRes) => setUsersList(Array.isArray(uRes.users) ? uRes.users : []))
+        .catch(() => {});
     } catch (err) {
       setError(err.message);
       if (err.status === 401) {
@@ -86,14 +102,61 @@ export default function AdminConsole() {
   };
 
   useEffect(() => {
-    if (adminSecret) loadList(adminSecret);
+    if (adminSecret) {
+      loadList(adminSecret);
+      return;
+    }
+    fetchMe()
+      .then(({ user }) => {
+        if (user?.role === 'admin') {
+          setAdminUser(user);
+          loadList('');
+        }
+      })
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const handleLogin = (e) => {
+  const handleLogin = async (e) => {
     e.preventDefault();
-    if (!secretInput.trim()) return;
-    loadList(secretInput.trim());
+    if (loginMode === 'secret') {
+      if (!secretInput.trim()) return;
+      loadList(secretInput.trim());
+      return;
+    }
+    if (!identifierInput.trim() || !passwordInput) return;
+    setBusy(true);
+    setError('');
+    try {
+      const user = await loginAccount({ identifier: identifierInput.trim(), password: passwordInput });
+      if (user?.role !== 'admin') {
+        setError('This account does not have admin privileges.');
+        setBusy(false);
+        return;
+      }
+      setAdminUser(user);
+      setPasswordInput('');
+      await loadList('');
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  };
+
+  const handleToggleUserRole = async (u) => {
+    setBusy(true);
+    setError('');
+    try {
+      const nextRole = u.role === 'admin' ? 'user' : 'admin';
+      const data = await callEndpoint('/api/auth', 'set_role', { userId: u.id, role: nextRole });
+      if (data.user) {
+        setUsersList((prev) => prev.map((x) => (x.id === u.id ? data.user : x)));
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleCreate = async (e) => {
@@ -216,27 +279,83 @@ export default function AdminConsole() {
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-bold uppercase tracking-wide text-[#475569]">
-              Admin Password
-            </label>
-            <input
-              type="password"
-              value={secretInput}
-              onChange={(e) => setSecretInput(e.target.value)}
-              placeholder="Enter FM_ADMIN_SECRET"
-              autoFocus
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
-            />
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-[#F1F5F9] p-1">
+            {[
+              ['account', 'Admin Account'],
+              ['secret', 'Admin Secret'],
+            ].map(([id, text]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => { setLoginMode(id); setError(''); }}
+                className={`py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                  loginMode === id ? 'bg-white text-[#0F172A] shadow-xs' : 'text-[#475569]'
+                }`}
+              >
+                {text}
+              </button>
+            ))}
           </div>
 
-          <button
-            type="submit"
-            disabled={busy || !secretInput.trim()}
-            className="w-full py-2.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
-          >
-            {busy ? 'Verifying...' : 'Unlock Console'}
-          </button>
+          {loginMode === 'account' ? (
+            <>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Mobile Number or Email
+                </label>
+                <input
+                  type="text"
+                  value={identifierInput}
+                  onChange={(e) => setIdentifierInput(e.target.value)}
+                  placeholder="Admin mobile or email"
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  value={passwordInput}
+                  onChange={(e) => setPasswordInput(e.target.value)}
+                  placeholder="Enter password"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !identifierInput.trim() || !passwordInput}
+                className="w-full py-2.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
+              >
+                {busy ? 'Verifying...' : 'Sign In'}
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="space-y-1.5">
+                <label className="block text-[11px] font-bold uppercase tracking-wide text-[#475569]">
+                  Admin Password
+                </label>
+                <input
+                  type="password"
+                  value={secretInput}
+                  onChange={(e) => setSecretInput(e.target.value)}
+                  placeholder="Enter FM_ADMIN_SECRET"
+                  autoFocus
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#CBD5E1] text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy || !secretInput.trim()}
+                className="w-full py-2.5 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
+              >
+                {busy ? 'Verifying...' : 'Unlock Console'}
+              </button>
+            </>
+          )}
         </form>
       </div>
     );
@@ -252,9 +371,10 @@ export default function AdminConsole() {
               <KeyRound className="w-5 h-5" />
             </div>
             <div>
-              <h1 className="text-base sm:text-lg font-extrabold text-[#0F172A]">FormMitra Pro Key Manager</h1>
+              <h1 className="text-base sm:text-lg font-extrabold text-[#0F172A]">FormMitra Admin Console</h1>
               <p className="text-xs text-[#64748B]">
-                Live sync with Upstash Redis • Keys activate immediately without redeploying Vercel
+                Live sync with {meta.backend === 'redis' ? 'Redis' : 'MongoDB Atlas'}
+                {adminUser ? ` • Signed in as ${adminUser.name || adminUser.phone || adminUser.email}` : ''}
               </p>
             </div>
           </div>
@@ -271,11 +391,13 @@ export default function AdminConsole() {
             </button>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 setUnlocked(false);
                 setAdminSecret('');
                 setSecretInput('');
+                setAdminUser(null);
                 try { sessionStorage.removeItem(ADMIN_SESSION_STORAGE); } catch {}
+                if (adminUser) await logoutAccount().catch(() => {});
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF1F2] hover:bg-[#FFE4E6] text-xs font-bold text-[#BE123C] cursor-pointer"
             >
@@ -283,6 +405,26 @@ export default function AdminConsole() {
               <span>Lock</span>
             </button>
           </div>
+        </div>
+
+        {/* Section Tabs */}
+        <div className="inline-flex rounded-2xl bg-white border border-[#E2E8F0] p-1 shadow-xs">
+          {[
+            ['keys', 'Pro Keys', KeyRound],
+            ['users', `Users (${usersList.length})`, Users],
+          ].map(([id, text, Icon]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                activeTab === id ? 'bg-[#0F172A] text-white' : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{text}</span>
+            </button>
+          ))}
         </div>
 
         {/* Summary Metrics */}
@@ -307,6 +449,50 @@ export default function AdminConsole() {
           </div>
         )}
 
+        {activeTab === 'users' ? (
+          <div className="bg-white border border-[#E2E8F0] rounded-3xl p-4 sm:p-5 space-y-3 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-extrabold text-[#0F172A]">Registered Users ({usersList.length})</h2>
+            </div>
+            {usersList.length === 0 ? (
+              <div className="text-center py-8 text-xs text-[#64748B]">
+                No user accounts registered yet.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#F1F5F9]">
+                {usersList.map((u) => (
+                  <div key={u.id} className="py-3 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-extrabold text-[#0F172A]">{u.name || 'Unnamed User'}</span>
+                        <span className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                          u.role === 'admin'
+                            ? 'bg-[#EFF6FF] text-[#1D4ED8] border-[#BFDBFE]'
+                            : 'bg-[#F8FAFC] text-[#475569] border-[#CBD5E1]'
+                        }`}>
+                          {u.role === 'admin' ? 'Admin' : 'User'}
+                        </span>
+                      </div>
+                      <div className="text-xs text-[#334155] font-mono">{u.phone || u.email || u.identifier}</div>
+                      <div className="text-[11px] text-[#64748B]">
+                        Joined: {formatDate(u.createdAt)} • Last login: {formatDate(u.lastLoginAt)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy || (adminUser && adminUser.id === u.id)}
+                      onClick={() => handleToggleUserRole(u)}
+                      className="px-3 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-[11px] font-bold text-[#0F172A] disabled:opacity-40 cursor-pointer"
+                    >
+                      {u.role === 'admin' ? 'Demote to User' : 'Make Admin'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+        <>
         {/* Create Key Form */}
         <form onSubmit={handleCreate} className="bg-white border border-[#E2E8F0] rounded-3xl p-4 sm:p-5 space-y-3 shadow-xs">
           <div className="flex items-center gap-2 text-sm font-extrabold text-[#0F172A]">
@@ -477,6 +663,8 @@ export default function AdminConsole() {
             </div>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

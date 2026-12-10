@@ -7,9 +7,11 @@ import EmptyHint from './components/EmptyHint';
 import { isKnownMode } from './app/toolRegistry';
 import { isBusinessDeskVisible } from './app/modeRegistry';
 import { getApiEndpoint } from './config/domains';
-import { loadBizState, saveBizState, createQuotationFromNote, recordPurchaseBill } from './core/bizmitraStore';
+import { loadBizState, saveBizState, createQuotationFromNote, recordPurchaseBill, mergeBizStates } from './core/bizmitraStore';
 import BizMitraDesk from './components/BizMitraDesk';
 import OperatorUtilityFooter from './components/OperatorUtilityFooter';
+import AuthModal from './components/AuthModal';
+import { fetchMe, syncBizStateToCloud } from './utils/accountSync';
 import AadhaarTool from './components/AadhaarTool';
 import PhotoSignTool from './components/PhotoSignTool';
 import PvcPrintTool from './components/PvcPrintTool';
@@ -186,10 +188,10 @@ export default function App() {
   const [lang, setLang] = useState(() =>
     readPref('fm_lang', (globalThis.navigator?.language || '').toLowerCase().startsWith('hi') ? 'hi' : 'en')
   );
-  // Home-screen mode: '' = not chosen yet (original order), or 'cafe' | 'business' | 'both'.
+  // Home-screen mode: 'both' (default) | 'cafe' | 'business'.
   const [mode, setMode] = useState(() => {
-    const saved = readPref('fm_mode', '');
-    return isKnownMode(saved) ? saved : '';
+    const saved = readPref('fm_mode', 'both');
+    return isKnownMode(saved) ? saved : 'both';
   });
   const [workspaceId, setWorkspaceId] = useState(
     () => initialRoute.workspace || `ws-${Date.now().toString(36)}`
@@ -233,6 +235,14 @@ export default function App() {
   // AI reading is enabled by default for smooth daily adoption; users can toggle to Local-only mode anytime.
   const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_enabled', true));
   const [bizState, setBizState] = useState(() => loadBizState());
+  const bizStateRef = useRef(bizState);
+  bizStateRef.current = bizState;
+  const [authUser, setAuthUser] = useState(null);
+  const [authOpen, setAuthOpen] = useState(false);
+  const [bizLastSyncedAt, setBizLastSyncedAt] = useState(null);
+  const [bizSyncStatus, setBizSyncStatus] = useState('');
+  const bizSyncApplyingRef = useRef(false);
+  const bizSyncTimerRef = useRef(null);
   const [formFields, setFormFields] = useState(null);
   const [activePageMeta, setActivePageMeta] = useState(null);
   const [learnedSiteMap, setLearnedSiteMap] = useState({});
@@ -761,7 +771,49 @@ export default function App() {
   useEffect(() => writePref('fm_lang', lang), [lang]);
   useEffect(() => writePref('fm_mode', mode), [mode]);
   useEffect(() => writePref('fm_ai_enabled', aiEnabled), [aiEnabled]);
-  useEffect(() => saveBizState(bizState), [bizState]);
+  useEffect(() => {
+    saveBizState(bizState);
+    if (!authUser) return undefined;
+    if (bizSyncApplyingRef.current) {
+      bizSyncApplyingRef.current = false;
+      return undefined;
+    }
+    clearTimeout(bizSyncTimerRef.current);
+    bizSyncTimerRef.current = setTimeout(() => {
+      syncBizStateToCloud(bizStateRef.current, { isExtension })
+        .then((res) => {
+          if (res?.updatedAt) setBizLastSyncedAt(res.updatedAt);
+        })
+        .catch(() => {});
+    }, 1200);
+    return () => clearTimeout(bizSyncTimerRef.current);
+  }, [bizState, authUser, isExtension]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMe({ isExtension })
+      .then(({ user }) => {
+        if (!cancelled && user) setAuthUser(user);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [isExtension]);
+
+  useEffect(() => {
+    if (!authUser) return undefined;
+    let cancelled = false;
+    syncBizStateToCloud(bizStateRef.current, { isExtension })
+      .then((res) => {
+        if (cancelled || !res?.state) return;
+        const merged = mergeBizStates(res.state, bizStateRef.current);
+        bizSyncApplyingRef.current = true;
+        setBizState(merged);
+        setBizLastSyncedAt(res.updatedAt || Date.now());
+        setBizSyncStatus('');
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [authUser?.id, isExtension]);
   useEffect(() => writePref('fm_converter_mode', converterMode), [converterMode]);
   useEffect(() => writePref('fm_exam', examPreset), [examPreset]);
   useEffect(() => writePref('fm_custom_spec', customSpec), [customSpec]);
@@ -2637,6 +2689,8 @@ export default function App() {
         voiceSupported={voiceSupported}
         voiceListening={voiceListening}
         onVoiceToggle={handleVoiceToggle}
+        authUser={authUser}
+        onOpenAuth={() => setAuthOpen(true)}
       />
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
@@ -2711,6 +2765,9 @@ export default function App() {
             setRadarOpen={setRadarOpen}
             ledgerEntries={ledgerEntries}
             customDeadlines={customDeadlines}
+            lang={lang}
+            authUser={authUser}
+            onOpenAuth={() => setAuthOpen(true)}
               onAction={closeSheet}
             />
           )}
@@ -3078,6 +3135,37 @@ export default function App() {
         }}
         notice={proNotice}
         lang={lang}
+      />
+      <AuthModal
+        open={authOpen}
+        onClose={() => setAuthOpen(false)}
+        lang={lang}
+        user={authUser}
+        onUserChange={(nextUser) => {
+          setAuthUser(nextUser);
+          if (!nextUser) {
+            setBizLastSyncedAt(null);
+            setBizSyncStatus('');
+          }
+        }}
+        onSyncNow={async () => {
+          if (!authUser) return;
+          setBizSyncStatus(lang === 'hi' ? 'सिंक हो रहा है…' : 'Syncing…');
+          try {
+            const res = await syncBizStateToCloud(bizStateRef.current, { isExtension });
+            if (res?.state) {
+              bizSyncApplyingRef.current = true;
+              setBizState(res.state);
+              setBizLastSyncedAt(res.updatedAt || Date.now());
+              setBizSyncStatus(lang === 'hi' ? 'सिंक पूर्ण' : 'Synced');
+            }
+          } catch {
+            setBizSyncStatus(lang === 'hi' ? 'सिंक उपलब्ध नहीं' : 'Sync unavailable');
+          }
+        }}
+        syncStatus={bizSyncStatus}
+        lastSyncedAt={bizLastSyncedAt}
+        isExtension={isExtension}
       />
       <OperatorLedgerModal
         open={ledgerOpen}

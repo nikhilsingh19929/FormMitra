@@ -188,7 +188,6 @@ export default function WorkspaceTop({
   };
 
   const modeChoices = [
-    ['', ui('All', 'सभी')],
     ['cafe', t.modeCafe || 'Cyber cafe'],
     ['business', t.modeBusiness || 'Shop or business'],
     ['both', t.modeBoth || 'Both'],
@@ -596,7 +595,7 @@ function ToolSheet({ open, onClose, ids, byId, specs, activeTool, onSelect, ui, 
           {modeChoices && (
             <div className="mb-3 flex rounded-xl bg-slate-200/70 p-0.5">
               {modeChoices.map(([key, label]) => {
-                const on = (mode || '') === key;
+                const on = (mode || 'both') === key;
                 return (
                   <button
                     key={key || 'all'}

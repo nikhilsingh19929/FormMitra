@@ -1,5 +1,5 @@
 import React from 'react';
-import { Zap, Download, IndianRupee, CalendarClock, ChevronRight } from 'lucide-react';
+import { Zap, Download, IndianRupee, CalendarClock, ChevronRight, User } from 'lucide-react';
 import { ChromeLogoIcon, WhatsAppIcon } from './AppIcons';
 import { summarizeLedger } from '../utils/operatorLedger';
 
@@ -34,6 +34,9 @@ export default function OperatorUtilityFooter({
   ledgerEntries,
   customDeadlines,
   onAction = null,
+  lang = 'en',
+  authUser = null,
+  onOpenAuth = null,
 }) {
   const run = (fn) => (...args) => {
     onAction?.();
@@ -80,6 +83,19 @@ export default function OperatorUtilityFooter({
             onClick={run(shareOnWhatsApp)}
             icon={<WhatsAppIcon className="h-5 w-5" />}
             label={t.shareWhatsApp}
+          />
+        )}
+        {onOpenAuth && (
+          <Row
+            onClick={run(onOpenAuth)}
+            icon={<User className="h-[18px] w-[18px] text-[#007AFF]" />}
+            label={
+              authUser
+                ? (authUser.name || authUser.phone || authUser.email)
+                : (lang === 'hi' ? 'साइन इन / खाता' : 'Sign In / Sign Up')
+            }
+            badge={authUser ? (lang === 'hi' ? 'सिंक' : 'Synced') : (lang === 'hi' ? 'वैकल्पिक' : 'Optional')}
+            badgeClass={authUser ? 'bg-[#ECFDF5] text-[#047857]' : 'bg-slate-100 text-slate-600'}
           />
         )}
       </div>

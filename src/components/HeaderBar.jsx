@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PauseCircle, PlayCircle, Mic, Sparkles, RotateCcw } from 'lucide-react';
+import { PauseCircle, PlayCircle, Mic, Sparkles, RotateCcw, User } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
 import { haptic } from '../utils/haptics';
 
@@ -8,6 +8,7 @@ export default function HeaderBar({
   lang, setLang, t, onClearAll, aiEnabled,
   canPark = false, parkedList = [], onParkCurrent, onResumeParked,
   voiceSupported = false, voiceListening = false, onVoiceToggle = null,
+  authUser = null, onOpenAuth = null,
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 56 });
@@ -57,7 +58,7 @@ export default function HeaderBar({
             <RotateCcw className="h-4 w-4" />
             <span className="hidden text-[12px] font-bold min-[400px]:inline">{lang === 'hi' ? 'अगला' : 'Next'}</span>
           </button>
-          {(canPark || parkedList.length > 0 || (voiceSupported && onVoiceToggle)) && <button
+          {(canPark || parkedList.length > 0 || (voiceSupported && onVoiceToggle) || onOpenAuth) && <button
             ref={btnRef}
             type="button"
             onClick={toggle}
@@ -92,6 +93,16 @@ export default function HeaderBar({
             {voiceSupported && onVoiceToggle && (
               <button type="button" role="menuitem" onClick={run(onVoiceToggle)} aria-pressed={voiceListening} className={row}>
                 <Mic className={`h-4 w-4 shrink-0 ${voiceListening ? 'text-rose-600' : 'text-slate-500'}`} /><span>{voiceListening ? t.voiceListening : t.voiceBtn}</span>
+              </button>
+            )}
+            {onOpenAuth && (
+              <button type="button" role="menuitem" onClick={run(onOpenAuth)} className={row}>
+                <User className="h-4 w-4 shrink-0 text-[#007AFF]" />
+                <span className="truncate">
+                  {authUser
+                    ? (authUser.name || authUser.phone || authUser.email)
+                    : (lang === 'hi' ? 'साइन इन / खाता' : 'Sign In / Sign Up')}
+                </span>
               </button>
             )}
           </div>
