@@ -35,7 +35,7 @@ const BUILTIN_MODES = [
     workspaces: ['documents', 'autofill', 'biz_desk', 'operator_ledger', 'deadline_radar'],
     showBizDesk: true,
     allowDualMode: true,
-    toolOrder: [...TOOL_IDS],
+    toolOrder: orderForMode('both').primary,
   },
 ];
 

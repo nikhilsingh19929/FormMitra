@@ -44,10 +44,10 @@ export function toolsSurfacedIn(mode) {
  */
 export const MODES = Object.freeze(['cafe', 'business', 'both']);
 
-const DEFAULT_ORDER = Object.freeze(['note_excel', 'aadhaar', 'scanner', 'photo', 'pvc', 'pdf']);
+const DEFAULT_ORDER = Object.freeze(['note_excel', 'scanner', 'aadhaar', 'photo', 'pvc', 'pdf']);
 const MODE_ORDER = Object.freeze({
-  cafe: Object.freeze(['aadhaar', 'photo', 'pvc', 'pdf', 'scanner', 'note_excel']),
-  business: Object.freeze(['note_excel', 'pdf', 'scanner', 'aadhaar', 'photo', 'pvc']),
+  cafe: Object.freeze(['aadhaar', 'scanner', 'photo', 'pvc', 'pdf', 'note_excel']),
+  business: Object.freeze(['note_excel', 'scanner', 'pdf', 'aadhaar', 'photo', 'pvc']),
 });
 
 export function isKnownMode(mode) {

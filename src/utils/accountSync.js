@@ -2,7 +2,7 @@
  * Client helpers for optional User/Admin accounts and BizMitra cloud sync.
  * Guests stay 100% local; signed-in users merge and sync BizMitra workspaces across devices.
  */
-import { getApiEndpoint } from '../config/domains';
+import { getApiEndpoint } from '../config/domains.js';
 
 const AUTH_TOKEN_KEY = 'fm_auth_token';
 
@@ -49,6 +49,12 @@ export async function fetchMe(opts = {}) {
   const data = await postJson('/api/auth', { action: 'me' }, opts);
   if (!data?.user && getSavedAuthToken()) saveAuthToken('');
   return { user: data?.user || null, mongoConfigured: data?.mongoConfigured !== false };
+}
+
+export async function continueAccount({ identifier, password, name = '' }, opts = {}) {
+  const data = await postJson('/api/auth', { action: 'continue', identifier, password, name }, opts);
+  if (data?.token) saveAuthToken(data.token);
+  return data.user;
 }
 
 export async function loginAccount({ identifier, password }, opts = {}) {

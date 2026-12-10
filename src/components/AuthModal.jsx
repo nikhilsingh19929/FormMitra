@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { SheetFrame } from './BottomSheet';
 import { X, User, RefreshCw, LogOut, ShieldCheck } from 'lucide-react';
-import { loginAccount, logoutAccount, signupAccount } from '../utils/accountSync';
+import { continueAccount, logoutAccount } from '../utils/accountSync';
 
 export default function AuthModal({
   open,
@@ -37,10 +37,7 @@ export default function AuthModal({
     setBusy(true);
     setError('');
     try {
-      const nextUser =
-        tab === 'signup'
-          ? await signupAccount({ identifier: identifier.trim(), password, name: name.trim() }, { isExtension })
-          : await loginAccount({ identifier: identifier.trim(), password }, { isExtension });
+      const nextUser = await continueAccount({ identifier: identifier.trim(), password, name: name.trim() }, { isExtension });
       onUserChange?.(nextUser);
       setPassword('');
     } catch (err) {

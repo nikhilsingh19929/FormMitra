@@ -136,6 +136,18 @@ function hasValidAdminSecret(headers = {}, body = {}, env = process.env) {
   return safeEqualText(provided, expected);
 }
 
+async function completePasswordLogin(users, doc, password, env, headers, isProd) {
+  if (!doc || !verifyPassword(password, doc.passwordHash)) {
+    return { status: 401, headers, json: { error: 'Incorrect phone/email or password.' } };
+  }
+  const now = Date.now();
+  await users.updateOne({ _id: doc._id }, { $set: { lastLoginAt: now } });
+  const user = toPublicUser({ ...doc, lastLoginAt: now });
+  const token = signSessionToken(user, env);
+  headers['Set-Cookie'] = formatCookie(SESSION_COOKIE_NAME, token, { maxAgeSeconds: SESSION_TTL_SECONDS, isProd });
+  return { status: 200, headers, json: { ok: true, user, token } };
+}
+
 export async function handleAuth(
   { method, origin, headers: reqHeaders = {}, body = {} },
   env = process.env,
@@ -179,7 +191,8 @@ export async function handleAuth(
   const db = await getMongoDb(env, deps);
   const users = db.collection('users');
 
-  if (action === 'signup') {
+  const automatic = action === 'continue';
+  if (action === 'signup' || automatic) {
     const parsedId = normalizeIdentifier(body?.identifier);
     if (!parsedId) {
       return { status: 400, headers, json: { error: 'Enter a valid 10-digit mobile number or email address.' } };
@@ -190,14 +203,15 @@ export async function handleAuth(
     }
     const existing = await users.findOne({ identifier: parsedId.identifier });
     if (existing) {
+      if (automatic) return completePasswordLogin(users, existing, password, env, headers, isProd);
       return { status: 409, headers, json: { error: 'An account with this phone or email already exists.' } };
     }
     const name = String(body?.name || '').trim().slice(0, 80);
-    const adminRequested = Boolean(String(body?.adminSecret || '').trim());
+    const adminRequested = !automatic && Boolean(String(body?.adminSecret || '').trim());
     if (adminRequested && !hasValidAdminSecret(reqHeaders, body, env)) {
       return { status: 403, headers, json: { error: 'Invalid admin secret.' } };
     }
-    const role = adminRequested || isSeededAdminIdentifier(parsedId, env) ? 'admin' : 'user';
+    const role = !automatic && (adminRequested || isSeededAdminIdentifier(parsedId, env)) ? 'admin' : 'user';
     const now = Date.now();
     const doc = {
       _id: `usr-${randomBytes(12).toString('hex')}`,
@@ -210,7 +224,14 @@ export async function handleAuth(
       createdAt: now,
       lastLoginAt: now,
     };
-    await users.insertOne(doc);
+    try {
+      await users.insertOne(doc);
+    } catch (error) {
+      // The unique identifier index may be claimed by another request after lookup.
+      if (!automatic || error?.code !== 11000) throw error;
+      const winner = await users.findOne({ identifier: parsedId.identifier });
+      return completePasswordLogin(users, winner, password, env, headers, isProd);
+    }
     const user = toPublicUser(doc);
     const token = signSessionToken(user, env);
     headers['Set-Cookie'] = formatCookie(SESSION_COOKIE_NAME, token, { maxAgeSeconds: SESSION_TTL_SECONDS, isProd });
@@ -224,15 +245,7 @@ export async function handleAuth(
     }
     const password = String(body?.password || '');
     const doc = await users.findOne({ identifier: parsedId.identifier });
-    if (!doc || !verifyPassword(password, doc.passwordHash)) {
-      return { status: 401, headers, json: { error: 'Incorrect phone/email or password.' } };
-    }
-    const now = Date.now();
-    await users.updateOne({ _id: doc._id }, { $set: { lastLoginAt: now } });
-    const user = toPublicUser({ ...doc, lastLoginAt: now });
-    const token = signSessionToken(user, env);
-    headers['Set-Cookie'] = formatCookie(SESSION_COOKIE_NAME, token, { maxAgeSeconds: SESSION_TTL_SECONDS, isProd });
-    return { status: 200, headers, json: { ok: true, user, token } };
+    return completePasswordLogin(users, doc, password, env, headers, isProd);
   }
 
   if (action === 'list_users' || action === 'set_role') {
