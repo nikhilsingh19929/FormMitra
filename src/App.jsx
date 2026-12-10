@@ -9,6 +9,8 @@ import { isBusinessDeskVisible } from './app/modeRegistry';
 import { getApiEndpoint } from './config/domains';
 import { loadBizState, saveBizState, createQuotationFromNote, recordPurchaseBill, mergeBizStates } from './core/bizmitraStore';
 import BizMitraDesk from './components/BizMitraDesk';
+import BusinessDocumentWorkspace from './components/BusinessDocumentWorkspace';
+import { businessCopy } from './core/businessCopy';
 import OperatorUtilityFooter from './components/OperatorUtilityFooter';
 import AuthModal from './components/AuthModal';
 import { fetchMe, syncBizStateToCloud } from './utils/accountSync';
@@ -234,7 +236,12 @@ export default function App() {
 
   // AI reading is enabled by default for smooth daily adoption; users can toggle to Local-only mode anytime.
   const [aiEnabled, setAiEnabled] = useState(() => readPref('fm_ai_enabled', true));
-  const [bizState, setBizState] = useState(() => loadBizState());
+  const [bizState, setBizState] = useState(() => {
+    const saved = loadBizState();
+    if (!saved.businessProfile.businessType && readPref('fm_mode', '') === 'cafe') saved.businessProfile.businessType = 'cafe';
+    return saved;
+  });
+  const toolMode = bizState.businessProfile.businessType === 'cafe' ? 'cafe' : 'business';
   const bizStateRef = useRef(bizState);
   bizStateRef.current = bizState;
   const [authUser, setAuthUser] = useState(null);
@@ -2748,8 +2755,7 @@ export default function App() {
           onCropFile={(fid) => handleOpenAadhaarCrop(fid)}
           onOpenCamera={openCamera}
           isBusy={job.active}
-          mode={mode}
-          onChangeMode={setMode}
+          mode={toolMode}
           sheetExtras={(closeSheet) => (
             <OperatorUtilityFooter
             t={t}
@@ -3028,6 +3034,10 @@ export default function App() {
             onToggleAi={(next) => setAiEnabled(Boolean(next))}
             mode={converterMode}
             setMode={setConverterMode}
+            renderBusinessWorkspace={scan => <BusinessDocumentWorkspace state={bizState} setState={setBizState} scan={scan} lang={lang} t={t} onFiles={async files => {
+              await handleClearAll();
+              intakeFiles(files, { targetTool: 'note_excel', source: 'business' });
+            }} />}
             precomputedByEntryId={precomputedNoteByEntry}
             savedEditsByDocKey={noteEditsByDocKey}
             onSaveAsQuotation={(payload) => {
@@ -3052,9 +3062,10 @@ export default function App() {
           </div>
         )}
 
-        {isBusinessDeskVisible(mode) && (
+        {activeTool === 'note_excel' && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3">
+          <summary className="text-xs font-bold cursor-pointer">{businessCopy('Business Operations', lang)}</summary>
           <BizMitraDesk state={bizState} setState={setBizState} lang={lang} />
-        )}
+        </details>}
 
       </main>
 

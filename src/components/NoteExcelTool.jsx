@@ -1,3 +1,4 @@
+import { LABELS } from '../utils/noteMeta.js';
 import React, { useState, useEffect, useRef } from 'react';
 import { ResultSheet } from './BottomSheet';
 import {
@@ -63,7 +64,10 @@ export default function NoteExcelTool({
   precomputedByEntryId = {},
   onSaveAsQuotation = null,
   onSaveAsPurchaseBill = null,
+  renderBusinessWorkspace = null,
 }) {
+  const [businessView, setBusinessView] = useState('documents');
+  const businessSourceRef = useRef(null);
   const [quoteSavedFlash, setQuoteSavedFlash] = useState(false);
   const [purchaseSavedFlash, setPurchaseSavedFlash] = useState(false);
   const [localMode, setLocalMode] = useState(mode || 'excel');
@@ -112,6 +116,7 @@ export default function NoteExcelTool({
 
   const applyExtractedAndEdits = (raw, currentDocKey, overrideEdits = null) => {
     rawResultRef.current = raw;
+    businessSourceRef.current = { key: currentDocKey, files: supportedEntries.map(e => e.contentHash || e.id).join('|') };
     // A letter (NOC, application...) is text, not a quotation: show it in the Word view.
     if (raw.kind === 'letter' && activeMode !== 'word') updateMode('word');
     const savedEdit = overrideEdits || savedEditsByDocKey[currentDocKey] || null;
@@ -370,11 +375,12 @@ export default function NoteExcelTool({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          {renderBusinessWorkspace && <button type="button" onClick={() => {setBusinessView('documents');updateMode('excel');}} aria-pressed={businessView === 'documents' && activeMode === 'excel'} className={`px-2.5 py-1 rounded-lg border border-[#C4B5FD] text-[11px] font-extrabold cursor-pointer ${businessView === 'documents' && activeMode === 'excel' ? 'bg-[#2563EB] text-white' : 'bg-white text-[#334155]'}`}>{LABELS[lang]?.sheet || LABELS.en.sheet}</button>}
           {/* Separated Word vs Excel mode switcher (Word default & first) */}
           <div className="inline-flex rounded-xl bg-white border border-[#C4B5FD] p-0.5">
             <button
               type="button"
-              onClick={() => updateMode('word')}
+              onClick={() => {setBusinessView('converter'); updateMode('word');}}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
                 activeMode === 'word' ? 'bg-[#2563EB] text-white' : 'text-[#334155]'
               }`}
@@ -383,9 +389,9 @@ export default function NoteExcelTool({
             </button>
             <button
               type="button"
-              onClick={() => updateMode('excel')}
+              onClick={() => {setBusinessView('converter'); updateMode('excel');}}
               className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
-                activeMode === 'excel' ? 'bg-[#059669] text-white' : 'text-[#334155]'
+                activeMode === 'excel' && (!renderBusinessWorkspace || businessView === 'converter') ? 'bg-[#059669] text-white' : 'text-[#334155]'
               }`}
             >
               {t.modeExcelBtn || 'Excel Table'}
@@ -495,7 +501,12 @@ export default function NoteExcelTool({
           </div>
         )}
 
-        {!supportedEntries.length ? (
+        {renderBusinessWorkspace && businessView === 'documents' && activeMode === 'excel' && renderBusinessWorkspace({
+          sourceDocKey: docKey, title: localized.header.title, rows: localized.rows, writtenTotal: parsedFooter.grandTotal,
+          pagePreviews, previewUrl: activePreviewUrl, busy: Boolean(busyMsg),
+          ready: Boolean(docKey && !busyMsg && businessSourceRef.current?.key === docKey && businessSourceRef.current?.files === supportedEntries.map(e => e.contentHash || e.id).join('|'))
+        })}
+        {(!renderBusinessWorkspace || businessView === 'converter' || activeMode === 'word') && (!supportedEntries.length ? (
           <div className="py-8 text-center text-xs font-medium text-[#64748B] space-y-1.5">
             <FileSpreadsheet className="w-7 h-7 text-slate-400 mx-auto" />
             <p>{t.noteEmptyHint}</p>
@@ -885,7 +896,7 @@ export default function NoteExcelTool({
               )}
             </div>
           </div></ResultSheet>
-        )}
+        ))}
       </div>
     </div>
   );

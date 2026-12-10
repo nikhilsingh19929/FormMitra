@@ -9,6 +9,9 @@ export function createEmptyBizState() {
   return {
     version: 1,
     businessProfile: {
+      businessType: '',
+      workType: '',
+      terms: '',
       name: '',
       phone: '',
       upiId: '',
@@ -16,6 +19,8 @@ export function createEmptyBizState() {
       invoicePrefix: 'INV',
       quotePrefix: 'QT',
     },
+    businessDrafts: [],
+    businessPayments: [],
     parties: [],
     items: [],
     quotations: [],
@@ -38,7 +43,7 @@ function safeStorage() {
   }
 }
 
-const BIZ_COLLECTIONS = ['parties', 'items', 'quotations', 'projects', 'invoices', 'purchaseBills', 'khataEvents', 'stockMovements'];
+const BIZ_COLLECTIONS = ['businessDrafts', 'businessPayments', 'parties', 'items', 'quotations', 'projects', 'invoices', 'purchaseBills', 'khataEvents', 'stockMovements'];
 const RECOVERY_STORAGE_KEY = `${BIZMITRA_STORAGE_KEY}:recovery`;
 const NUMERIC_FIELDS = ['qty', 'rate', 'amount', 'purchaseRate', 'sellingRate', 'stockQty', 'lowStockThreshold', 'gstRate', 'subtotal', 'taxTotal', 'total', 'paidAmount', 'quotedTotal', 'invoicePaymentsTotal', 'cgst', 'sgst', 'igst', 'deltaQty', 'unitRate', 'timestamp', 'createdAt', 'updatedAt'];
 const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,6 +81,10 @@ function normalizeBizState(raw) {
   }
   result.businessProfile = { ...empty.businessProfile, ...raw.businessProfile };
   for (const key of BIZ_COLLECTIONS) result[key] = Object.hasOwn(raw, key) ? records(raw[key]) : [];
+  for (const draft of result.businessDrafts) {
+    if (!isRecord(draft.payload) || !Array.isArray(draft.payload.rows) || !draft.payload.rows.every(isRecord)
+      || !['quotation', 'invoice'].includes(draft.payload.kind)) invalid();
+  }
   for (const key of ['nextQuoteSeq', 'nextInvoiceSeq', 'nextPurchaseSeq']) {
     if (raw[key] != null && (!Number.isSafeInteger(Number(raw[key])) || Number(raw[key]) < 1)) invalid();
     result[key] = Number(raw[key] || 1);
@@ -465,7 +474,7 @@ export function computePartyBalances(state) {
   return { byParty, rows, totalReceivable, totalPayable };
 }
 
-export function createInvoiceFromQuotation(state, quotationId, { gstRate = null, taxType = null, postToKhata = true } = {}) {
+export function createInvoiceFromQuotation(state, quotationId, { gstRate = null, taxType = null, postToKhata = true, postInventory = true } = {}) {
   const qt = state.quotations.find((q) => q.id === quotationId);
   if (!qt) return { state, invoice: null };
   const existing = state.invoices.find(inv => inv.quotationId === qt.id || (inv.id === qt.invoiceId && !inv.quotationId));
@@ -522,7 +531,7 @@ export function createInvoiceFromQuotation(state, quotationId, { gstRate = null,
     });
   }
   // Product lines use the same unique matching as purchase intake; service lines stay untouched.
-  for (const line of invoice.items) {
+  for (const line of postInventory ? invoice.items : []) {
     const item = matchInventoryLine(nextState, line);
     if (!item || cleanNum(line.qty) <= 0) continue;
     nextState = recordStockMovement(nextState, {
@@ -1043,12 +1052,16 @@ function snapshotFor(id, collection, local, incoming) {
 
 function invoiceCollections(state, invoice) {
   const voided = new Set(state.khataEvents.filter(ev => ev.kind === 'void').map(ev => ev.voidOfId));
+  const eventIds = new Set(state.khataEvents.map(ev => ev.id));
+  const anonymousPayments = (state.businessPayments || []).reduce((sum, ev) =>
+    !eventIds.has(ev.id) && !voided.has(ev.id) && (ev.documentId === invoice.id || (invoice.quotationId && ev.quotationId === invoice.quotationId)) ? sum + cleanNum(ev.amount) : sum, 0);
   return state.khataEvents.reduce((sum, ev) => {
     if (ev.kind !== 'payment_in' || voided.has(ev.id)) return sum;
     const matches = (ev.refType === 'invoice_payment' && ev.refId === invoice.id) ||
-      (invoice.projectId && ev.refType === 'project_advance' && ev.refId === invoice.projectId);
+      (invoice.projectId && ev.refType === 'project_advance' && ev.refId === invoice.projectId) ||
+      (invoice.quotationId && ev.refType === 'business_quote_payment' && ev.refId === invoice.quotationId);
     return matches ? sum + cleanNum(ev.amount) : sum;
-  }, 0);
+  }, anonymousPayments);
 }
 
 // Derived bookkeeping metadata is stored behind the existing project summary.
@@ -1093,6 +1106,8 @@ export function mergeBizStates(localState, rawBackupOrState) {
       ...a.businessProfile,
       ...Object.fromEntries(Object.entries(b.businessProfile || {}).filter(([, v]) => Boolean(String(v || '').trim()))),
     },
+    businessDrafts: mergeByIdLatest(a.businessDrafts, b.businessDrafts),
+    businessPayments: mergeAppendOnlyById(a.businessPayments, b.businessPayments),
     parties: mergeByIdLatest(a.parties, b.parties),
     items: mergeByIdLatest(a.items, b.items),
     quotations: mergeByIdLatest(a.quotations, b.quotations),
@@ -1105,6 +1120,7 @@ export function mergeBizStates(localState, rawBackupOrState) {
     nextInvoiceSeq: Math.max(cleanNum(a.nextInvoiceSeq) || 1, cleanNum(b.nextInvoiceSeq) || 1),
     nextPurchaseSeq: Math.max(cleanNum(a.nextPurchaseSeq) || 1, cleanNum(b.nextPurchaseSeq) || 1),
   };
+  merged.businessDrafts = merged.businessDrafts.filter(draft => !merged.quotations.some(quote => quote.id === `quote-${draft.id}`));
   // Add only movements missing from the selected snapshot, keeping repeated imports idempotent.
   merged.items = merged.items.map(item => {
     const snapshot = snapshotFor(item.id, 'items', a, b);

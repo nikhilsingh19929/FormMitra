@@ -96,12 +96,12 @@ test('legacy explicit login and signup keep their existing behavior', async () =
   assert.equal((await request(db, { action: 'signup', identifier: 'another@example.test', password: 'secret123' })).status, 200);
 });
 
-test('Document Scan is second in every built-in mode without losing tools or changing the first tool', () => {
+test('Document Scan is second in every built-in mode with common tools first and all deep links preserved', () => {
   for (const mode of ['cafe', 'business', 'both', '', 'unknown', undefined]) {
-    const { primary, more } = orderForMode(mode);
+    const { primary, more, hidden = [] } = orderForMode(mode);
     assert.equal(primary[1], 'scanner', String(mode));
-    assert.equal(primary[0], mode === 'cafe' ? 'aadhaar' : 'note_excel');
-    assert.deepEqual([...primary, ...more].sort(), [...TOOL_IDS].sort());
+    assert.deepEqual(primary.slice(0,3), ['note_excel','scanner','aadhaar']);
+    assert.deepEqual([...primary, ...more, ...hidden].sort(), [...TOOL_IDS].sort());
   }
   for (const mode of ['cafe', 'business', 'both']) assert.equal(getModeConfig(mode).toolOrder[1], 'scanner');
 });

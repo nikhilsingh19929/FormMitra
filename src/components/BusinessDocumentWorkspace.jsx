@@ -1,0 +1,237 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, Share2, Plus, Trash2, Eye, Settings2 } from 'lucide-react';
+import { LABELS } from '../utils/noteMeta.js';
+import { getModeConfig } from '../app/modeRegistry.js';
+import { businessCopy } from '../core/businessCopy.js';
+import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
+  saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
+  getBusinessPayments, businessDocumentSummary, businessDocumentPayload } from '../core/businessDocuments.js';
+
+const input = 'w-full min-w-0 px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-sm font-semibold text-[#0F172A]';
+const button = 'min-h-[40px] px-3 py-2 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#334155] cursor-pointer disabled:opacity-40';
+const primary = 'min-h-[44px] px-4 py-2.5 rounded-xl bg-[#007AFF] text-white text-sm font-bold cursor-pointer disabled:opacity-40';
+const cash = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
+export default function BusinessDocumentWorkspace({ state, setState, scan = {}, lang = 'en', t, onFiles }) {
+  const c = key => businessCopy(key, lang), L = LABELS[lang] || LABELS.en;
+  const [draft, setDraft] = useState(null), [kind, setKind] = useState('quotation');
+  const [selected, setSelected] = useState(null), [errors, setErrors] = useState([]);
+  const [amount, setAmount] = useState(''), [paymentMode, setPaymentMode] = useState('cash');
+  const [working, setWorking] = useState(false);
+  const [preview, setPreview] = useState('');
+  const [profileOpen, setProfileOpen] = useState(!state.businessProfile.name);
+  const filesRef = useRef(null), cameraRef = useRef(null), sourceRef = useRef('');
+  const fingerprint = scan.ready ? `${scan.sourceDocKey}:${JSON.stringify(scan.rows)}` : '';
+  useEffect(() => {
+    if (!fingerprint || fingerprint === sourceRef.current) return;
+    const first = !sourceRef.current;
+    sourceRef.current = fingerprint;
+    const saved = first && (state.businessDrafts || []).find(row => row.payload.sourceDocKey === scan.sourceDocKey);
+    if (first && !saved) {
+      const existing = state.invoices.find(row => row.workflow === 'simple' && row.sourceDocKey === scan.sourceDocKey)
+        || state.quotations.find(row => row.workflow === 'simple' && row.sourceDocKey === scan.sourceDocKey);
+      if (existing) {
+        setSelected(existing.quotationId ? {kind:'invoice',id:existing.id} : {quotationId:existing.id});
+        setDraft(null); setErrors([]); return;
+      }
+    }
+    if (saved) setKind(saved.payload.kind);
+    setDraft(saved ? { ...saved.payload, reviewed: false, rows: saved.payload.rows.map((row, i) => ({ ...row, cropUrl: scan.rows[i]?.cropUrl || '' })) }
+      : createBusinessDraft(scan, state.businessProfile, kind));
+    setSelected(null); setErrors([]);
+  }, [fingerprint]);
+  useEffect(() => {
+    if (!scan.sourceDocKey && sourceRef.current && !scan.busy) {
+      sourceRef.current = ''; setDraft(null); setSelected(null); setPreview('');
+    }
+  }, [scan.sourceDocKey, scan.busy]);
+  useEffect(() => {
+    if (draft?.rows.length) setState(previous => upsertBusinessDraft(previous, draft));
+  }, [draft]);
+
+  const profile = state.businessProfile;
+  const selectedRef = selected?.quotationId
+    ? (() => { const invoice = state.invoices.find(row => row.quotationId === selected.quotationId);
+      return invoice ? { kind: 'invoice', id: invoice.id } : { kind: 'quotation', id: selected.quotationId }; })()
+    : selected;
+  const document = selectedRef ? findBusinessDocument(state, selectedRef) : null;
+  const summary = document ? businessDocumentSummary(state, selectedRef) : null;
+  const payments = document ? getBusinessPayments(state, selectedRef) : [];
+  const checked = draft ? checkBusinessDraft(draft) : null;
+  const update = patch => { setDraft(previous => ({ ...previous, ...patch, reviewed: false })); setErrors([]); };
+  const setProfile = (key, value) => setState(previous => ({ ...previous,
+    businessProfile: { ...previous.businessProfile, [key]: value.slice(0, key === 'terms' ? 1500 : 160) } }));
+  const editRow = (index, key, value) => {
+    update({ rows: draft.rows.map((row, i) => i !== index ? row : { ...row, [key]: value,
+      ...(['qty', 'rate'].includes(key) ? { amount: '', rateMax: '' } : {}) }) });
+  };
+  const save = () => {
+    if (scan.busy || (scan.sourceDocKey && !scan.ready)) return;
+    const result = saveBusinessDocument(state, { ...draft, kind });
+    setErrors(result.errors);
+    if (!result.document) {
+      const issue = result.errors.find(row => row.row != null);
+      if (issue) globalThis.document.getElementById(`business-${issue.row}-${issue.field}`)?.focus();
+      return;
+    }
+    setState(previous => saveBusinessDocument(previous, { ...draft, kind }).state);
+    setSelected({ quotationId: `quote-${draft.id}` }); setDraft(null); setAmount('');
+  };
+  const addPayment = event => {
+    event.preventDefault();
+    const payment = { id: businessId(), amount, mode: paymentMode, confirmed: true };
+    const result = recordBusinessPayment(state, selectedRef, payment);
+    setErrors(result.errors);
+    if (result.errors.length) return;
+    setState(previous => recordBusinessPayment(previous, selectedRef, payment).state);
+    setAmount('');
+  };
+  const download = (blob, filename) => {
+    const url = URL.createObjectURL(blob), anchor = globalThis.document.createElement('a');
+    anchor.href = url; anchor.download = filename; anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+  };
+  const exportPdf = async (share = false, paymentId = '') => {
+    setWorking(true); setErrors([]);
+    try {
+      const { exportTableToPdf } = await import('../utils/tableExport.js');
+      const payload = businessDocumentPayload(state, selectedRef, { paymentId, lang });
+      const { blob } = await exportTableToPdf(payload);
+      const filename = `${paymentId || document.invoiceNo || document.quoteNo}.pdf`.replace(/[^\w.\-]/g, '_');
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      if (share && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
+      else download(blob, filename);
+    } catch (error) {
+      if (error.name !== 'AbortError') setErrors([{ code: 'export' }]);
+    } finally { setWorking(false); }
+  };
+  const whatsApp = () => {
+    const payload = businessDocumentPayload(state, selectedRef, { lang });
+    const body = [payload.header.title, ...payload.docBlocks.map(block => block.type === 'table'
+      ? block.rows.map(row => row.join(' | ')).join('\n') : block.text)].filter(Boolean).join('\n');
+    window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
+  };
+  const receiveFiles = event => {
+    const files = Array.from(event.target.files || []); event.target.value = '';
+    if (!files.length) return;
+    setDraft(null); setSelected(null); setErrors([]); sourceRef.current = '';
+    onFiles?.(files);
+  };
+  const history = [...state.invoices.map(row => ({ kind: 'invoice', row })),
+    ...state.quotations.filter(row => !state.invoices.some(invoice => invoice.quotationId === row.id)).map(row => ({ kind: 'quotation', row }))]
+    .sort((a, b) => b.row.createdAt - a.row.createdAt);
+
+  return <section className="space-y-3" data-testid="business-document-workspace">
+    <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={profileOpen} onToggle={event => setProfileOpen(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs font-bold text-[#007AFF] flex items-center gap-1.5"><Settings2 className="w-4 h-4" />{c('Business / Shop Name')}</summary>
+      <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="text-xs font-bold">{c('Business / Shop Name')}<input className={input} aria-label={c('Business / Shop Name')} value={profile.name} onChange={e => setProfile('name', e.target.value)} /></label>
+        <label className="text-xs font-bold">{c('Business Operations')}<select className={input} aria-label={c('Business Operations')} value={profile.businessType || ''} onChange={e => setProfile('businessType', e.target.value)}>
+          <option value="">{c('Business Operations')}</option>
+          {['cafe', 'business'].map(id => <option value={id} key={id}>{getModeConfig(id)[lang === 'hi' ? 'labelHi' : 'labelEn']}</option>)}
+        </select></label>
+        <label className="text-xs font-bold">{c('Main item / scope')}<input className={input} aria-label={c('Main item / scope')} value={profile.workType || ''} onChange={e => setProfile('workType', e.target.value)} /></label>
+        <label className="text-xs font-bold">{c('Phone')}<input className={input} aria-label={c('Phone')} value={profile.phone} onChange={e => setProfile('phone', e.target.value)} /></label>
+        <label className="text-xs font-bold">{c('UPI ID (for reminders)')}<input className={input} value={profile.upiId} onChange={e => setProfile('upiId', e.target.value)} /></label>
+        <label className="text-xs font-bold">{c('GSTIN (optional)')}<input className={input} value={profile.gstin} onChange={e => setProfile('gstin', e.target.value.toUpperCase())} /></label>
+        <label className="text-xs font-bold sm:col-span-2">{c('Note (optional)')}<textarea className={input} value={profile.terms || ''} onChange={e => setProfile('terms', e.target.value)} /></label>
+      </div>
+    </details>
+
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
+        {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); if (draft) update({ kind: value }); }}
+          aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
+          {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
+      </div>
+      <button className={button} type="button" onClick={() => cameraRef.current?.click()}>{t.quickCameraBtn}</button>
+      <button className={button} type="button" onClick={() => filesRef.current?.click()}>{t.quickUploadBtn}</button>
+      <input ref={filesRef} type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={receiveFiles} />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={receiveFiles} />
+    </div>
+
+    {errors.length > 0 && <div role="alert" className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 text-xs font-semibold text-[#92400E]">
+      {errors.some(issue => issue.code === 'payment') ? `${c('Amount ₹')} · ${c('Due')}: ${cash(summary?.balance)}` : errors.some(issue => issue.code === 'review') ? c('Confirm & Save Entry') : t.lowQualitySub}
+      <div className="flex flex-wrap gap-2 mt-1">{errors.filter(issue => issue.row != null).map((issue, i) => <button type="button" key={i}
+        onClick={() => globalThis.document.getElementById(`business-${issue.row}-${issue.field}`)?.focus()} className="underline">
+        {issue.row + 1} · {issue.field === 'qty' ? L.qty : issue.field === 'rate' ? L.rate : issue.field === 'item' ? L.item : L.amount}
+      </button>)}</div>
+    </div>}
+
+    {draft && !document && <div className="rounded-2xl border border-[#E4E8EC] bg-white p-3 space-y-3" data-testid="business-draft">
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <label className="text-xs font-bold">{c('Work / Quote title')}<input className={input} value={draft.title} onChange={e => update({ title: e.target.value })} /></label>
+        <label className="text-xs font-bold">{c('Customer name')}<input className={input} aria-label={c('Customer name')} value={draft.partyName} onChange={e => update({ partyName: e.target.value })} /></label>
+        <label className="text-xs font-bold">{c('Phone')}<input className={input} value={draft.phone} onChange={e => update({ phone: e.target.value })} /></label>
+      </div>
+      {draft.rows.map((row, index) => <div key={row.id || index} className="rounded-2xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2" data-testid="business-line">
+        <div className="flex items-center gap-2"><span className="text-xs font-bold">{index + 1}</span>
+          <input id={`business-${index}-item`} className={input} aria-label={`${L.item} ${index + 1}`} value={row.item} onChange={e => editRow(index,'item',e.target.value)} />
+          <button className="p-2 text-slate-500 cursor-pointer" type="button" aria-label={c('Details')} onClick={() => setPreview(row.cropUrl || scan.pagePreviews?.[row.page] || scan.previewUrl || '')}><Eye className="w-4 h-4" /></button>
+          <button className="p-2 text-slate-500 cursor-pointer" type="button" aria-label={`Remove row ${index + 1}`} onClick={() => update({ rows: draft.rows.filter((_,i) => i !== index) })}><Trash2 className="w-4 h-4" /></button>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <input className={input} aria-label={`${L.size} ${index + 1}`} placeholder={L.size} value={row.measure} onChange={e => editRow(index,'measure',e.target.value)} />
+          <input className={input} aria-label={`${L.unit} ${index + 1}`} placeholder={L.unit} value={row.unit} onChange={e => editRow(index,'unit',e.target.value)} />
+        </div>
+        <div className="flex gap-2 text-xs">
+          {['quantity','fixed'].map(value => <button key={value} className={`${button} ${row.pricingMode === value ? 'border-[#007AFF] text-[#007AFF]' : ''}`} type="button" onClick={() => editRow(index,'pricingMode',value)}>{value === 'fixed' ? L.amount : `${L.qty} × ${L.rate}`}</button>)}
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {row.pricingMode !== 'fixed' && <><label className="text-[11px] font-bold">{L.qty}<input id={`business-${index}-qty`} className={input} inputMode="decimal" aria-label={`${L.qty} ${index+1}`} value={row.qty} onChange={e => editRow(index,'qty',e.target.value)} /></label>
+            <label className="text-[11px] font-bold">{L.rate}<input id={`business-${index}-rate`} className={input} inputMode="decimal" aria-label={`${L.rate} ${index+1}`} value={row.rate} onChange={e => editRow(index,'rate',e.target.value)} /></label></>}
+          <label className="text-[11px] font-bold">{L.amount}<input id={`business-${index}-amount`} className={input} inputMode="decimal" aria-label={`${L.amount} ${index+1}`}
+            value={row.pricingMode === 'fixed' ? row.amount : checked.items[index]?.amount ?? ''} readOnly={row.pricingMode !== 'fixed'} onChange={e => editRow(index,'amount',e.target.value)} /></label>
+        </div>
+        {checked.errors.some(issue => issue.row === index) && <p className="text-xs font-bold text-[#92400E]">{t.lowQualitySub}</p>}
+      </div>)}
+      {preview && <img src={preview} alt={c('Details')} className="max-h-80 w-full object-contain rounded-xl border border-[#E2E8F0]" />}
+      <button className={button} type="button" onClick={() => update({ rows: [...draft.rows, { id: businessId(), item: '', measure:'', unit:'', qty:'', rate:'', amount:'', pricingMode:'quantity' }] })}><Plus className="w-3.5 h-3.5 inline mr-1" />{c('Add Row')}</button>
+      <details className="rounded-xl border border-[#E2E8F0] p-3">
+        <summary className="text-xs font-bold cursor-pointer">{c('Details')}</summary>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+          <label className="text-xs font-bold">{`${L.subtotal} − ${L.amount}`}<input className={input} inputMode="decimal" value={draft.discount} onChange={e => update({ discount:e.target.value })} /></label>
+          <label className="text-xs font-bold">GST<input className={input} inputMode="decimal" value={draft.gstRate} onChange={e => update({ gstRate:e.target.value })} /></label>
+          <select className={input} value={draft.taxType} onChange={e => update({ taxType:e.target.value })}><option value="none">0%</option><option value="cgst_sgst">CGST+SGST</option><option value="igst">IGST</option></select>
+          <textarea className={input} aria-label={c('Note (optional)')} placeholder={c('Note (optional)')} value={draft.notes} onChange={e => update({ notes:e.target.value })} />
+        </div>
+      </details>
+      <div className="flex justify-between gap-3 text-lg font-bold"><span>{c('Grand Total')}</span><span>{cash(checked.total)}</span></div>
+      {businessNumber(draft.writtenTotal) != null && Math.abs(businessNumber(draft.writtenTotal)-checked.total)>0.01 && <div className="rounded-xl bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
+        {`Grand total (${draft.writtenTotal}) does not match row sum (${checked.total}). Check flagged rows below.`}
+        <label className="flex gap-2 mt-2 font-bold"><input type="checkbox" checked={draft.totalConfirmed} onChange={e => update({ totalConfirmed:e.target.checked })} />{c('Grand Total')} {cash(checked.total)}</label>
+      </div>}
+      <label className="flex gap-2 text-xs font-bold"><input type="checkbox" checked={draft.reviewed} onChange={e => setDraft(previous => ({ ...previous, reviewed:e.target.checked }))} />{c('Confirm & Save Entry')}</label>
+      <button className={`${primary} w-full`} type="button" disabled={Boolean(scan.busy || (scan.sourceDocKey && !scan.ready))} onClick={save}>{kind === 'quotation' ? c('Save as Business Quotation') : c('Make Invoice')}</button>
+    </div>}
+
+    {document && <div className="rounded-2xl border border-[#E4E8EC] bg-white p-3 space-y-3" data-testid="business-document">
+      <div className="text-xs font-bold text-[#007AFF]">{document.invoiceNo || document.quoteNo}</div>
+      <h3 className="text-lg font-bold">{document.partyName || c('Customer name')}</h3><p className="text-sm">{document.title}</p>
+      <div className="grid grid-cols-3 gap-2">{[[c('Total'),summary.total],[c('Paid'),summary.paid],[c('Due'),summary.balance]].map(([label,value]) => <div key={label} className="rounded-xl bg-[#F2F2F7] p-3"><div className="text-xs font-semibold">{label}</div><strong className="text-base break-words">{cash(value)}</strong></div>)}</div>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} type="button" disabled={working} onClick={() => exportPdf()}><Download className="w-4 h-4 inline mr-1" />PDF</button>
+        <button className={button} type="button" disabled={working} aria-label={t.shareWhatsApp} onClick={() => exportPdf(true)}><Share2 className="w-4 h-4" />PDF</button>
+        <button className={button} type="button" onClick={whatsApp}>WhatsApp</button>
+        {selectedRef.kind === 'quotation' && <button className={primary} type="button" onClick={() => { setState(previous => convertBusinessQuotation(previous,document.id).state); setSelected({quotationId:document.id}); }}>{c('Make Invoice')}</button>}
+      </div>
+      {summary.balance > 0 && <form onSubmit={addPayment} className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
+        <h4 className="text-xs font-bold">{c('Record Advance / Payment')}</h4>
+        <div className="grid grid-cols-2 gap-2"><input className={input} aria-label={c('Amount ₹')} placeholder={c('Amount ₹')} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} required />
+          <select className={input} aria-label={c('Payment Received')} value={paymentMode} onChange={e => setPaymentMode(e.target.value)}><option value="cash">{c('Cash')}</option><option value="upi">UPI</option><option value="bank">{c('Bank')}</option></select></div>
+        <button className={`${primary} w-full`} type="submit">{c('Payment Received')}</button>
+      </form>}
+      {payments.length > 0 && <div className="space-y-2">{payments.map(payment => <div key={payment.id} className="flex items-center justify-between gap-2 text-xs border-t border-[#E2E8F0] pt-2"><span>{new Date(payment.createdAt || payment.timestamp).toLocaleDateString()} · {payment.mode} · {cash(payment.amount)}</span>
+        <button type="button" className={button} onClick={() => exportPdf(false,payment.id)} disabled={working}><Download className="w-3.5 h-3.5 inline mr-1" />{c('Payment Received')}</button></div>)}</div>}
+    </div>}
+
+    {((state.businessDrafts || []).length > 0 || history.length > 0) && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={!draft && !document || undefined}>
+      <summary className="text-xs font-bold cursor-pointer">{c('Quotations')} · {c('Invoices')}</summary>
+      <div className="mt-2 space-y-2">{(state.businessDrafts || []).map(row => <button key={row.id} type="button" className={`${button} w-full text-left`} onClick={() => {setDraft({...row.payload,reviewed:false});setKind(row.payload.kind);setSelected(null);setErrors([]);}}>{c('Work Quotation')} · {row.payload.partyName || row.payload.title}</button>)}
+        {history.map(({kind:docKind,row}) => <button type="button" key={row.id} className={`${button} w-full text-left flex justify-between gap-2`} onClick={() => {setSelected(docKind === 'quotation' ? {quotationId:row.id} : {kind:docKind,id:row.id});setDraft(null);setErrors([]);setAmount('');}}>
+          <span>{row.invoiceNo || row.quoteNo} · {row.partyName || row.title}</span><span>{cash(row.total)}</span>
+        </button>)}
+      </div>
+    </details>}
+  </section>;
+}

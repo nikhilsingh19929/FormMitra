@@ -66,12 +66,13 @@ test('drift guard: every tool ID used by the UI exists in the registry (and vice
 
 test('modes reorder the home screen but never remove a tool', () => {
   for (const mode of ['cafe', 'business', 'both', '', 'junk', undefined]) {
-    const { primary, more } = orderForMode(mode);
-    assert.deepEqual([...primary, ...more].sort(), [...TOOL_IDS].sort(), `mode=${mode}`);
+    const { primary, more, hidden = [] } = orderForMode(mode);
+    assert.deepEqual([...primary, ...more, ...hidden].sort(), [...TOOL_IDS].sort(), `mode=${mode}`);
   }
-  assert.equal(orderForMode('cafe').primary[0], 'aadhaar', 'cafe mode puts Read & Fill first');
+  for (const mode of ['cafe', 'business', 'both']) assert.deepEqual(orderForMode(mode).primary.slice(0,3), ['note_excel','scanner','aadhaar']);
   assert.equal(orderForMode('business').primary[0], 'note_excel');
-  assert.deepEqual(orderForMode('business').more.sort(), ['aadhaar', 'photo', 'pvc']);
+  assert.deepEqual(orderForMode('business').hidden.sort(), ['pdf', 'photo', 'pvc']);
+  assert.equal(orderForMode('business').more.length, 0);
   assert.equal(orderForMode('both').primary[0], 'note_excel');
   assert.equal(orderForMode('').more.length, 0, 'no mode chosen keeps the original screen');
   assert.equal(isKnownMode('cafe'), true);
