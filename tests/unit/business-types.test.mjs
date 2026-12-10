@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyBusinessType, docFormatOptions } from '../../src/core/businessTypes.js';
+import { applyBusinessType, docFormatOptions, INVOCATIONS } from '../../src/core/businessTypes.js';
 import { createEmptyBizState, loadBizState, saveBizState } from '../../src/core/bizmitraStore.js';
 
 test('business presets suggest terms but do not change the business work type', () => {
@@ -43,4 +43,8 @@ test('document format options use the selected business preset and localized alt
   assert.ok(docFormatOptions('quotation', 'contractor', 'en').some(option => option.id === 'estimate' && option.label === 'Estimate'));
   assert.deepEqual(docFormatOptions('invoice', 'kirana', 'hi')[0], { id: '', label: 'कैश मेमो' });
   assert.deepEqual(docFormatOptions('quotation', '', 'en')[0], { id: '', label: 'Quotation' });
+});
+
+test('unsupported numeric invocation is not offered as a header line', () => {
+  assert.equal(INVOCATIONS.includes('786'), false);
 });
