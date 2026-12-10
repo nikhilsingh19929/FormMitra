@@ -65,16 +65,14 @@ export const BUSINESS_TYPES = Object.freeze([
 export const businessTypeById = id => BUSINESS_TYPES.find(row => row.id === id) || null;
 export const pick = (value, lang) => (value ? (lang === 'hi' ? value.hi : value.en) : '');
 
-/** Profile patch for a chosen type. Existing user-typed values are never overwritten. */
+/** Profile patch for a chosen type. Only default terms are suggested; entered values are preserved. */
 export function applyBusinessType(profile = {}, id, lang = 'en') {
   const type = businessTypeById(id);
   if (!type) return { ...profile, businessCategory: '' };
   const previous = businessTypeById(profile.businessCategory);
-  // Overwrite only values that are blank or still equal to the previous preset's own suggestion.
-  const keep = (current, oldSuggestion) => (current && current !== oldSuggestion ? current : null);
-  const terms = keep(profile.terms, previous && [previous.terms.en, previous.terms.hi].find(v => v === profile.terms)) ?? pick(type.terms, lang);
-  const workType = keep(profile.workType, previous && [previous.en, previous.hi].find(v => v === profile.workType)) ?? pick({ en: type.en, hi: type.hi }, lang);
-  return { ...profile, businessCategory: type.id, terms: terms.slice(0, 1500), workType: workType.slice(0, 160) };
+  const isOldSuggestion = previous && [previous.terms.en, previous.terms.hi].includes(profile.terms);
+  const terms = !profile.terms || isOldSuggestion ? pick(type.terms, lang) : profile.terms;
+  return { ...profile, businessCategory: type.id, terms: terms.slice(0, 1500) };
 }
 
 // Quotation-family documents convert to invoices; invoice-family documents are billed and tracked for payment.

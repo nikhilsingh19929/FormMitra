@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { applyBusinessType, docFormatOptions } from '../../src/core/businessTypes.js';
 import { createEmptyBizState, loadBizState, saveBizState } from '../../src/core/bizmitraStore.js';
 
-test('business presets update their own suggestions but preserve custom profile values', () => {
+test('business presets suggest terms but do not change the business work type', () => {
   const first = applyBusinessType({ name: 'My Shop' }, 'hardware', 'en');
   assert.equal(first.businessCategory, 'hardware');
-  assert.equal(first.workType, 'Hardware / Paint / Building Material');
+  assert.equal(first.workType, undefined);
 
   const changedPreset = applyBusinessType(first, 'garments', 'hi');
   assert.equal(changedPreset.businessCategory, 'garments');
-  assert.equal(changedPreset.workType, 'कपड़े / बुटीक / दर्ज़ी');
+  assert.equal(changedPreset.workType, undefined);
+  assert.notEqual(changedPreset.terms, first.terms);
 
   const custom = applyBusinessType({ ...changedPreset, workType: 'My tailoring shop', terms: 'Custom terms' }, 'kirana');
   assert.equal(custom.workType, 'My tailoring shop');
@@ -26,7 +27,6 @@ test('selected business category survives local BizMitra save and reload', () =>
   const state = createEmptyBizState();
   state.businessProfile = applyBusinessType(state.businessProfile, 'pharmacy', 'hi');
   state.businessProfile.invocation = 'ॐ';
-  state.businessProfile.invocation = 'ॐ';
   const values = new Map();
   const storage = {
     getItem: key => values.get(key) || null,
@@ -35,7 +35,6 @@ test('selected business category survives local BizMitra save and reload', () =>
 
   assert.equal(saveBizState(state, storage), true);
   assert.equal(loadBizState(storage).businessProfile.businessCategory, 'pharmacy');
-  assert.equal(loadBizState(storage).businessProfile.invocation, 'ॐ');
   assert.equal(loadBizState(storage).businessProfile.invocation, 'ॐ');
 });
 
