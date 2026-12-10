@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Share2, Plus, Trash2, Eye, Settings2 } from 'lucide-react';
 import { LABELS } from '../utils/noteMeta.js';
-import { getModeConfig } from '../app/modeRegistry.js';
 import { businessCopy } from '../core/businessCopy.js';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
   saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
@@ -20,7 +19,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const [working, setWorking] = useState(false);
   const [preview, setPreview] = useState('');
   const [profileOpen, setProfileOpen] = useState(!state.businessProfile.name);
-  const filesRef = useRef(null), cameraRef = useRef(null), sourceRef = useRef('');
+  const sourceRef = useRef('');
   const fingerprint = scan.ready ? `${scan.sourceDocKey}:${JSON.stringify(scan.rows)}` : '';
   useEffect(() => {
     if (!fingerprint || fingerprint === sourceRef.current) return;
@@ -111,17 +110,11 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       ? block.rows.map(row => row.join(' | ')).join('\n') : block.text)].filter(Boolean).join('\n');
     window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
   };
-  const receiveFiles = event => {
-    const files = Array.from(event.target.files || []); event.target.value = '';
-    if (!files.length) return;
-    setDraft(null); setSelected(null); setErrors([]); sourceRef.current = '';
-    onFiles?.(files);
-  };
   const history = [...state.invoices.map(row => ({ kind: 'invoice', row })),
     ...state.quotations.filter(row => !state.invoices.some(invoice => invoice.quotationId === row.id)).map(row => ({ kind: 'quotation', row }))]
     .sort((a, b) => b.row.createdAt - a.row.createdAt);
 
-  return <section className="space-y-3" data-testid="business-document-workspace">
+  return <section id="business-operations" className="space-y-3 scroll-mt-20" data-testid="business-document-workspace">
     <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={profileOpen} onToggle={event => setProfileOpen(event.currentTarget.open)}>
       <summary className="cursor-pointer text-xs font-bold text-[#007AFF] flex items-center gap-1.5"><Settings2 className="w-4 h-4" />{c('Business / Shop Name')}</summary>
       <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -134,21 +127,10 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       </div>
     </details>
 
-    <label className="block rounded-2xl border border-[#E4E8EC] bg-white p-3 text-xs font-bold">{c('Business Operations')}<select className={input} aria-label={c('Business Operations')} value={profile.businessType || ''} onChange={e => setProfile('businessType', e.target.value)}>
-      <option value="">{c('Business Operations')}</option>
-      {['cafe', 'business'].map(id => <option value={id} key={id}>{getModeConfig(id)[lang === 'hi' ? 'labelHi' : 'labelEn']}</option>)}
-    </select></label>
-
-    <div className="flex flex-wrap items-center gap-2">
-      <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
-        {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); if (draft) update({ kind: value }); }}
-          aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
-          {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
-      </div>
-      <button className={button} type="button" onClick={() => cameraRef.current?.click()}>{t.quickCameraBtn}</button>
-      <button className={button} type="button" onClick={() => filesRef.current?.click()}>{t.quickUploadBtn}</button>
-      <input ref={filesRef} type="file" accept="image/*,application/pdf" multiple className="hidden" onChange={receiveFiles} />
-      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={receiveFiles} />
+    <div className="inline-flex rounded-xl border border-[#CBD5E1] bg-white p-0.5">
+      {['quotation','invoice'].map(value => <button key={value} type="button" onClick={() => { setKind(value); if (draft) update({ kind: value }); }}
+        aria-pressed={kind === value} className={`px-3 py-2 rounded-lg text-xs font-bold cursor-pointer ${kind === value ? 'bg-[#007AFF] text-white' : 'text-[#334155]'}`}>
+        {value === 'quotation' ? L.sheet : c('Invoices')}</button>)}
     </div>
 
     {errors.length > 0 && <div role="alert" className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 text-xs font-semibold text-[#92400E]">

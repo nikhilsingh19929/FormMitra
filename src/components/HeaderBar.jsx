@@ -1,14 +1,20 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { PauseCircle, PlayCircle, Mic, Sparkles, RotateCcw, User } from 'lucide-react';
+import { PauseCircle, PlayCircle, Mic, RotateCcw, User, ChevronDown, Check, Monitor, Store, Briefcase } from 'lucide-react';
 import { FormMitraLogo } from './AppIcons';
 import { haptic } from '../utils/haptics';
+import { getModeConfig } from '../app/modeRegistry.js';
+import { businessCopy } from '../core/businessCopy.js';
+
+const BIZ_ICONS = { cafe: Monitor, business: Store };
 
 export default function HeaderBar({
   lang, setLang, t, onClearAll, aiEnabled,
   canPark = false, parkedList = [], onParkCurrent, onResumeParked,
   voiceSupported = false, voiceListening = false, onVoiceToggle = null,
   authUser = null, onOpenAuth = null,
+  bizType = '', onBizType = null,
+  onOpenBusinessOperations = null,
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ top: 56 });
@@ -29,6 +35,10 @@ export default function HeaderBar({
   };
   const run = (fn) => () => { setOpen(false); haptic(8); fn?.(); };
   const attention = parkedList.length > 0 || voiceListening;
+  const bizLabel = businessCopy('Business Operations', lang);
+  const hasMenuItems = Boolean(
+    onBizType || canPark || parkedList.length || (voiceSupported && onVoiceToggle) || onOpenAuth
+  );
 
   const row = 'flex min-h-[44px] w-full items-center gap-3 rounded-xl px-3 text-left text-[14px] font-semibold text-black transition hover:bg-[#F2F2F7] active:bg-[#F2F2F7]';
 
@@ -36,7 +46,21 @@ export default function HeaderBar({
     <header className="sticky top-0 z-30 border-b border-black/[0.06] bg-white/70 pt-[env(safe-area-inset-top)] backdrop-blur-2xl backdrop-saturate-150">
       <div className="mx-auto flex max-w-5xl items-center gap-1.5 px-3 py-1.5 sm:px-5 sm:py-2.5">
         <div className="flex min-w-0 items-center gap-2">
-          <FormMitraLogo className="h-8 w-8 shrink-0 sm:h-9 sm:w-9" />
+          {hasMenuItems ? (
+            <button
+              ref={btnRef}
+              type="button"
+              onClick={toggle}
+              aria-haspopup="menu"
+              aria-expanded={open}
+              aria-label={t.brandName}
+              className="relative flex shrink-0 items-center gap-0.5 rounded-xl transition active:scale-95"
+            >
+              <FormMitraLogo className="h-8 w-8 shrink-0 sm:h-9 sm:w-9" />
+              <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`} />
+              {attention && <span className="absolute left-6 top-0 h-2 w-2 rounded-full bg-rose-500" />}
+            </button>
+          ) : <FormMitraLogo className="h-8 w-8 shrink-0 sm:h-9 sm:w-9" />}
           <div className="min-w-0">
             <h1 className="whitespace-nowrap text-[15px] font-bold leading-none tracking-[-0.02em] text-slate-950">{t.brandName}</h1>
             <p className="mt-1 truncate text-[10px] font-medium leading-none text-[#6C6C70]">{t.brandTag}</p>
@@ -58,17 +82,6 @@ export default function HeaderBar({
             <RotateCcw className="h-4 w-4" />
             <span className="hidden text-[12px] font-bold min-[400px]:inline">{lang === 'hi' ? 'अगला' : 'Next'}</span>
           </button>
-          {(canPark || parkedList.length > 0 || (voiceSupported && onVoiceToggle) || onOpenAuth) && <button
-            ref={btnRef}
-            type="button"
-            onClick={toggle}
-            aria-haspopup="menu"
-            aria-expanded={open}
-            className="relative flex h-[36px] w-[36px] items-center justify-center rounded-full bg-gradient-to-br from-[#007AFF] to-[#5E5CE6] text-white shadow-[0_4px_12px_-3px_rgba(0,122,255,0.6)] transition active:scale-95"
-          >
-            <Sparkles className="h-[18px] w-[18px]" />
-            {attention && <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-rose-500" />}
-          </button>}
         </div>
       </div>
 
@@ -77,9 +90,38 @@ export default function HeaderBar({
           <div
             role="menu"
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-3 w-[236px] space-y-0.5 rounded-2xl border border-black/[0.06] bg-white p-1.5 shadow-[0_16px_48px_-12px_rgba(15,23,42,0.4)]"
+            className="absolute left-3 w-[250px] space-y-0.5 rounded-2xl border border-black/[0.06] bg-white p-1.5 shadow-[0_16px_48px_-12px_rgba(15,23,42,0.4)]"
             style={{ top: pos.top }}
           >
+            {onBizType && (
+              <>
+                <div className="px-3 pb-0.5 pt-1.5 text-[11px] font-bold text-[#6C6C70]">{bizLabel}</div>
+                {['cafe', 'business'].map((id) => {
+                  const Icon = BIZ_ICONS[id] || Briefcase;
+                  const on = bizType === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={on}
+                      onClick={run(() => onBizType(id))}
+                      className={`${row} ${on ? 'bg-[#007AFF]/[0.08]' : ''}`}
+                    >
+                      <Icon className={`h-4 w-4 shrink-0 ${on ? 'text-[#007AFF]' : 'text-slate-500'}`} />
+                      <span className="min-w-0 flex-1 truncate">{getModeConfig(id)[lang === 'hi' ? 'labelHi' : 'labelEn']}</span>
+                      {on && <Check className="h-4 w-4 shrink-0 text-[#007AFF]" strokeWidth={3} />}
+                    </button>
+                  );
+                })}
+                {onOpenBusinessOperations && (
+                  <button type="button" role="menuitem" onClick={run(onOpenBusinessOperations)} className={row}>
+                    <Briefcase className="h-4 w-4 shrink-0 text-slate-500" /><span>{bizLabel}</span>
+                  </button>
+                )}
+                <div className="mx-2 my-1 h-px bg-black/[0.06]" />
+              </>
+            )}
             {canPark && (
               <button type="button" role="menuitem" onClick={run(onParkCurrent)} className={row}>
                 <PauseCircle className="h-4 w-4 shrink-0 text-amber-600" /><span>{t.parkCustomer}</span>

@@ -216,6 +216,7 @@ export default function App() {
   const [selectedFileIds, setSelectedFileIds] = useState([]);
   const [noteEditsByDocKey, setNoteEditsByDocKey] = useState({});
   const [converterMode, setConverterMode] = useState('excel');
+  const [businessWorkspaceRequest, setBusinessWorkspaceRequest] = useState(0);
   const [recoverySnapshot, setRecoverySnapshot] = useState(null);
   const [readerStatus, setReaderStatus] = useState('unknown'); // 'unknown' | 'available' | 'unavailable'
   const swPendingReloadRef = useRef(false);
@@ -2698,6 +2699,16 @@ export default function App() {
         onVoiceToggle={handleVoiceToggle}
         authUser={authUser}
         onOpenAuth={() => setAuthOpen(true)}
+        bizType={bizState.businessProfile.businessType}
+        onBizType={(businessType) => setBizState((previous) => ({
+          ...previous,
+          businessProfile: { ...previous.businessProfile, businessType },
+        }))}
+        onOpenBusinessOperations={() => {
+          autoRouteRef.current = false;
+          setActiveTool('note_excel');
+          setBusinessWorkspaceRequest((request) => request + 1);
+        }}
       />
 
       <main className="flex-1 max-w-5xl w-full mx-auto px-3 sm:px-5 py-3 space-y-3">
@@ -3034,10 +3045,8 @@ export default function App() {
             onToggleAi={(next) => setAiEnabled(Boolean(next))}
             mode={converterMode}
             setMode={setConverterMode}
-            renderBusinessWorkspace={scan => <BusinessDocumentWorkspace state={bizState} setState={setBizState} scan={scan} lang={lang} t={t} onFiles={async files => {
-              await handleClearAll();
-              intakeFiles(files, { targetTool: 'note_excel', source: 'business' });
-            }} />}
+            businessWorkspaceRequest={businessWorkspaceRequest}
+            renderBusinessWorkspace={scan => <BusinessDocumentWorkspace state={bizState} setState={setBizState} scan={scan} lang={lang} t={t} />}
             precomputedByEntryId={precomputedNoteByEntry}
             savedEditsByDocKey={noteEditsByDocKey}
             onSaveAsQuotation={(payload) => {
