@@ -54,6 +54,7 @@ import {
 } from '../core/bizmitraStore';
 import { businessDocumentPayload, deleteBusinessDocument } from '../core/businessDocuments.js';
 import PickerSheet from './PickerSheet.jsx';
+import AttachmentLinks from './AttachmentLinks.jsx';
 
 const money = (value) => `₹${roundMoney(value).toLocaleString('en-IN')}`;
 const pickerBtn = 'flex min-h-[36px] w-full min-w-0 items-center justify-between gap-1.5 rounded-xl border border-[#CBD5E1] bg-white px-2.5 text-left text-xs font-bold text-[#0F172A] cursor-pointer';
@@ -723,6 +724,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                         {qt.partyName || ui('Walk-in', 'ग्राहक')} · {qt.items.length} {ui('items', 'आइटम')} ·{' '}
                         <strong className="text-[#0F172A]">{money(qt.total)}</strong>
                       </div>
+                      <AttachmentLinks sourceDocKey={qt.sourceDocKey} lang={lang} />
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button type="button" aria-label={ui('Delete', 'हटाएं')} onClick={() => {
@@ -912,6 +914,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                               <div>
                                 <span className="font-bold uppercase text-[10px] text-[#64748B] mr-2">{ex.category}</span>
                                 <span className="font-bold text-[#0F172A]">{ex.description}</span>
+                                <AttachmentLinks sourceDocKey={ex.sourceDocKey} lang={lang} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <span className="font-extrabold text-[#0F172A]">{money(ex.amount)}</span>
@@ -936,6 +939,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                               <div>
                                 <span className="font-bold uppercase text-[10px] text-[#145D43] mr-2">{adv.mode}</span>
                                 <span className="font-bold text-[#0F172A]">{ui('Advances', 'अग्रिम प्राप्त')}</span>
+                                <AttachmentLinks sourceDocKey={adv.sourceDocKey} lang={lang} />
                               </div>
                               <div className="flex items-center gap-2">
                                 <span className="font-extrabold text-[#145D43]">{money(adv.amount)}</span>
@@ -1164,6 +1168,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                           {inv.status}
                         </span>
                       </div>
+                      <AttachmentLinks sourceDocKey={inv.sourceDocKey || state.quotations.find(row => row.id === inv.quotationId)?.sourceDocKey} lang={lang} />
                       <div className="text-[11px] text-[#64748B] mt-0.5">
                         {ui('Total', 'कुल')}: <strong>{money(inv.total)}</strong> · {ui('Paid', 'प्राप्त')}: {money(inv.paidAmount)} · {ui('Due', 'बकाया')}: {money(due)}
                       </div>
@@ -1347,6 +1352,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                       <span className="font-extrabold text-[#2F5BFF] mr-2">{pb.billNo}</span>
                       <span className="font-extrabold text-[#17212B]">{pb.supplierName}</span>
                       <span className="text-[#64748B] ml-2">({pb.items.length} {ui('items', 'आइटम')})</span>
+                      <AttachmentLinks sourceDocKey={pb.sourceDocKey} lang={lang} />
                     </div>
                     <div className="flex items-center gap-2">
                       <div className="font-extrabold text-[#0F172A]">{money(pb.total)}</div>

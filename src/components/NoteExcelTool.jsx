@@ -535,7 +535,7 @@ export default function NoteExcelTool({
             onUpdateEdits?.(key, note);
             businessSourceRef.current = { key, files: supportedEntries.map(e => e.contentHash || e.id).join('|') };
           },
-          pagePreviews, previewUrl: activePreviewUrl, busy: Boolean(busyMsg),
+          pagePreviews, previewUrl: activePreviewUrl, busy: Boolean(busyMsg), files: supportedEntries.map(e => e.file),
           ready: Boolean(docKey && !busyMsg && businessSourceRef.current?.key === docKey && businessSourceRef.current?.files === supportedEntries.map(e => e.contentHash || e.id).join('|'))
         })}
         {(!renderBusinessWorkspace || businessView === 'converter' || activeMode === 'word') && (!supportedEntries.length ? (

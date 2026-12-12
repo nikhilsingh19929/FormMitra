@@ -382,6 +382,10 @@ export function deletePurchaseBill(state, billId) {
   let nextState = {
     ...state,
     purchaseBills: state.purchaseBills.map(pb => pb.id === billId ? { ...pb, deletedAt, updatedAt: deletedAt } : pb),
+    projects: (state.projects || []).map(p => !(p.expenses || []).some(e => e.purchaseBillId === billId) ? p : {
+      ...p, updatedAt: deletedAt,
+      expenses: p.expenses.map(e => e.purchaseBillId === billId ? { ...e, deletedAt, updatedAt: deletedAt } : e),
+    }),
   };
   for (const line of bill.items || []) {
     if (line.itemId && cleanNum(line.qty) > 0) {
@@ -439,7 +443,7 @@ export function convertQuotationToProject(state, quotationId) {
   };
 }
 
-export function addProjectExpense(state, projectId, { category = 'material', description = '', qty = 1, unit = '', amount = 0, paid = true, note = '', timestamp = Date.now() } = {}) {
+export function addProjectExpense(state, projectId, { category = 'material', description = '', qty = 1, unit = '', amount = 0, paid = true, note = '', timestamp = Date.now(), sourceDocKey = '', purchaseBillId = '' } = {}) {
   const cleanDesc = String(description || '').trim().slice(0, 140);
   const amt = Math.max(0, roundMoney(amount));
   if (!cleanDesc && amt <= 0) return state;
@@ -454,6 +458,8 @@ export function addProjectExpense(state, projectId, { category = 'material', des
     paid: Boolean(paid),
     note: String(note || '').trim().slice(0, 120),
     timestamp,
+    ...(sourceDocKey ? { sourceDocKey } : {}),
+    ...(purchaseBillId ? { purchaseBillId } : {}),
   };
   const projects = state.projects.map((p) =>
     p.id === projectId
@@ -463,7 +469,7 @@ export function addProjectExpense(state, projectId, { category = 'material', des
   return { ...state, projects };
 }
 
-export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash', note = '', timestamp = Date.now() } = {}) {
+export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash', note = '', timestamp = Date.now(), sourceDocKey = '' } = {}) {
   const amt = Math.max(0, roundMoney(amount));
   if (amt <= 0) return state;
   const proj = state.projects.find((p) => p.id === projectId);
@@ -476,6 +482,7 @@ export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash',
     mode: ['cash', 'upi', 'bank'].includes(mode) ? mode : 'cash',
     note: String(note || '').trim().slice(0, 120),
     ...(khataEventId ? { khataEventId } : {}),
+    ...(sourceDocKey ? { sourceDocKey } : {}),
     timestamp,
   };
   let nextState = {
@@ -978,7 +985,7 @@ export function recordStockMovement(
 
 export function recordPurchaseBill(
   state,
-  { supplierName = '', phone = '', billNo = '', items = [], paidNow = false, mode = 'cash', sourceDocKey = '' } = {}
+  { supplierName = '', phone = '', billNo = '', items = [], paidNow = false, mode = 'cash', sourceDocKey = '', billTotal = null } = {}
 ) {
   const signature = purchaseSignature(state, items);
   const duplicate = (state.purchaseBills || []).find(bill => {
@@ -1053,6 +1060,8 @@ export function recordPurchaseBill(
   }
 
   if (!normalizedLines.length) return { state, bill: null };
+  // A reviewed bill total (GST / discount included) is what is actually payable.
+  if (cleanNum(billTotal) > 0) total = roundMoney(billTotal);
 
   const seq = nextDocumentSequence(nextState.purchaseBills, 'billNo', 'PB', nextState.nextPurchaseSeq);
   const resolvedBillNo = String(billNo || '').trim() || `PB-${String(seq).padStart(4, '0')}`;

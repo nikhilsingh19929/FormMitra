@@ -197,11 +197,13 @@ test('finalized drafts cannot reappear after delayed autosave or old backup merg
 test('all reused business labels retain the original English and Hindi wording', async () => {
   const { readFile } = await import('node:fs/promises');
   const { businessCopy } = await import('../../src/core/businessCopy.js');
-  const sources = await Promise.all(['BizMitraDesk','NoteExcelTool','HomeHub'].map(name => readFile(new URL(`../../src/components/${name}.jsx`,import.meta.url),'utf8')));
+  const sources = await Promise.all(['BizMitraDesk','NoteExcelTool','HomeHub','BusinessDocumentWorkspace','AttachmentLinks'].map(name => readFile(new URL(`../../src/components/${name}.jsx`,import.meta.url),'utf8')));
   const copy = await readFile(new URL('../../src/core/businessCopy.js',import.meta.url),'utf8');
   const dictionary = JSON.parse(copy.match(/const COPY = (\{[\s\S]*?\});/)[1]);
   for (const [en,hi] of Object.entries(dictionary)) {
-    assert.ok(sources.some(source => source.includes(`ui('${en}', '${hi}')`)), en);
+    assert.ok(sources.some(source => source.includes(`ui('${en}', '${hi}')`)
+      || source.includes(`c('${en}')`)
+      || source.includes(`businessCopy('${en}', lang)`)), en);
     assert.equal(businessCopy(en,'en'),en);
     assert.equal(businessCopy(en,'hi'),hi);
   }

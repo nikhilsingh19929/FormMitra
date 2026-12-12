@@ -277,7 +277,7 @@ export function voidBusinessPayment(state, ref, paymentId) {
   return { state: next, document: findBusinessDocument(next, ref), errors: [] };
 }
 
-function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } = {}) {
+function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en', titleLabel = '' } = {}) {
   const c = key => businessCopy(key, lang), L = LABELS[lang] || LABELS.en;
   const seller = doc.sellerSnapshot || state.businessProfile || {};
   const isDraft = !doc.id || (!doc.quoteNo && !doc.invoiceNo);
@@ -292,7 +292,7 @@ function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } 
   const categoryForDefault = doc.sourceDocKey && seller.businessCategory === 'pharmacy' ? '' : seller.businessCategory;
   const documentLabel = docFormatLabel(doc.docType, kind, lang)
     || docFormatOptions(kind, categoryForDefault, lang)[0].label;
-  const label = payment ? c('Payment Received') : documentLabel;
+  const label = titleLabel || (payment ? c('Payment Received') : documentLabel);
   // Never print a preset category label (like "Medical / Pharmacy") on customer documents.
   const isPresetLabel = BUSINESS_TYPES.some(row => [row.en, row.hi].includes(text(seller.workType)));
   const sellerScope = isPresetLabel ? '' : text(seller.workType);
@@ -360,7 +360,7 @@ export function businessDocumentPayload(state, ref, { paymentId = '', lang = 'en
   return buildBusinessPayload(state, doc, ref.kind, { paymentId, lang });
 }
 
-export function businessDraftPayload(state, draft, { lang = 'en' } = {}) {
+export function businessDraftPayload(state, draft, { lang = 'en', titleLabel = '' } = {}) {
   const checked = checkBusinessDraft({ ...draft, reviewed: true });
   const sourceNote = sourceSnapshot(applyBusinessDraftToNote(draft.sourceNote || {}, draft, lang));
   const doc = {
@@ -374,5 +374,39 @@ export function businessDraftPayload(state, draft, { lang = 'en' } = {}) {
     header: { ...sourceNote.header }, sourceNote, outputLang: lang,
     writtenTotal: draft.writtenTotal, sourceDocKey: draft.sourceDocKey,
   };
-  return buildBusinessPayload(state, doc, draft.kind || 'quotation', { lang });
+  return buildBusinessPayload(state, doc, draft.kind || 'quotation', { lang, titleLabel });
+}
+
+// Built only from wording the app already has: the "Purchases" tab and the "Bill" format.
+export const purchaseLabel = (lang = 'en') => `${businessCopy('Purchases', lang)} · ${docFormatLabel('bill', 'invoice', lang)}`;
+export const purchaseSupplier = draft => String(draft.supplierName ?? draft.title ?? '');
+
+/** A bill received from a supplier: the supplier is the seller and this business is the buyer. */
+export function businessPurchasePayload(state, draft, { lang = 'en' } = {}) {
+  const me = state.businessProfile || {}, supplier = text(purchaseSupplier(draft));
+  const header = { ...draft.header, invocation: '', title: '', subtitle: '' };
+  const supplierState = { ...state, businessProfile: { name: supplier, phone: text(draft.phone), businessCategory: me.businessCategory } };
+  return businessDraftPayload(supplierState, {
+    ...draft, kind: 'quotation', docType: '', title: '', header,
+    partyName: text(me.name), phone: text(me.phone), customerAddress: '', customerGstin: text(me.gstin),
+    sourceNote: { ...draft.sourceNote, header: { ...header }, docBlocks: (draft.sourceNote?.docBlocks || []) },
+  }, { lang, titleLabel: [purchaseLabel(lang), text(draft.billNo)].filter(Boolean).join(' ') });
+}
+
+/** What a saved bill needs to be exported exactly as it was reviewed. */
+export const purchaseSnapshot = draft => ({
+  supplierName: purchaseSupplier(draft), phone: draft.phone || '', header: { ...draft.header },
+  rows: draft.rows.map(({ cropUrl, ...row }) => row), sourceNote: sourceSnapshot(draft.sourceNote),
+  discount: draft.discount ?? '', gstRate: draft.gstRate ?? '', taxType: draft.taxType || 'none',
+  notes: draft.notes || '', writtenTotal: draft.writtenTotal ?? '', totalConfirmed: Boolean(draft.totalConfirmed),
+});
+
+export function savedPurchasePayload(state, bill, { lang = 'en' } = {}) {
+  // Bills saved without a snapshot (dashboard form) are rebuilt from their stock lines.
+  const saved = bill.snapshot || {
+    supplierName: bill.supplierName, phone: bill.phone, header: {}, sourceNote: { header: {}, rows: [] },
+    rows: (bill.items || []).map((row, i) => ({ id: `line-${i + 1}`, item: row.name, unit: row.unit, qty: row.qty,
+      rate: row.rate, amount: row.amount, pricingMode: 'fixed' })),
+  };
+  return businessPurchasePayload(state, { ...saved, billNo: bill.billNo }, { lang });
 }
