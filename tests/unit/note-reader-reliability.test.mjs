@@ -51,12 +51,12 @@ test('an overloaded Gemini model can fall back to its lighter model on notes', a
   const urls = [];
   const result = await handleReadNote(request, { ...env, AI_PROVIDER_ORDER: 'gemini', GEMINI_API_KEY: 'synthetic-key' }, async (url) => {
     urls.push(url);
-    return url.includes('gemini-2.5-flash-lite')
+    return url.includes('gemini-2.5-flash') && !url.includes('lite')
       ? { ok: false, status: 503, headers: new Headers(), text: async () => 'Model overloaded' }
       : { ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(good) }] } }] }) };
   });
   assert.equal(result.status, 200);
-  assert.ok(urls[1].includes('gemini-3.5-flash-lite'));
+  assert.ok(urls[1].includes('gemini-2.5-flash-lite'));
 });
 
 for (const status of [404, 410]) {

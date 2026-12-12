@@ -164,12 +164,12 @@ test('Notes and unified endpoints try Gemini first, allow OpenRouter/OpenAI fall
   assert.equal(hit.some((u) => u.includes('groq.com') || u.includes('sambanova.ai') || u.includes('cloudflare.com') || u.includes('nvidia.com')), false);
 });
 
-test('single-key Gemini 429 on 2.5-flash-lite falls back to 3.5-flash-lite and never bricks warm container on transient cooldown', async () => {
+test('single-key Gemini 429 on 2.5-flash falls back to 2.5-flash-lite and never bricks warm container on transient cooldown', async () => {
   resetRotationState();
   let calls = 0;
   const fetchImpl = async (url) => {
     calls++;
-    if (url.includes('gemini-2.5-flash-lite')) {
+    if (url.includes('gemini-2.5-flash') && !url.includes('lite')) {
       return { ok: false, status: 429, headers: new Headers(), text: async () => 'quota' };
     }
     return geminiOk;

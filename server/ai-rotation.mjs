@@ -139,7 +139,7 @@ export function buildPool(env = process.env, allowedProviders = null) {
 }
 
 const MODEL_FALLBACKS = {
-  gemini: ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'],
+  gemini: ['gemini-2.5-flash', 'gemini-2.5-flash-lite'],
   openai: ['gpt-4.1-nano', 'gpt-4o-mini', 'gpt-4.1-mini'],
   openrouter: ['google/gemini-2.5-flash-lite', 'google/gemini-2.0-flash-exp:free', 'google/gemini-2.5-flash'],
   nvidia: ['meta/llama-3.2-11b-vision-instruct', 'meta/llama-3.2-90b-vision-instruct'],
