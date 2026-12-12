@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Share2, Plus, Trash2, Eye, Settings2, RotateCcw, AlertTriangle } from 'lucide-react';
+import { Download, Share2, Plus, Trash2, Eye, Settings2, RotateCcw, AlertTriangle, Pencil } from 'lucide-react';
 import { LABELS, devanagariToLatin } from '../utils/noteMeta.js';
 import { businessCopy } from '../core/businessCopy.js';
 import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFormatLabel, docFormatOptions, pick } from '../core/businessTypes.js';
@@ -10,6 +10,8 @@ import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, up
   businessPurchasePayload, purchaseSupplier, purchaseLabel,
   purchaseSnapshot, savedPurchasePayload } from '../core/businessDocuments.js';
 import { recordPurchaseBill, addProjectExpense, addProjectAdvance, convertQuotationToProject, deletePurchaseBill } from '../core/bizmitraStore.js';
+import { createProjectWithoutQuotation, linkDocumentToProject, blankPurchaseDraft, purchaseDraftFromBill,
+  hasBillExpense, linkLoggedExpensesToBill } from '../core/projectLinks.js';
 import { saveAttachments } from '../core/attachments.js';
 import AttachmentLinks from './AttachmentLinks.jsx';
 import { noteSourceFingerprint, noteForBusinessDraft } from '../core/noteDocument.js';
@@ -19,7 +21,8 @@ const button = 'min-h-[40px] px-3 py-2 rounded-xl border border-[#CBD5E1] bg-whi
 const primary = 'min-h-[44px] px-4 py-2.5 rounded-xl bg-[#007AFF] text-white text-sm font-bold cursor-pointer disabled:opacity-40';
 // kind stays 'quotation' | 'invoice' (validated on load and sync); a purchase is a separate flag.
 const purchaseFields = row => row?.purchase
-  ? { purchase: true, supplierName: row.supplierName, billNo: row.billNo, paidNow: row.paidNow, paidMode: row.paidMode }
+  ? { purchase: true, supplierName: row.supplierName, billNo: row.billNo, paidNow: row.paidNow, paidMode: row.paidMode,
+    ...(row.editsBillId ? { editsBillId: row.editsBillId } : {}) }
   : {};
 const compactPicker = 'flex min-h-[38px] w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-left text-sm font-semibold text-[#0F172A]';
 const cash = value => `₹${Number(value || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
@@ -31,6 +34,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const [amount, setAmount] = useState(''), [paymentMode, setPaymentMode] = useState('cash');
   const [working, setWorking] = useState(false);
   const [projectId, setProjectId] = useState(''), [category, setCategory] = useState('material');
+  const [newProjectName, setNewProjectName] = useState(''), [newProjectParty, setNewProjectParty] = useState('');
   const [recordedKey, setRecordedKey] = useState('');
   const [preview, setPreview] = useState('');
   const [profileOpen, setProfileOpen] = useState(false);
@@ -103,8 +107,8 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const categoryForFormats = scan.sourceDocKey && profile.businessCategory === 'pharmacy' ? '' : profile.businessCategory;
   const docOptions = [['quotation', L.sheet], ['invoice', c('Invoices')]].flatMap(([family, group]) =>
     docFormatOptions(family, categoryForFormats, lang).map(option => ({ id: `${family}:${option.id}`, label: option.label, group })));
-  // Bills received from a supplier only make sense for a scanned document.
-  if (scan.sourceDocKey) docOptions.push({ id: 'purchase:', label: purchaseLabel(lang), group: c('Purchases') });
+  // A purchase bill is always available: a bill can be plain paper that could not be read.
+  docOptions.push({ id: 'purchase:', label: purchaseLabel(lang), group: c('Purchases') });
   const typeOptions = [{ id: '', label: hi ? 'कोई नहीं' : 'None' },
     ...BUSINESS_TYPES.map(row => ({ id: row.id, label: hi ? row.hi : row.en }))];
   const invocation = Object.hasOwn(draft?.header || {}, 'invocation')
@@ -133,7 +137,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const logged = (key, list) => Boolean(key && (project?.[list] || []).some(row => !row.deletedAt && row.sourceDocKey === key));
   const update = patch => {
     const next = { ...draft, ...patch, reviewed: false };
-    if (scan.sourceDocKey === next.sourceDocKey) {
+    if (next.sourceDocKey && scan.sourceDocKey === next.sourceDocKey) {
       const sourceNote = scan.onChange?.(next);
       if (sourceNote) {
         next.sourceNote = sourceNote;
@@ -180,12 +184,28 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     setErrors(result.errors);
     if (result.errors.length) return;
     const record = previous => {
-      let { state: next, bill } = recordPurchaseBill(previous, {
+      // Editing a saved bill replaces it: the old bill's stock, ledger and project entries are reversed first.
+      const carried = draft.editsBillId
+        ? (previous.projects || []).flatMap(p => (p.expenses || [])
+          .filter(e => !e.deletedAt && e.purchaseBillId === draft.editsBillId).map(e => ({ projectId: p.id, category: e.category })))
+        : [];
+      const base = draft.editsBillId ? deletePurchaseBill(previous, draft.editsBillId) : previous;
+      let { state: next, bill } = recordPurchaseBill(base, {
         supplierName: purchaseSupplier(draft), phone: draft.phone, billNo: draft.billNo || '',
         items: result.items.filter(row => row.pricingMode !== 'description'), billTotal: result.total,
         paidNow: Boolean(draft.paidNow), mode: draft.paidMode || 'cash', sourceDocKey: draft.sourceDocKey,
       });
       if (bill && !bill.snapshot) next = { ...next, purchaseBills: next.purchaseBills.map(row => row.id === bill.id ? { ...row, snapshot: purchaseSnapshot(candidate) } : row) };
+      if (bill) {
+        // An expense logged earlier for this scan now belongs to the saved bill, so deleting the bill removes it too.
+        next = linkLoggedExpensesToBill(next, draft.sourceDocKey, bill.id);
+        for (const item of carried) {
+          if (!hasBillExpense(next.projects.find(p => p.id === item.projectId), bill.id)) {
+            next = addProjectExpense(next, item.projectId, { category: item.category, description: bill.supplierName, amount: bill.total,
+              paid: bill.paid, sourceDocKey: draft.sourceDocKey, purchaseBillId: bill.id });
+          }
+        }
+      }
       // "Log Expense" then "Save as Purchase Bill" on one scan must count the money once.
       if (!bill || !projectId || next.projects.some(p => (p.expenses || []).some(e => !e.deletedAt
         && (e.purchaseBillId === bill.id || (p.id === projectId && draft.sourceDocKey && e.sourceDocKey === draft.sourceDocKey))))) return { next, bill };
@@ -198,6 +218,24 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     setRecordedKey(draft.sourceDocKey);
     keepOriginal(draft.sourceDocKey);
     finishPurchase();
+  };
+  const addBillToProject = () => {
+    if (!project || !recordedBill || hasBillExpense(project, recordedBill.id)) return;
+    setState(previous => addProjectExpense(previous, project.id, { category, description: recordedBill.supplierName, amount: recordedBill.total,
+      paid: recordedBill.paid, sourceDocKey: recordedBill.sourceDocKey, purchaseBillId: recordedBill.id }));
+  };
+  const editSavedBill = bill => {
+    const next = purchaseDraftFromBill(state, bill);
+    // Saved first, so restoring the scan below finds this draft instead of the finished bill.
+    setState(previous => upsertBusinessDraft(previous, next));
+    setDraft(next); setKind('quotation'); setSelected(null); setRecordedKey(''); setErrors([]);
+    if (bill.sourceDocKey) scan.onRestore?.(next.sourceNote, next.sourceDocKey);
+  };
+  const startProject = () => {
+    const result = createProjectWithoutQuotation(state, { name: newProjectName, partyName: newProjectParty });
+    if (!result.project) return;
+    setState(previous => createProjectWithoutQuotation(previous, { name: newProjectName, partyName: newProjectParty }).state);
+    setNewProjectName(''); setNewProjectParty('');
   };
   const logExpense = () => {
     const result = reviewedDraft();
@@ -350,6 +388,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const history = [...state.invoices.filter(row => !row.deletedAt).map(row => ({ kind: 'invoice', row })),
     ...state.quotations.filter(row => !row.deletedAt && !state.invoices.some(invoice => !invoice.deletedAt && invoice.quotationId === row.id)).map(row => ({ kind: 'quotation', row }))]
     .sort((a, b) => b.row.createdAt - a.row.createdAt);
+  const documentProject = document?.projectId ? projects.find(row => row.id === document.projectId) : null;
 
   return <section id="business-operations" className="space-y-3 scroll-mt-20" data-testid="business-document-workspace">
     <div className="space-y-2" data-testid="business-output-picker">
@@ -357,7 +396,11 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <PickerSheet label={hi ? 'दस्तावेज़ का प्रकार' : 'Document type'} value={purchase ? 'purchase:' : `${kind}:${docType}`} options={docOptions}
           onChange={id => {
             const [family, name] = id.split(':');
-            if (family === 'purchase') { if (draft) update({ purchase: true }); return; }
+            if (family === 'purchase') {
+              if (draft) update({ purchase: true });
+              else { setDraft(blankPurchaseDraft(profile)); setSelected(null); setRecordedKey(''); setErrors([]); }
+              return;
+            }
             setKind(family); setDocType(name); if (draft) update({ kind: family, docType: name, purchase: false });
           }} />
         <PickerSheet label={hi ? 'व्यवसाय का प्रकार' : 'Business type'} value={profile.businessCategory || ''} options={typeOptions}
@@ -504,18 +547,30 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <button className={button} type="button" disabled={working} onClick={() => exportEditable('xlsx')}><Download className="w-4 h-4 inline mr-1" />Excel</button>
         <button className={button} type="button" disabled={working} onClick={() => exportEditable('docx')}><Download className="w-4 h-4 inline mr-1" />Word</button>
         <button className={button} type="button" disabled={working} onClick={() => exportPdf()}><Download className="w-4 h-4 inline mr-1" />PDF</button>
+        <button className={button} type="button" aria-label={c('Details')} onClick={() => editSavedBill(recordedBill)}><Pencil className="w-4 h-4" /></button>
         <button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => {
           if (!globalThis.confirm?.(`${purchaseLabel(lang)} · ${recordedBill.billNo} · ${t.remove || 'Remove'}?`)) return;
           setState(previous => deletePurchaseBill(previous, recordedBill.id));
           setRecordedKey('');
         }}><Trash2 className="w-4 h-4" /></button>
       </div>
+      {projects.length > 0 && <div className="rounded-xl border border-[#E2E8F0] p-3 space-y-2" data-testid="business-bill-project">
+        <PickerSheet triggerClassName={compactPicker} label={c('Projects')} value={project?.id || ''} onChange={setProjectId}
+          options={[{ id: '', label: hi ? 'कोई नहीं' : 'None' }, ...projects.map(row => ({ id: row.id, label: row.name }))]} />
+        {project && <PickerSheet triggerClassName={compactPicker} label={c('Category')} value={category} onChange={setCategory}
+          options={['Material', 'Labour', 'Transport', 'Vendor', 'Other'].map(key => ({ id: key.toLowerCase(), label: c(key) }))} />}
+        {project && <button type="button" className={`${button} w-full`} disabled={hasBillExpense(project, recordedBill.id)} onClick={addBillToProject}>{hasBillExpense(project, recordedBill.id) ? '✓ ' : ''}{c('Log Expense')}</button>}
+      </div>}
     </div>}
 
     {document && <div className="rounded-2xl border border-[#E4E8EC] bg-white p-3 space-y-3" data-testid="business-document">
       <div className="text-xs font-bold text-[#007AFF]">{document.invoiceNo || document.quoteNo}</div>
       <h3 className="text-lg font-bold">{document.partyName || c('Customer name')}</h3><p className="text-sm">{document.title}</p>
       <AttachmentLinks sourceDocKey={document.sourceDocKey} lang={lang} />
+      {documentProject && <p className="text-xs font-bold text-[#007AFF]">{c('Projects')} · {documentProject.name}</p>}
+      {!document.projectId && projects.length > 0 && <PickerSheet triggerClassName={compactPicker} label={c('Projects')} value="" placeholder={hi ? 'चुनें' : 'Select'}
+        onChange={id => { if (id) setState(previous => linkDocumentToProject(previous, selectedRef, id)); }}
+        options={projects.map(row => ({ id: row.id, label: row.name }))} />}
       {selectedRef.kind === 'quotation' && !document.projectId && <button className={button} type="button" onClick={() => setState(previous => convertQuotationToProject(previous, document.id).state)}>{c('Start Project')}</button>}
       <div className="grid grid-cols-3 gap-2">{[[c('Total'),summary.total],[c('Paid'),summary.paid],[c('Due'),summary.balance]].map(([label,value]) => <div key={label} className="rounded-xl bg-[#F2F2F7] p-3"><div className="text-xs font-semibold">{label}</div><strong className="text-base break-words">{cash(value)}</strong></div>)}</div>
       <div className="flex flex-wrap gap-2">
@@ -546,6 +601,15 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
           }}><RotateCcw className="w-3.5 h-3.5" /></button>
         </div></div>)}</div>}
     </div>}
+
+    {!draft && !document && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" data-testid="business-new-project">
+      <summary className="text-xs font-bold cursor-pointer">{c('Projects')}</summary>
+      <div className="mt-2 space-y-2">
+        <input className={input} aria-label={c('Work / Quote title')} placeholder={c('Work / Quote title')} value={newProjectName} onChange={e => setNewProjectName(e.target.value)} />
+        <input className={input} aria-label={c('Customer name')} placeholder={c('Customer name')} value={newProjectParty} onChange={e => setNewProjectParty(e.target.value)} />
+        <button className={`${primary} w-full`} type="button" disabled={!newProjectName.trim()} onClick={startProject}>{c('Start Project')}</button>
+      </div>
+    </details>}
 
     {((state.businessDrafts || []).some(row => !row.deletedAt) || history.length > 0) && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={!draft && !document || undefined}>
       <summary className="text-xs font-bold cursor-pointer">{c('Quotations')} · {c('Invoices')}</summary>
