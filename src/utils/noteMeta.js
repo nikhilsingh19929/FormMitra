@@ -15,8 +15,8 @@ export function itemWithMeasure(item, measure) {
 
 /** Labels the app itself creates. Anything written on the note is never translated. */
 export const LABELS = {
-  en: { sr: '#', item: 'Item', unit: 'Unit', qty: 'Qty', rate: 'Rate', rateFrom: 'Rate From', rateTo: 'Rate To', amount: 'Amount', date: 'Date', phone: 'Phone', grandTotal: 'Grand Total', rateTotal: 'Total of rates', sheet: 'Quotation', section: 'Section', size: 'Size', subtotal: 'Sub-total' },
-  hi: { sr: 'क्र.', item: 'विवरण', unit: 'इकाई', qty: 'मात्रा', rate: 'दर', rateFrom: 'दर (से)', rateTo: 'दर (तक)', amount: 'राशि', date: 'दिनांक', phone: 'फ़ोन', grandTotal: 'कुल योग', rateTotal: 'दरों का योग', sheet: 'कोटेशन', section: 'खंड', size: 'माप', subtotal: 'उप-योग' },
+  en: { sr: '#', item: 'Item', unit: 'Unit', qty: 'Qty', rate: 'Rate', rateFrom: 'Rate From', rateTo: 'Rate To', amount: 'Amount', date: 'Date', phone: 'Phone', customer: 'Customer', address: 'Address', grandTotal: 'Grand Total', rateTotal: 'Total of rates', sheet: 'Quotation', section: 'Section', size: 'Size', subtotal: 'Sub-total' },
+  hi: { sr: 'क्र.', item: 'विवरण', unit: 'इकाई', qty: 'मात्रा', rate: 'दर', rateFrom: 'दर (से)', rateTo: 'दर (तक)', amount: 'राशि', date: 'दिनांक', phone: 'फ़ोन', customer: 'ग्राहक', address: 'पता', grandTotal: 'कुल योग', rateTotal: 'दरों का योग', sheet: 'कोटेशन', section: 'खंड', size: 'माप', subtotal: 'उप-योग' },
 };
 export const labelsFor = (lang) => LABELS[lang] || LABELS.en;
 
@@ -131,18 +131,24 @@ export function totalLine(rows, footer, lang) {
 }
 
 /** Heading lines in the order written on the note. */
-export function noteHeadingLines(header = {}) {
+export function noteHeadingLines(header = {}, lang = 'en') {
+  const L = labelsFor(lang);
   const addr = normCompare(header.customerAddress);
-  const lines = [
-    { kind: 'invocation', text: text(header.invocation) },
-    { kind: 'title', text: text(header.title) },
-    { kind: 'subtitle', text: text(header.subtitle) },
-    { kind: 'customer', text: text(header.customerName) },
-    { kind: 'customer', text: text(header.customerAddress) },
-    { kind: 'customer', text: text(header.customerGstin) ? `GSTIN: ${text(header.customerGstin)}` : '' },
+  const nameTxt = text(header.customerName);
+  const addrTxt = text(header.customerAddress);
+  const rawEntries = [
+    { kind: 'invocation', text: text(header.invocation), raw: normCompare(header.invocation) },
+    { kind: 'seller', text: text(header.sellerLine), raw: normCompare(header.sellerLine) },
+    { kind: 'title', text: text(header.title), raw: normCompare(header.title) },
+    { kind: 'subtitle', text: text(header.subtitle), raw: normCompare(header.subtitle) },
+    { kind: 'customer', text: nameTxt ? `${L.customer}: ${nameTxt}` : '', raw: normCompare(nameTxt) },
+    { kind: 'customer', text: addrTxt ? `${L.address}: ${addrTxt}` : '', raw: normCompare(addrTxt) },
+    { kind: 'customer', text: text(header.customerGstin) ? `GSTIN: ${text(header.customerGstin)}` : '', raw: normCompare(header.customerGstin) },
   ];
-  return lines.filter((l, idx) => l.text && !(l.kind === 'subtitle' && addr && normCompare(l.text) === addr)
-    && lines.findIndex((other) => normCompare(other.text) === normCompare(l.text)) === idx);
+  return rawEntries
+    .filter((l, idx) => l.text && !(l.kind === 'subtitle' && addr && l.raw === addr)
+      && rawEntries.findIndex((other) => other.raw && other.raw === l.raw) === idx)
+    .map(({ kind, text: lineText }) => ({ kind, text: lineText }));
 }
 
 /** Combines per-page `{ header, footer }`: first non-empty title, date and phone; last grand total. */
@@ -193,7 +199,7 @@ export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now(),
 
 const HEADING_KEYS = ['invocation', 'title', 'subtitle'];
 const CUSTOMER_KEYS = ['customerName', 'customerAddress'];
-const UNIT_EN = { 'नग': 'NOS', 'नग.': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR' };
+const UNIT_EN = { 'नग': 'NOS', 'नग.': 'NOS', 'नगं': 'NOS', 'नगों': 'NOS', 'नंग': 'NOS', 'पीस': 'PCS', 'फुट': 'FT', 'मीटर': 'MTR' };
 
 /** Keeps unit strictly a unit code (never a bare quantity number like "4"). */
 export function cleanUnit(val) {
@@ -247,7 +253,12 @@ export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
 
 /** True when an English download would still contain Hindi text. */
 export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
-  const values = [...HEADING_KEYS.map((k) => header[k]), ...rows.flatMap((r) => [r.item, r.unit, r.section]), ...docBlocks.map((b) => b.text)];
+  const values = [
+    ...HEADING_KEYS.map((k) => header[k]),
+    ...CUSTOMER_KEYS.map((k) => header[k]),
+    ...rows.flatMap((r) => [r.item, r.unit, r.section]),
+    ...docBlocks.map((b) => b.text),
+  ];
   return values.some((v) => /[ऀ-ॿ]/.test(String(v ?? '')));
 }
 

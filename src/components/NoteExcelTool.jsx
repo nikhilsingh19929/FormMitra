@@ -29,6 +29,8 @@ import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localiz
 import { isFlagOn } from '../config/flags';
 import { recommendOutputFormat } from '../pipeline/recommendOutput';
 import { normalizeNoteDocument, updateNoteRow, editWordTableCell, applyBusinessDraftToNote, noteForBusinessDraft } from '../core/noteDocument.js';
+import { INVOCATIONS } from '../core/businessTypes.js';
+import PickerSheet from './PickerSheet.jsx';
 
 const blocksToText = (blocks = []) =>
   blocks
@@ -114,6 +116,8 @@ export default function NoteExcelTool({
   const abortRef = useRef(null);
   const lastSigRef = useRef('');
   const rawResultRef = useRef(null);
+  const runExtractionRef = useRef(null);
+  const [invocationCustom, setInvocationCustom] = useState(false);
 
   const supportedEntries = (customerFiles || []).filter((f) => f && f.file);
 
@@ -122,6 +126,13 @@ export default function NoteExcelTool({
       abortRef.current?.abort();
       jobIdRef.current += 1;
     };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const onProActivated = () => runExtractionRef.current?.();
+    window.addEventListener('formmitra:pro-activated', onProActivated);
+    return () => window.removeEventListener('formmitra:pro-activated', onProActivated);
   }, []);
 
   const applyExtractedAndEdits = (raw, currentDocKey, overrideEdits = null) => {
@@ -244,6 +255,21 @@ export default function NoteExcelTool({
     jobIdRef.current += 1;
     setBusyMsg('');
     setBusyPct(0);
+  };
+
+  runExtractionRef.current = () => {
+    if (!supportedEntries.length) return;
+    const needsRetry = Boolean(
+      busyMsg
+      || isAiServiceError(errorMsg)
+      || pageReports.some((pr) => pr.aiNote || (pr.status === 'error' && isAiServiceError(pr.message)))
+      || Object.values(precomputedByEntryId || {}).some((v) => v?.aiError || v?.aiNote)
+    );
+    if (!needsRetry) return;
+    if (!aiEnabled) onToggleAi?.(true);
+    lastSigRef.current = '';
+    setErrorMsg('');
+    runExtraction(supportedEntries, true);
   };
 
   useEffect(() => {
@@ -572,8 +598,55 @@ export default function NoteExcelTool({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {(() => {
+                  const invKey = fieldFor(header, 'invocation', downloadLang);
+                  const invVal = String(header[invKey] || '');
+                  const invOpts = [
+                    { id: '', label: lang === 'hi' ? 'कोई नहीं' : 'None' },
+                    ...(invVal && !INVOCATIONS.includes(invVal) ? [{ id: invVal, label: invVal }] : []),
+                    ...INVOCATIONS.map((txt) => ({ id: txt, label: txt })),
+                    { id: '__custom', label: lang === 'hi' ? 'अपना लिखें…' : 'Write your own…' },
+                  ];
+                  const pickerVal = invocationCustom ? '__custom' : invVal;
+                  return (
+                    <div>
+                      <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">
+                        {ui('Salutation / Header Line', 'अभिवादन / शीर्ष पंक्ति')}
+                      </label>
+                      <PickerSheet
+                        label={ui('Salutation / Header Line', 'अभिवादन / शीर्ष पंक्ति')}
+                        hideLabel
+                        value={pickerVal}
+                        options={invOpts}
+                        triggerClassName="flex min-h-[34px] w-full min-w-0 items-center justify-between gap-2 px-3 py-1.5 text-xs font-bold bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-[#0F172A] text-left cursor-pointer"
+                        onChange={(id) => {
+                          if (id === '__custom') {
+                            setInvocationCustom(true);
+                            return;
+                          }
+                          setInvocationCustom(false);
+                          const nextH = { ...header, [invKey]: id };
+                          setHeader(nextH);
+                          persistUserEdits({ header: nextH });
+                        }}
+                      />
+                      {invocationCustom && (
+                        <input
+                          type="text"
+                          value={invVal}
+                          placeholder={ui('Optional top line', 'वैकल्पिक शीर्ष पंक्ति')}
+                          onChange={(e) => {
+                            const nextH = { ...header, [invKey]: e.target.value };
+                            setHeader(nextH);
+                            persistUserEdits({ header: nextH });
+                          }}
+                          className="mt-1.5 w-full px-3 py-1.5 text-xs font-bold bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-[#0F172A]"
+                        />
+                      )}
+                    </div>
+                  );
+                })()}
                 {[
-                  ['invocation', ui('Salutation / Header Line', 'अभिवादन / शीर्ष पंक्ति'), ui('Optional top line', 'वैकल्पिक शीर्ष पंक्ति')],
                   ['title', ui('Title', 'शीर्षक'), ui('Enter document title', 'दस्तावेज़ शीर्षक दर्ज करें')],
                   ['subtitle', ui('Sub-heading', 'उप-शीर्षक'), ui('Optional sub-heading', 'वैकल्पिक उप-शीर्षक')],
                   ['date', ui('Date', 'दिनांक'), 'DD/MM/YYYY'],

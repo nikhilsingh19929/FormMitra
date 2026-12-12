@@ -57,3 +57,34 @@ for(const kind of ['scan','quotation','invoice']) test(`actual ${kind} DOCX, XLS
   }
   assert.ok(cells.includes(71000));assert.ok(cells.includes(3000));assert.ok(cells.includes(25000));
 });
+
+test('seller info stays in top header and address or grand total never duplicate below quotation Excel or PDF', async () => {
+  const state = createEmptyBizState();
+  state.businessProfile = { ...state.businessProfile, name: 'Shree Sai Interiors', phone: '9820012345' };
+  const note = normalizeNoteDocument(example());
+  const draft = { ...createBusinessDraft({ ...note, sourceNote: note, writtenTotal: 99000 }, state.businessProfile), reviewed: true };
+  const saved = saveBusinessDocument(state, draft);
+  const payload = businessDocumentPayload(saved.state, { kind: 'quotation', id: saved.document.id }, { lang: 'en' });
+
+  const xlsx = await exportTableToXlsx({ ...payload, includeFormulas: true });
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(Buffer.from(xlsx.bytes));
+  const rowTexts = [];
+  workbook.worksheets[0].eachRow((row) => {
+    const vals = [];
+    row.eachCell((cell) => vals.push(typeof cell.value === 'object' && cell.value?.result != null ? cell.value.result : cell.value));
+    rowTexts.push(vals.join(' '));
+  });
+  const sellerIdx = rowTexts.findIndex((t) => t.includes('Shree Sai Interiors'));
+  const grandTotalIdx = rowTexts.findIndex((t) => t.includes('Grand Total'));
+  assert.ok(sellerIdx >= 0 && sellerIdx < grandTotalIdx, 'Seller header must appear above table, not below Grand Total');
+  assert.equal(rowTexts.filter((t) => t.includes('Original address')).length, 1, 'Address must appear once in Excel');
+  assert.equal(rowTexts.slice(grandTotalIdx + 1).some((t) => t.includes('Total:')), false, 'Do not duplicate Total row below Grand Total');
+
+  const pdf = await exportTableToPdf(payload, font);
+  const reader = await getDocument({ data: new Uint8Array(pdf.bytes), useSystemFonts: true, disableFontFace: true }).promise;
+  let pdfText = '';
+  for (let p = 1; p <= reader.numPages; p++) pdfText += (await (await reader.getPage(p)).getTextContent()).items.map((item) => item.str).join(' ');
+  await reader.destroy();
+  assert.equal((pdfText.match(/Original address/g) || []).length, 1, 'Address must appear once in PDF');
+});

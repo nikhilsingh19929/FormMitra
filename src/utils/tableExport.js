@@ -118,8 +118,8 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, d
   const thin = { style: 'thin', color: { argb: 'FF94A3B8' } };
   const border = { top: thin, left: thin, bottom: thin, right: thin };
 
-  // Blessing line, heading, sub-heading, then date and phone: each on its own row, merged across A:G.
-  const topLines = noteHeadingLines(header);
+  // Blessing line, seller details, heading, sub-heading, customer info, then date and phone: merged across A:G.
+  const topLines = noteHeadingLines(header, lang);
   const details = noteDetailsLine(header, footer, lang);
   if (details) topLines.push({ kind: 'details', text: details });
   topLines.forEach((line, i) => {
@@ -128,7 +128,10 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, d
     const cell = ws.getCell(rowNum, 1);
     const isTitle = line.kind === 'title';
     cell.value = line.text;
-    cell.font = { bold: true, size: isTitle ? 15 : line.kind === 'subtitle' ? 13 : 11 };
+    cell.font = {
+      bold: line.kind !== 'customer',
+      size: isTitle ? 15 : line.kind === 'subtitle' || line.kind === 'seller' ? 12 : 11,
+    };
     cell.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
     // Excel does not auto-fit merged cells, so give a long line extra height.
     ws.getRow(rowNum).height = (isTitle ? 22 : 18) * Math.max(1, Math.ceil(line.text.length / 75));
@@ -224,13 +227,24 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, d
   }
 
   ws.views = [{ state: 'frozen', ySplit: headerRowNum }];
-  // Free text, terms and business payment/tax summaries also belong to the workbook.
-  const extras = docBlocks.filter(block => block.type !== 'table' && String(block.text || '').trim());
+  // Free text, terms, discounts, GST, and payments belong below the table; never repeat Grand Total when unchanged.
+  const skipRedundantTotal = Boolean(
+    totals && totals.kind !== 'rates'
+    && !businessSummary?.discount && !businessSummary?.taxTotal && !(businessSummary?.paid > 0)
+    && Number(totals.amount) === Number(businessSummary?.total)
+  );
+  const extras = docBlocks.filter((block) =>
+    block.type !== 'table'
+    && String(block.text || '').trim()
+    && !(skipRedundantTotal && block.role === 'grand_total')
+  );
   for (const block of extras) {
     cursor += 1;
     ws.mergeCells(cursor, 1, cursor, 7);
-    ws.getCell(cursor, 1).value = String(block.text);
-    ws.getCell(cursor, 1).alignment = { wrapText: true, vertical: 'top' };
+    const extraCell = ws.getCell(cursor, 1);
+    extraCell.value = String(block.text);
+    if (block.type === 'heading') extraCell.font = { bold: true };
+    extraCell.alignment = { wrapText: true, vertical: 'top' };
     ws.getRow(cursor).height = 18 * Math.max(1, String(block.text).split('\n').length, Math.ceil(String(block.text).length / 85));
   }
   // Merged section rows break filtering / sorting, so the filter is only added for notes without sections.
@@ -247,10 +261,10 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, d
 }
 
 function headingParagraphs(makeRun, header, footer, lang) {
-  const out = noteHeadingLines(header).map((l) => new Paragraph({
+  const out = noteHeadingLines(header, lang).map((l) => new Paragraph({
     heading: l.kind === 'title' ? HeadingLevel.HEADING_1 : undefined,
     alignment: AlignmentType.CENTER,
-    children: [makeRun(l.text, { bold: true, size: l.kind === 'title' ? 30 : l.kind === 'subtitle' ? 26 : 22 })],
+    children: [makeRun(l.text, { bold: l.kind !== 'customer', size: l.kind === 'title' ? 30 : l.kind === 'subtitle' || l.kind === 'seller' ? 24 : 22 })],
   }));
   const details = noteDetailsLine(header, footer, lang);
   if (details) out.push(new Paragraph({ alignment: AlignmentType.CENTER, children: [makeRun(details, { size: 20 })] }));
@@ -409,7 +423,7 @@ export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [],
     }
   };
 
-  for (const line of noteHeadingLines(header)) {
+  for (const line of noteHeadingLines(header, lang)) {
     drawTextLine(line.text, 40, 12);
     y -= 18;
   }
@@ -485,7 +499,7 @@ function pdfResult(bytes) {
 
 function pdfBlocks({ header, rows, docBlocks, footer, businessSummary = null, mode, lang }) {
   const L = labelsFor(lang);
-  const out = noteHeadingLines(header).map((l) => ({ type: 'text', text: l.text, bold: true, align: 'center', size: l.kind === 'title' ? 16 : l.kind === 'subtitle' ? 13 : 11 }));
+  const out = noteHeadingLines(header, lang).map((l) => ({ type: 'text', text: l.text, bold: l.kind !== 'customer', align: 'center', size: l.kind === 'title' ? 16 : l.kind === 'subtitle' || l.kind === 'seller' ? 13 : 11 }));
   const details = noteDetailsLine(header, footer, lang);
   if (details) out.push({ type: 'text', text: details.replace(/ {4}/g, '  |  '), align: 'center', size: 10 });
   const total = businessSummary ? '' : totalLine(rows, footer, lang);

@@ -302,14 +302,10 @@ function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } 
   const invocation = hasExplicitInvocation ? sourceHeader.invocation : seller.invocation;
   const rows = (doc.items || []).map(row => ({ ...row, rateMin: row.rate ?? row.rateMin ?? null, rateMax: row.rateMax ?? null }));
   const sellerLine = [seller.name, sellerScope, seller.phone, seller.gstin && `GSTIN: ${seller.gstin}`].filter(Boolean).join(' | ');
-  const customerLine = doc.partyName || doc.phone ? `${c('Customer name')}: ${[doc.partyName, doc.phone].filter(Boolean).join(' ')}` : '';
-  const addressLine = [doc.customerAddress, doc.customerGstin && `GSTIN: ${doc.customerGstin}`].filter(Boolean).join(' | ');
-  const blocks = [
-    ...(sellerLine ? [{ type: 'paragraph', text: sellerLine }] : []),
-    ...(customerLine ? [{ type: 'paragraph', text: customerLine }] : []),
-    ...(addressLine ? [{ type: 'paragraph', text: addressLine }] : []),
-    ...(doc.title && doc.title.trim() !== text(doc.customerAddress) ? [{ type: 'heading', text: doc.title }] : []),
-  ];
+  const addrNorm = text(doc.customerAddress).toLowerCase();
+  const docTitleTrim = text(doc.title);
+  const titleMatchesLabel = docTitleTrim.toLowerCase() === text(label).toLowerCase();
+  const blocks = [];
   if (payment) {
     blocks.push({ type: 'paragraph', text: `${c('Paid')}: ${money(payment.amount)} | ${payment.mode}` },
       { type: 'paragraph', text: `${L.sr}: ${payment.id}` },
@@ -323,7 +319,7 @@ function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } 
     }
     if (kind === 'quotation' && doc.taxTotal) blocks.push({ type: 'paragraph', text: `GST: ${money(doc.taxTotal)}` });
   }
-  blocks.push({ type: 'heading', text: `${c('Total')}: ${money(summary.total)}` });
+  blocks.push({ type: 'heading', role: 'grand_total', text: `${c('Total')}: ${money(summary.total)}` });
   if (kind === 'invoice' || summary.paid > 0) {
     blocks.push(
       { type: 'paragraph', text: `${c('Paid')}: ${money(summary.paid)}` },
@@ -333,10 +329,20 @@ function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } 
   if (!payment && doc.notes) blocks.push({ type: 'paragraph', text: doc.notes });
   if (!payment) blocks.push(...(localizedSource.docBlocks || []).filter(block => block.type !== 'table'));
   if (seller.upiId && summary.balance > 0) blocks.push({ type: 'paragraph', text: `UPI: ${seller.upiId}` });
-  const addrNorm = text(doc.customerAddress).toLowerCase();
-  const subtitleParts = [sourceHeader.title, sourceHeader.subtitle]
-    .filter(part => text(part) && (!addrNorm || text(part).toLowerCase() !== addrNorm));
+  const rawSubtitles = [
+    sourceHeader.title,
+    sourceHeader.subtitle,
+    ...(docTitleTrim && (!addrNorm || docTitleTrim.toLowerCase() !== addrNorm) && !titleMatchesLabel ? [docTitleTrim] : []),
+  ];
+  const subtitleParts = rawSubtitles.filter((part, idx) => {
+    const tPart = text(part);
+    if (!tPart) return false;
+    const low = tPart.toLowerCase();
+    if (addrNorm && low === addrNorm) return false;
+    return rawSubtitles.findIndex(other => text(other).toLowerCase() === low) === idx;
+  });
   const header = { ...sourceHeader, ...(text(invocation) ? { invocation: text(invocation) } : {}),
+    ...(sellerLine ? { sellerLine } : {}),
     title: [label, number].filter(Boolean).join(' '),
     subtitle: subtitleParts.join('\n'),
     date: sourceHeader.date || '',

@@ -308,6 +308,11 @@ export default function App() {
   const [pwdPrompt, setPwdPrompt] = useState(null); // { fileId, fileName, incorrect, retryAction }
   const [pwdInput, setPwdInput] = useState('');
   const jobIdRef = useRef(0);
+  const jobRef = useRef(job);
+  jobRef.current = job;
+  const activeToolRef = useRef(activeTool);
+  activeToolRef.current = activeTool;
+  const runAadhaarPipelineRef = useRef(null);
 
   const [proOpen, setProOpen] = useState(false);
   const [proNotice, setProNotice] = useState('');
@@ -350,8 +355,44 @@ export default function App() {
       setProNotice(msg);
       setProOpen(true);
     };
+    const onProActivated = () => {
+      setProOpen(false);
+      setProNotice('');
+      setReaderStatus('unknown');
+      readerCacheRef.current.clear();
+      unifiedCacheRef.current.clear();
+      const nextPre = { ...precomputedNoteByEntryRef.current };
+      let changed = false;
+      for (const [entryId, info] of Object.entries(nextPre)) {
+        if (info?.aiError || info?.aiNote) {
+          delete nextPre[entryId];
+          changed = true;
+        }
+      }
+      if (changed) {
+        precomputedNoteByEntryRef.current = nextPre;
+        setPrecomputedNoteByEntry(nextPre);
+      }
+      const selected = selectedFileIdsRef.current;
+      const tray = selected.length
+        ? customerFilesRef.current.filter((f) => selected.includes(f.id))
+        : customerFilesRef.current;
+      if (!tray.length) return;
+      const retryPipeline = Boolean(
+        jobRef.current?.error || jobRef.current?.active || activeToolRef.current === 'aadhaar'
+      );
+      if (retryPipeline) {
+        setAiEnabled(true);
+        setJob({ active: false, stage: '', progress: 0, error: '' });
+        runAadhaarPipelineRef.current?.(tray, null, true, true);
+      }
+    };
     window.addEventListener('formmitra:pro-required', onProRequired);
-    return () => window.removeEventListener('formmitra:pro-required', onProRequired);
+    window.addEventListener('formmitra:pro-activated', onProActivated);
+    return () => {
+      window.removeEventListener('formmitra:pro-required', onProRequired);
+      window.removeEventListener('formmitra:pro-activated', onProActivated);
+    };
   }, []);
 
   // Website <-> Extension bridge detection & RPC response listener (Desktop web)
@@ -2436,6 +2477,7 @@ export default function App() {
     else if (retry === 'pdf') setPdfTriggerKey((k) => k + 1);
     else if (retry === 'pvc') setPvcTriggerKey((k) => k + 1);
   };
+  runAadhaarPipelineRef.current = runAadhaarPipeline;
 
   const handleOpenAadhaarCrop = async (targetFileId = null) => {
     const target =

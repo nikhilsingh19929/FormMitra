@@ -43,6 +43,10 @@ export default function ProModal({ open, onClose, lang = 'en', notice = '' }) {
           ? `${isHi ? 'सक्रिय' : 'Activated'}: ${res.label}`
           : (isHi ? 'Pro कुंजी सक्रिय हो गई है।' : 'Pro access key activated.')
       );
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('formmitra:pro-activated', { detail: { label: res.label || '' } }));
+      }
+      onClose?.();
     } catch {
       setKeyError(isHi ? 'सत्यापन में त्रुटि, कृपया पुनः प्रयास करें।' : 'Could not verify right now. Please try again.');
     } finally {
