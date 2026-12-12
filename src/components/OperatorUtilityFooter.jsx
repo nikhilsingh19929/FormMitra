@@ -118,7 +118,7 @@ export default function OperatorUtilityFooter({
         </div>
       )}
 
-      {!isExtension && !isAndroidApp && !isMobileViewport && (
+      {!isExtension && !isAndroidApp && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-[20px] bg-white p-3.5 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
           <div className="flex min-w-0 flex-1 items-center gap-2.5 text-[13px] font-medium text-slate-700">
             <ChromeLogoIcon className="h-6 w-6 shrink-0" />
@@ -149,7 +149,7 @@ export default function OperatorUtilityFooter({
         </div>
       )}
 
-      {extNotice && !isExtension && !isAndroidApp && !isMobileViewport && (
+      {extNotice && !isExtension && !isAndroidApp && (
         <div className="space-y-1 rounded-[20px] bg-white p-3.5 text-[13px] text-slate-700 shadow-[0_1px_3px_rgba(15,23,42,0.06)]">
           <div className="flex items-center justify-between gap-2 font-semibold text-slate-900">
             <span className="flex items-center gap-2">
