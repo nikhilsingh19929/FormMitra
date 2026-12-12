@@ -103,6 +103,7 @@ export default function NoteExcelTool({
   const [wordText, setWordText] = useState('');
   const [wordEdited, setWordEdited] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
+  const [busyPct, setBusyPct] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   // Notes are Hindi + English, so this is fixed (a dropdown only caused needless re-reads). AI picks the model.
   const ocrLang = 'eng+hin';
@@ -206,6 +207,7 @@ export default function NoteExcelTool({
         );
 
     setBusyMsg('Reading your note…');
+    setBusyPct(20);
     try {
       const res = await extractStructuredDocumentFromFiles(entries, {
         ocrLang,
@@ -215,7 +217,10 @@ export default function NoteExcelTool({
         signal: controller.signal,
         loadImageFn: loadImageFileToCanvas,
         onProgress: (msg) => {
-          if (jobIdRef.current === myJobId) setBusyMsg(msg);
+          if (jobIdRef.current === myJobId) {
+            setBusyMsg(msg);
+            setBusyPct((prev) => Math.min(92, Math.max(30, prev + 18)));
+          }
         },
       });
       if (jobIdRef.current !== myJobId || controller.signal.aborted) return;
@@ -230,7 +235,7 @@ export default function NoteExcelTool({
       if (err?.name === 'AbortError' || jobIdRef.current !== myJobId) return;
       setErrorMsg(isAiServiceError(err) ? (err?.message || 'AI reader unavailable') : '');
     } finally {
-      if (jobIdRef.current === myJobId) setBusyMsg('');
+      if (jobIdRef.current === myJobId) { setBusyMsg(''); setBusyPct(0); }
     }
   };
 
@@ -238,6 +243,7 @@ export default function NoteExcelTool({
     abortRef.current?.abort();
     jobIdRef.current += 1;
     setBusyMsg('');
+    setBusyPct(0);
   };
 
   useEffect(() => {
@@ -336,22 +342,22 @@ export default function NoteExcelTool({
     };
     try {
       if (kind === 'xlsx') {
-        setBusyMsg('Building Excel (.xlsx)…');
+        setBusyMsg('Building Excel (.xlsx)…'); setBusyPct(55);
         const { blob } = await exportTableToXlsx(payload);
         downloadBlob(blob, noteFileName(note.header, 'xlsx', 'Table', Date.now(), downloadLang));
       } else if (kind === 'docx') {
-        setBusyMsg('Building editable Word (.docx)…');
+        setBusyMsg('Building editable Word (.docx)…'); setBusyPct(55);
         const { blob } = await exportTableToDocx(payload);
         downloadBlob(blob, noteFileName(note.header, 'docx', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       } else if (kind === 'pdf') {
-        setBusyMsg('Embedding Devanagari font & building PDF…');
+        setBusyMsg('Embedding Devanagari font & building PDF…'); setBusyPct(55);
         const { blob } = await exportTableToPdf(payload);
         downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       }
     } catch (err) {
       setErrorMsg(err?.message || t.lowQualitySub || 'AI reader unavailable');
     } finally {
-      setBusyMsg('');
+      setBusyMsg(''); setBusyPct(0);
     }
   };
 
@@ -479,8 +485,9 @@ export default function NoteExcelTool({
 
         {busyMsg && (
           <ProcessingNotice
-            title={t.processingWaitTitle || 'Please wait — good things take time'}
+            title={busyMsg || t.processingWaitTitle || 'Please wait — good things take time'}
             subtitle={t.processingWaitSub || 'Preparing your document'}
+            progress={busyPct}
             cancelLabel={t.cancelJob || 'Stop'}
             onCancel={cancelActiveRun}
           />

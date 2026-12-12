@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Download, Share2, Plus, Trash2, Eye, Settings2 } from 'lucide-react';
+import { Download, Share2, Plus, Trash2, Eye, Settings2, RotateCcw } from 'lucide-react';
 import { LABELS } from '../utils/noteMeta.js';
 import { businessCopy } from '../core/businessCopy.js';
 import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFormatOptions, pick } from '../core/businessTypes.js';
 import PickerSheet from './PickerSheet.jsx';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
-  saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
+  saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, voidBusinessPayment, findBusinessDocument,
   getBusinessPayments, businessDocumentSummary, businessDocumentPayload, businessDraftPayload, businessDraftFromDocument, deleteBusinessDocument, deleteBusinessDraft } from '../core/businessDocuments.js';
 import { noteSourceFingerprint, noteForBusinessDraft } from '../core/noteDocument.js';
 
@@ -307,7 +307,10 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
           <label className="text-xs font-bold">{`${L.subtotal} − ${L.amount}`}<input className={input} inputMode="decimal" value={draft.discount} onChange={e => update({ discount:e.target.value })} /></label>
           <label className="text-xs font-bold">GST<input className={input} inputMode="decimal" value={draft.gstRate} onChange={e => update({ gstRate:e.target.value })} /></label>
-          <select className={input} value={draft.taxType} onChange={e => update({ taxType:e.target.value })}><option value="none">0%</option><option value="cgst_sgst">CGST+SGST</option><option value="igst">IGST</option></select>
+          <PickerSheet label="GST" hideLabel value={draft.taxType}
+            onChange={val => update({ taxType: val })}
+            options={[{ id: 'none', label: '0%' }, { id: 'cgst_sgst', label: 'CGST+SGST' }, { id: 'igst', label: 'IGST' }]}
+            triggerClassName="flex min-h-[38px] w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-left text-sm font-semibold text-[#0F172A]" />
           <textarea className={input} aria-label={c('Note (optional)')} placeholder={c('Note (optional)')} value={draft.notes} onChange={e => update({ notes:e.target.value })} />
         </div>
       </details>
@@ -357,11 +360,20 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       {summary.balance > 0 && <form onSubmit={addPayment} className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
         <h4 className="text-xs font-bold">{c('Record Advance / Payment')}</h4>
         <div className="grid grid-cols-2 gap-2"><input className={input} aria-label={c('Amount ₹')} placeholder={c('Amount ₹')} inputMode="decimal" value={amount} onChange={e => setAmount(e.target.value)} required />
-          <select className={input} aria-label={c('Payment Received')} value={paymentMode} onChange={e => setPaymentMode(e.target.value)}><option value="cash">{c('Cash')}</option><option value="upi">UPI</option><option value="bank">{c('Bank')}</option></select></div>
+          <PickerSheet label={c('Payment Received')} hideLabel ariaLabel={c('Payment Received')} value={paymentMode}
+            onChange={val => setPaymentMode(val)}
+            options={[{ id: 'cash', label: c('Cash') }, { id: 'upi', label: 'UPI' }, { id: 'bank', label: c('Bank') }]}
+            triggerClassName="flex min-h-[38px] w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] px-3 text-left text-sm font-semibold text-[#0F172A]" /></div>
         <button className={`${primary} w-full`} type="submit">{c('Payment Received')}</button>
       </form>}
       {payments.length > 0 && <div className="space-y-2">{payments.map(payment => <div key={payment.id} className="flex items-center justify-between gap-2 text-xs border-t border-[#E2E8F0] pt-2"><span>{new Date(payment.createdAt || payment.timestamp).toLocaleDateString()} · {payment.mode} · {cash(payment.amount)}</span>
-        <button type="button" className={button} onClick={() => exportPdf(false,payment.id)} disabled={working}><Download className="w-3.5 h-3.5 inline mr-1" />{c('Payment Received')}</button></div>)}</div>}
+        <div className="flex items-center gap-1.5">
+          <button type="button" className={button} onClick={() => exportPdf(false,payment.id)} disabled={working}><Download className="w-3.5 h-3.5 inline mr-1" />{c('Payment Received')}</button>
+          <button type="button" className={button} aria-label={t.remove || 'Revert'} onClick={() => {
+            if (!globalThis.confirm?.(`${c('Payment Received')} · ${cash(payment.amount)} · ${t.remove || 'Remove'}?`)) return;
+            setState(previous => voidBusinessPayment(previous, selectedRef, payment.id).state);
+          }}><RotateCcw className="w-3.5 h-3.5" /></button>
+        </div></div>)}</div>}
     </div>}
 
     {((state.businessDrafts || []).some(row => !row.deletedAt) || history.length > 0) && <details className="rounded-2xl border border-[#E4E8EC] bg-white p-3" open={!draft && !document || undefined}>

@@ -188,7 +188,7 @@ export function ensurePartyByName(state, name, phone = '', kind = 'customer') {
   const cleanName = String(name || '').trim();
   if (!cleanName) return { state, party: null };
   const cleanPhone = String(phone || '').replace(/[^\d+]/g, '').slice(0, 15);
-  const candidates = state.parties.filter(p => identity(p.name) === identity(cleanName) && (!cleanPhone || !p.phone || p.phone === cleanPhone));
+  const candidates = (state.parties || []).filter(p => !p.deletedAt && identity(p.name) === identity(cleanName) && (!cleanPhone || !p.phone || p.phone === cleanPhone));
   const hit = candidates.length === 1 ? candidates[0] : null;
   if (hit) {
     const nextKind = hit.kind === kind ? hit.kind : 'both';
@@ -306,6 +306,105 @@ export function deleteProject(state, projectId) {
     },
   };
 }
+export function deleteParty(state, partyId, { protectLinked = true } = {}) {
+  const party = (state.parties || []).find(p => p.id === partyId && !p.deletedAt);
+  if (!party) return { state, deleted: false, reason: 'missing' };
+  const voidedIds = new Set((state.khataEvents || []).filter(e => e.kind === 'void' && e.voidOfId).map(e => e.voidOfId));
+  const hasEvents = (state.khataEvents || []).some(e => e.partyId === partyId && e.kind !== 'void' && !voidedIds.has(e.id));
+  const hasDocs = (state.quotations || []).some(q => !q.deletedAt && q.partyId === partyId)
+    || (state.invoices || []).some(inv => !inv.deletedAt && inv.partyId === partyId)
+    || (state.projects || []).some(pr => !pr.deletedAt && pr.partyId === partyId)
+    || (state.purchaseBills || []).some(pb => !pb.deletedAt && pb.supplierId === partyId);
+  if (protectLinked && (hasEvents || hasDocs)) return { state, deleted: false, reason: 'linked' };
+  const deletedAt = Date.now();
+  return {
+    deleted: true,
+    state: {
+      ...state,
+      parties: state.parties.map(p => p.id === partyId ? { ...p, deletedAt, updatedAt: deletedAt } : p),
+    },
+  };
+}
+
+export function deleteProjectExpense(state, projectId, expenseId) {
+  const deletedAt = Date.now();
+  return {
+    ...state,
+    projects: (state.projects || []).map(p => p.id !== projectId ? p : {
+      ...p,
+      expenses: (p.expenses || []).map(e => e.id === expenseId ? { ...e, deletedAt, updatedAt: deletedAt } : e),
+      updatedAt: deletedAt,
+    }),
+  };
+}
+
+export function revertProjectAdvance(state, projectId, advanceId) {
+  const proj = (state.projects || []).find(p => p.id === projectId && !p.deletedAt);
+  const adv = proj?.advances?.find(a => a.id === advanceId && !a.deletedAt);
+  if (!proj || !adv) return state;
+  const deletedAt = Date.now();
+  let nextState = {
+    ...state,
+    projects: state.projects.map(p => p.id !== projectId ? p : {
+      ...p,
+      advances: (p.advances || []).map(a => a.id === advanceId ? { ...a, deletedAt, updatedAt: deletedAt } : a),
+      updatedAt: deletedAt,
+    }),
+  };
+  const voidedIds = new Set((nextState.khataEvents || []).filter(e => e.kind === 'void' && e.voidOfId).map(e => e.voidOfId));
+  const targetEvent = (adv.khataEventId && (nextState.khataEvents || []).find(e => e.id === adv.khataEventId))
+    || (nextState.khataEvents || []).find(e => e.kind === 'payment_in' && e.refType === 'project_advance' && e.refId === projectId && !voidedIds.has(e.id) && roundMoney(e.amount) === roundMoney(adv.amount));
+  if (targetEvent) {
+    nextState = voidKhataEvent(nextState, targetEvent.id, `Reverted advance: ${proj.name}`);
+  }
+  nextState.invoices = (nextState.invoices || []).map(invoice => {
+    if (invoice.deletedAt || invoice.projectId !== proj.id) return invoice;
+    const paidAmount = roundMoney(Math.min(invoice.total, Math.max(0, invoiceCollections(nextState, invoice))));
+    return { ...invoice, paidAmount, status: paidAmount >= invoice.total ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid', updatedAt: deletedAt };
+  });
+  return updateProjectCollections(nextState);
+}
+
+export function deleteInventoryItem(state, itemId) {
+  const item = (state.items || []).find(it => it.id === itemId && !it.deletedAt);
+  if (!item) return state;
+  const deletedAt = Date.now();
+  return {
+    ...state,
+    items: state.items.map(it => it.id === itemId ? { ...it, deletedAt, updatedAt: deletedAt } : it),
+  };
+}
+
+export function deletePurchaseBill(state, billId) {
+  const bill = (state.purchaseBills || []).find(pb => pb.id === billId && !pb.deletedAt);
+  if (!bill) return state;
+  const deletedAt = Date.now();
+  let nextState = {
+    ...state,
+    purchaseBills: state.purchaseBills.map(pb => pb.id === billId ? { ...pb, deletedAt, updatedAt: deletedAt } : pb),
+  };
+  for (const line of bill.items || []) {
+    if (line.itemId && cleanNum(line.qty) > 0) {
+      nextState = recordStockMovement(nextState, {
+        itemId: line.itemId,
+        kind: 'return_out',
+        deltaQty: cleanNum(line.qty),
+        unitRate: cleanNum(line.rate),
+        refType: 'purchase_bill_void',
+        refId: bill.id,
+        note: `Deleted ${bill.billNo}`,
+        timestamp: deletedAt,
+      });
+    }
+  }
+  for (const ev of state.khataEvents || []) {
+    if ((ev.refType === 'purchase_bill' || ev.refType === 'purchase_payment') && ev.refId === bill.id) {
+      nextState = voidKhataEvent(nextState, ev.id, `Deleted ${bill.billNo}`);
+    }
+  }
+  return nextState;
+}
+
 export function convertQuotationToProject(state, quotationId) {
   const qt = state.quotations.find((q) => q.id === quotationId);
   if (!qt || qt.deletedAt) return { state, project: null };
@@ -369,11 +468,14 @@ export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash',
   if (amt <= 0) return state;
   const proj = state.projects.find((p) => p.id === projectId);
   if (!proj) return state;
+  const advId = makeId('adv');
+  const khataEventId = proj.partyId ? makeId('kh') : '';
   const adv = {
-    id: makeId('adv'),
+    id: advId,
     amount: amt,
     mode: ['cash', 'upi', 'bank'].includes(mode) ? mode : 'cash',
     note: String(note || '').trim().slice(0, 120),
+    ...(khataEventId ? { khataEventId } : {}),
     timestamp,
   };
   let nextState = {
@@ -392,6 +494,10 @@ export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash',
       refId: proj.id,
       note: `Project advance: ${proj.name}`,
     });
+    nextState = {
+      ...nextState,
+      khataEvents: nextState.khataEvents.map((row, idx) => idx === 0 ? { ...row, id: khataEventId } : row),
+    };
   }
   let unallocated = amt;
   nextState.invoices = nextState.invoices.map(invoice => {
@@ -408,8 +514,8 @@ export function addProjectAdvance(state, projectId, { amount = 0, mode = 'cash',
 export function summarizeProject(project) {
   if (!project) return { quotedTotal: 0, expenseTotal: 0, advanceTotal: 0, netProfit: 0, remainingToCollect: 0 };
   const quotedTotal = roundMoney(project.quotedTotal);
-  const expenseTotal = roundMoney((project.expenses || []).reduce((sum, e) => sum + cleanNum(e.amount), 0));
-  const advanceTotal = roundMoney((project.advances || []).reduce((sum, a) => sum + cleanNum(a.amount), 0));
+  const expenseTotal = roundMoney((project.expenses || []).filter(e => !e.deletedAt).reduce((sum, e) => sum + cleanNum(e.amount), 0));
+  const advanceTotal = roundMoney((project.advances || []).filter(a => !a.deletedAt).reduce((sum, a) => sum + cleanNum(a.amount), 0));
   return {
     quotedTotal,
     expenseTotal,
@@ -470,6 +576,7 @@ export function computePartyBalances(state) {
   );
   const byParty = Object.create(null);
   for (const p of state.parties || []) {
+    if (p.deletedAt) continue;
     byParty[p.id] = { party: p, balance: 0, totalDebit: 0, totalCredit: 0, eventCount: 0 };
   }
   for (const ev of state.khataEvents || []) {
@@ -597,8 +704,10 @@ export function parseBusinessEntryText(rawText, { parties = [], projects = [] } 
   if (!text) return null;
 
   const lower = text.toLowerCase();
-  const matchedParty = parties.find((p) => lower.includes(p.name.toLowerCase())) || null;
-  const matchedProject = projects.find((pr) =>
+  const activeParties = (parties || []).filter(p => !p.deletedAt);
+  const activeProjects = (projects || []).filter(p => !p.deletedAt);
+  const matchedParty = activeParties.find((p) => lower.includes(p.name.toLowerCase())) || null;
+  const matchedProject = activeProjects.find((pr) =>
     lower.includes(pr.name.toLowerCase()) ||
     (matchedParty && pr.partyId === matchedParty.id && pr.status === 'active')
   ) || null;
@@ -728,7 +837,7 @@ function nextDocumentSequence(records, field, prefix, sequence) {
 export function findItemByBarcodeOrSku(state, query = '') {
   const q = identity(query);
   if (!q) return null;
-  const items = state.items || [];
+  const items = (state.items || []).filter(it => !it.deletedAt);
   const identifiers = items.filter(it => (it.sku && identity(it.sku) === q) || (it.barcode && identity(it.barcode) === q));
   if (identifiers.length) return identifiers.length === 1 ? identifiers[0] : null;
   const names = items.filter(it => identity(it.name) === q);
@@ -737,12 +846,13 @@ export function findItemByBarcodeOrSku(state, query = '') {
 
 function matchInventoryLine(state, line) {
   const compatible = item => !line.unit || !item.unit || unitIdentity(line.unit) === unitIdentity(item.unit);
-  let item = line.itemId ? state.items.find(it => it.id === line.itemId) : null;
+  const activeItems = (state.items || []).filter(it => !it.deletedAt);
+  let item = line.itemId ? activeItems.find(it => it.id === line.itemId) : null;
   if (!item) {
     const matches = [];
     for (const value of [line.sku, line.barcode].filter(Boolean)) {
       const q = identity(value);
-      const hits = state.items.filter(it => identity(it.sku) === q || identity(it.barcode) === q);
+      const hits = activeItems.filter(it => identity(it.sku) === q || identity(it.barcode) === q);
       if (hits.length > 1) return null;
       if (hits.length) matches.push(hits[0]);
     }
@@ -751,7 +861,7 @@ function matchInventoryLine(state, line) {
   }
   if (!item) {
     const name = identity(line.item || line.name);
-    const matches = state.items.filter(it => name && identity(it.name) === name && compatible(it));
+    const matches = activeItems.filter(it => name && identity(it.name) === name && compatible(it));
     item = matches.length === 1 ? matches[0] : null;
   }
   return item && compatible(item) ? item : null;
@@ -872,6 +982,7 @@ export function recordPurchaseBill(
 ) {
   const signature = purchaseSignature(state, items);
   const duplicate = (state.purchaseBills || []).find(bill => {
+    if (bill.deletedAt) return false;
     const sameSource = sourceDocKey && bill.sourceDocKey === sourceDocKey;
     const sameNumber = billNo && identity(bill.billNo) === identity(billNo) && identity(bill.supplierName) === identity(supplierName || 'Cash Supplier');
     return (sameSource || sameNumber) && purchaseSignature(state, bill.items) === signature;
@@ -994,7 +1105,7 @@ export function recordPurchaseBill(
 }
 
 export function summarizeInventoryAndProfit(state) {
-  const items = state.items || [];
+  const items = (state.items || []).filter(it => !it.deletedAt);
   const lowStockItems = items.filter((it) => cleanNum(it.stockQty) <= cleanNum(it.lowStockThreshold ?? 5));
   const totalStockValueCost = roundMoney(
     items.reduce((s, it) => s + Math.max(0, cleanNum(it.stockQty)) * cleanNum(it.purchaseRate), 0)
@@ -1012,7 +1123,7 @@ export function summarizeInventoryAndProfit(state) {
   const activeInvoices = (state.invoices || []).filter(inv => !inv.deletedAt);
   const totalBilledRevenue = roundMoney(activeInvoices.reduce((s, inv) => s + cleanNum(inv.total), 0));
   const totalCollected = roundMoney(activeInvoices.reduce((s, inv) => s + cleanNum(inv.paidAmount), 0));
-  const totalPurchaseSpend = roundMoney((state.purchaseBills || []).reduce((s, pb) => s + cleanNum(pb.total), 0));
+  const totalPurchaseSpend = roundMoney((state.purchaseBills || []).filter(pb => !pb.deletedAt).reduce((s, pb) => s + cleanNum(pb.total), 0));
   const projectSummaries = (state.projects || []).filter(p => !p.deletedAt).map((p) => summarizeProject(p));
   const totalProjectQuoted = roundMoney(projectSummaries.reduce((s, p) => s + p.quotedTotal, 0));
   const totalProjectCost = roundMoney(projectSummaries.reduce((s, p) => s + p.expenseTotal, 0));
@@ -1054,7 +1165,11 @@ function mergeByIdLatest(localArr = [], incomingArr = []) {
     if (prev) {
       for (const key of ['expenses', 'advances']) {
         if (Array.isArray(prev[key]) || Array.isArray(item[key])) {
-          winner = { ...winner, [key]: mergeAppendOnlyById(prev[key] || [], item[key] || []) };
+          const mergedSub = mergeAppendOnlyById(prev[key] || [], item[key] || []).map(row => {
+            const del = Math.max(Number(prev[key]?.find(x => x.id === row.id)?.deletedAt) || 0, Number(item[key]?.find(x => x.id === row.id)?.deletedAt) || 0);
+            return del ? { ...row, deletedAt: del, updatedAt: Math.max(del, Number(row.updatedAt) || 0) } : row;
+          });
+          winner = { ...winner, [key]: mergedSub };
         }
       }
     }
@@ -1073,7 +1188,7 @@ function invoiceCollections(state, invoice) {
   const voided = new Set(state.khataEvents.filter(ev => ev.kind === 'void').map(ev => ev.voidOfId));
   const eventIds = new Set(state.khataEvents.map(ev => ev.id));
   const anonymousPayments = (state.businessPayments || []).reduce((sum, ev) =>
-    !eventIds.has(ev.id) && !voided.has(ev.id) && (ev.documentId === invoice.id || (invoice.quotationId && ev.quotationId === invoice.quotationId)) ? sum + cleanNum(ev.amount) : sum, 0);
+    !ev.deletedAt && !ev.voidedAt && !eventIds.has(ev.id) && !voided.has(ev.id) && (ev.documentId === invoice.id || (invoice.quotationId && ev.quotationId === invoice.quotationId)) ? sum + cleanNum(ev.amount) : sum, 0);
   return state.khataEvents.reduce((sum, ev) => {
     if (ev.kind !== 'payment_in' || voided.has(ev.id)) return sum;
     const matches = (ev.refType === 'invoice_payment' && ev.refId === invoice.id) ||
@@ -1093,7 +1208,7 @@ function updateProjectCollections(state) {
     const explicitPayments = state.khataEvents.reduce((sum, event) =>
       event.kind === 'payment_in' && event.refType === 'invoice_payment' && ids.has(event.refId) && !voided.has(event.id)
         ? sum + cleanNum(event.amount) : sum, 0);
-    const advances = (project.advances || []).reduce((sum, advance) => sum + cleanNum(advance.amount), 0);
+    const advances = (project.advances || []).filter(a => !a.deletedAt).reduce((sum, advance) => sum + cleanNum(advance.amount), 0);
     const paid = invoices.reduce((sum, invoice) => sum + cleanNum(invoice.paidAmount), 0);
     return { ...project, invoicePaymentsTotal: roundMoney(Math.max(0, explicitPayments, paid - advances)) };
   });
@@ -1130,13 +1245,13 @@ export function mergeBizStates(localState, rawBackupOrState) {
       ...Object.fromEntries(Object.entries(b.businessProfile || {}).filter(([, v]) => Boolean(String(v || '').trim()))),
     },
     businessDrafts: mergeBusinessRecords(a.businessDrafts, b.businessDrafts),
-    businessPayments: mergeAppendOnlyById(a.businessPayments, b.businessPayments),
-    parties: mergeByIdLatest(a.parties, b.parties),
-    items: mergeByIdLatest(a.items, b.items),
+    businessPayments: mergeBusinessRecords(a.businessPayments, b.businessPayments),
+    parties: mergeBusinessRecords(a.parties, b.parties),
+    items: mergeBusinessRecords(a.items, b.items),
     quotations: mergeBusinessRecords(a.quotations, b.quotations),
     projects: mergeBusinessRecords(a.projects, b.projects),
     invoices: mergeBusinessRecords(a.invoices, b.invoices),
-    purchaseBills: mergeByIdLatest(a.purchaseBills, b.purchaseBills),
+    purchaseBills: mergeBusinessRecords(a.purchaseBills, b.purchaseBills),
     khataEvents: mergeAppendOnlyById(a.khataEvents, b.khataEvents),
     stockMovements: mergeAppendOnlyById(a.stockMovements, b.stockMovements),
     nextQuoteSeq: Math.max(cleanNum(a.nextQuoteSeq) || 1, cleanNum(b.nextQuoteSeq) || 1),

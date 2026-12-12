@@ -210,7 +210,7 @@ export function getBusinessPayments(state, ref) {
   const voided = new Set(state.khataEvents.filter(row => row.kind === 'void').map(row => row.voidOfId));
   const payments = new Map();
   for (const row of state.businessPayments || []) {
-    if (!voided.has(row.id) && (row.documentId === document.id || row.quotationId === quoteId)) payments.set(row.id, row);
+    if (!row.deletedAt && !row.voidedAt && !voided.has(row.id) && (row.documentId === document.id || row.quotationId === quoteId)) payments.set(row.id, row);
   }
   for (const row of state.khataEvents) {
     if (row.kind !== 'payment_in' || voided.has(row.id)) continue;
@@ -252,6 +252,29 @@ export function recordBusinessPayment(state, ref, payment) {
     amount: roundMoney(amount), mode, note: text(payment.note), createdAt: Date.now(), timestamp: Date.now() };
   next = { ...next, businessPayments: [...(next.businessPayments || []), entry] };
   return { state: next, document: findBusinessDocument(next, ref), payment: entry, errors: [] };
+}
+
+export function voidBusinessPayment(state, ref, paymentId) {
+  const document = findBusinessDocument(state, ref);
+  if (!document) return { state, document: null, errors: [error('document')] };
+  const payments = getBusinessPayments(state, ref);
+  const target = payments.find(p => p.id === paymentId);
+  if (!target) return { state, document, errors: [error('payment')] };
+  const voidedAt = Date.now();
+  let next = voidKhataEvent(state, paymentId, `Reverted payment on ${document.invoiceNo || document.quoteNo}`);
+  next = {
+    ...next,
+    businessPayments: (next.businessPayments || []).map(row => row.id === paymentId ? { ...row, voidedAt, deletedAt: voidedAt, updatedAt: voidedAt } : row),
+  };
+  if (ref.kind === 'invoice') {
+    const paidAmount = roundMoney(Math.max(0, Number(document.paidAmount || 0) - Number(target.amount || 0)));
+    const status = paidAmount >= document.total ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid';
+    next = {
+      ...next,
+      invoices: next.invoices.map(inv => inv.id === document.id ? { ...inv, paidAmount, status, updatedAt: voidedAt } : inv),
+    };
+  }
+  return { state: next, document: findBusinessDocument(next, ref), errors: [] };
 }
 
 function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } = {}) {

@@ -1523,7 +1523,7 @@ export default function App() {
     autoRouteIntakeRef.current = false;
     setMixedBatchInfo(null);
     setPwdPrompt(null);
-    setJob({ active: true, stage: t.aadhaarScanning, progress: 0, error: '' });
+    setJob({ active: true, stage: t.aadhaarScanning, progress: 5, error: '' });
 
     try {
       const context = isExtension ? await (await loadTabAutofill()).inspectActiveChromeTab() : null;
@@ -1641,6 +1641,7 @@ export default function App() {
               setJob((j) => ({
                 ...j,
                 stage: stage === 'vision' ? t.aiReadingStage : stage === 'local' ? t.aadhaarOcrRunning : t.aadhaarScanning,
+                progress: stage === 'vision' ? Math.max(j.progress || 0, 45) : stage === 'local' ? Math.max(j.progress || 0, 25) : Math.max(j.progress || 0, 10),
               }));
             }
           },
@@ -1789,7 +1790,7 @@ export default function App() {
               let unifiedBatchErr = '';
               if (!unifiedBatch) {
                 try {
-                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage, progress: Math.max(j.progress || 0, 45) }));
                   unifiedBatch = await readUnifiedVisionDocument(camCanvases, {
                     endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                     token: '',
@@ -1851,7 +1852,7 @@ export default function App() {
               let idBatchDoc = cachedIdBatch || null;
               if (!idBatchDoc) {
                 try {
-                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+                  if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage, progress: Math.max(j.progress || 0, 45) }));
                   idBatchDoc = await readVisionDocument(camCanvases, {
                     endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                     token: '',
@@ -1959,7 +1960,7 @@ export default function App() {
               readerCacheRef.current.set(idCacheKey, persistedId);
             }
             const readIdFastCached = async (pg, customCacheKey = idCacheKey) => {
-              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage, progress: Math.max(j.progress || 0, 45) }));
               const out = await readVisionDocument(pg.slice(0, 4), {
                 endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',
@@ -1976,7 +1977,7 @@ export default function App() {
               return out;
             };
             const readUnifiedCached = async (pg, customPersistKey = unifiedPersistKey) => {
-              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage }));
+              if (jobIdRef.current === myJobId) setJob((j) => ({ ...j, stage: t.aiReadingStage, progress: Math.max(j.progress || 0, 45) }));
               const out = await readUnifiedVisionDocument(pg, {
                 endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',

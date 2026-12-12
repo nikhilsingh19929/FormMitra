@@ -16,6 +16,7 @@ import {
   Share2,
 } from 'lucide-react';
 import ProcessingNotice from './ProcessingNotice';
+import PickerSheet from './PickerSheet';
 import {
   detectDocumentCornersAsync,
   rotateCanvas90,
@@ -118,6 +119,7 @@ export default function ScannerTool({
   const [activePageId, setActivePageId] = useState(null);
   const [loadingBatch, setLoadingBatch] = useState(false);
   const [busyMsg, setBusyMsg] = useState('');
+  const [busyPct, setBusyPct] = useState(0);
   const [searchablePdf, setSearchablePdf] = useState(true);
   const [ocrLang, setOcrLang] = useState('eng');
   const [ocrPreviewText, setOcrPreviewText] = useState('');
@@ -311,9 +313,11 @@ export default function ScannerTool({
     if (!imageOnly.length) return;
     setErrorMsg('');
     setBusyMsg('Loading photos…');
+    setBusyPct(10);
     try {
       const added = [];
       for (let i = 0; i < imageOnly.length; i++) {
+        setBusyPct(Math.max(10, Math.round(((i + 1) / imageOnly.length) * 85)));
         const entry = await fileToBatchPageEntry(imageOnly[i], i);
         const canvas = await getRotatedCanvasForPage(entry);
         if (canvas) {
@@ -347,10 +351,8 @@ export default function ScannerTool({
       setErrorMsg(err?.message || 'Failed to add image(s)');
     } finally {
       setBusyMsg('');
+      setBusyPct(0);
     }
-  };
-
-  const handleRotatePage = async (pageId, deltaDeg = 90) => {
     const target = batchRef.current?.pages?.find((p) => p.id === pageId);
     if (!target) return;
     const nextRot = (((target.rotationDeg || 0) + deltaDeg) % 360 + 360) % 360;
@@ -475,7 +477,11 @@ export default function ScannerTool({
         {
           searchable: searchablePdf,
           ocrLang,
-          onProgress: (info) => setBusyMsg(info.stage),
+          onProgress: (info) => {
+            setBusyMsg(info.stage);
+            const pct = info.percent ?? (info.total ? Math.round(((info.pageIndex + 1) / info.total) * 90) : 0);
+            if (pct > 0) setBusyPct(pct);
+          },
         }
       );
       if (res.ocrText) setOcrPreviewText(res.ocrText);
@@ -493,6 +499,7 @@ export default function ScannerTool({
     if (!batch?.pages?.length) return;
     setErrorMsg('');
     setBusyMsg(searchablePdf ? 'Running 300 DPI OCR & building searchable PDF…' : 'Building multi-page PDF…');
+    setBusyPct(20);
     try {
       const { res, filename } = await buildPdfExportFile();
       const url = URL.createObjectURL(res.blob);
@@ -512,6 +519,7 @@ export default function ScannerTool({
     if (!batch?.pages?.length || !canNativeFileShare) return;
     setErrorMsg('');
     setBusyMsg('Preparing PDF to share…');
+    setBusyPct(20);
     try {
       const { res, filename } = await buildPdfExportFile();
       const file = new File([res.blob], filename, { type: 'application/pdf' });
@@ -598,12 +606,13 @@ export default function ScannerTool({
     }
 
     setBusyMsg('Upscaling ~2x & running local OCR…');
+    setBusyPct(25);
     const rotated = await getRotatedCanvasForPage(activePage);
     if (!rotated) return;
     const processed = renderProcessedPageCanvas(rotated, { ...activePage, rotationDeg: 0 });
     if (!processed) return;
     try {
-      const res = await recognizeCanvasWithWordBoxes(processed, { ocrLang, upscale: true });
+      const res = await recognizeCanvasWithWordBoxes(processed, { ocrLang, upscale: true, onProgress: (pct) => { if (Number.isFinite(Number(pct))) setBusyPct(Math.max(25, Number(pct))); } });
       const enriched = { ...res, cacheKey };
       setOcrPreviewText(res.text || '(No text detected)');
       await saveCachedOcrResult(cacheKey, enriched);
@@ -625,6 +634,7 @@ export default function ScannerTool({
   const handleSendToFormMitraTool = async (toolId) => {
     if (!onSendToTool || !batch?.pages?.length) return;
     setBusyMsg('Preparing scanned pages…');
+    setBusyPct(30);
     const built = await buildAllProcessedCanvases();
     try {
       const files = [];
@@ -702,7 +712,7 @@ export default function ScannerTool({
         </div>
       </header>
 
-      {busy && <ProcessingNotice title={busyMsg || (t.processingWaitTitle || 'Preparing your scan')} subtitle={t.processingWaitSub || 'Your files stay on this device'} />}
+      {busy && <ProcessingNotice title={busyMsg || (t.processingWaitTitle || 'Preparing your scan')} subtitle={t.processingWaitSub || 'Your files stay on this device'} progress={busyPct} />}
 
       {!pageCount ? (
         <section onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); if (e.dataTransfer.files?.length) handleAddFiles(e.dataTransfer.files); }} className="relative overflow-hidden rounded-[28px] border border-slate-200 bg-white p-5 shadow-sm sm:p-8">
@@ -761,7 +771,22 @@ export default function ScannerTool({
                 <summary className="cursor-pointer list-none text-xs font-semibold text-slate-500 hover:text-slate-800">More export options</summary>
                 <div className="mt-3 space-y-3">
                   <label className="flex items-center justify-between gap-3 text-xs font-medium text-slate-600"><span>Searchable PDF</span><input type="checkbox" checked={searchablePdf} onChange={(e) => setSearchablePdf(e.target.checked)} className="h-4 w-4 rounded accent-emerald-600" /></label>
-                  <label className="flex items-center justify-between gap-3 text-xs font-medium text-slate-600"><span>OCR language</span><select value={ocrLang} onChange={(e) => setOcrLang(e.target.value)} className="min-h-9 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700"><option value="eng">English</option><option value="eng+hin">English + Hindi</option></select></label>
+                  <div className="flex items-center justify-between gap-3 text-xs font-medium text-slate-600">
+                    <span>OCR language</span>
+                    <div className="w-40">
+                      <PickerSheet
+                        label="OCR language"
+                        hideLabel
+                        value={ocrLang}
+                        onChange={(val) => setOcrLang(val)}
+                        options={[
+                          { id: 'eng', label: 'English' },
+                          { id: 'eng+hin', label: 'English + Hindi' },
+                        ]}
+                        triggerClassName="flex min-h-9 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-2.5 text-left text-xs font-semibold text-slate-700"
+                      />
+                    </div>
+                  </div>
                   {canNativeFileShare && <div className="grid grid-cols-2 gap-2">
                     <button type="button" disabled={busy} onClick={handleSharePdf} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-emerald-50 px-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"><Share2 className="h-3.5 w-3.5" />Share PDF</button>
                     <button type="button" disabled={busy} onClick={handleSharePng} className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-sky-50 px-2 text-xs font-semibold text-sky-700 hover:bg-sky-100 disabled:opacity-50"><Share2 className="h-3.5 w-3.5" />Share image</button>

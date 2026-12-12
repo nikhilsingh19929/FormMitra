@@ -6,6 +6,7 @@ import { splitPersonNameParts } from '../utils/aadhaarOcr';
 import { buildBusinessExportPayload, buildCrossDocumentComparison, exportReportToCsv } from '../utils/docPipeline';
 import { HOUSEHOLD_ROLES, PORTAL_WORKFLOWS, buildMissingDocsWhatsAppReply } from '../core/customerPacket';
 import { AadhaarCandyIcon } from './AppIcons';
+import PickerSheet from './PickerSheet';
 
 export default function AadhaarTool({
   t,
@@ -349,15 +350,16 @@ export default function AadhaarTool({
                           </span>
                           <span className="truncate">{entry.entryName}{entry.name ? ` · ${entry.name}` : ''}</span>
                         </span>
-                        <select
-                          value={roleVal}
-                          onChange={(e) => onAssignEntryRole?.(entry.entryId, e.target.value)}
-                          className="text-[11px] font-bold bg-[#F1F5F9] border border-[#CBD5E1] rounded-lg px-2 py-0.5 text-[#0F172A] cursor-pointer"
-                        >
-                          {HOUSEHOLD_ROLES.map((r) => (
-                            <option key={r.id} value={r.id}>{lang === 'hi' ? r.hi : r.en}</option>
-                          ))}
-                        </select>
+                        <div className="w-32 shrink-0">
+                          <PickerSheet
+                            label={lang === 'hi' ? 'भूमिका' : 'Role'}
+                            hideLabel
+                            value={roleVal}
+                            onChange={(val) => onAssignEntryRole?.(entry.entryId, val)}
+                            options={HOUSEHOLD_ROLES.map((r) => ({ id: r.id, label: lang === 'hi' ? r.hi : r.en }))}
+                            triggerClassName="flex min-h-[32px] w-full min-w-0 items-center justify-between gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#F1F5F9] px-2 text-left text-[11px] font-bold text-[#0F172A] cursor-pointer"
+                          />
+                        </div>
                       </div>
                     );
                   })}

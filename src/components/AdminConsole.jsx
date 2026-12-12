@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Lock, KeyRound, Plus, Copy, Check, RefreshCw, Pause, Play, Trash2, CalendarPlus, LogOut, Search, ShieldCheck, AlertCircle, Users } from 'lucide-react';
 import { fetchMe, getSavedAuthToken, loginAccount, logoutAccount } from '../utils/accountSync';
+import PickerSheet from './PickerSheet';
 
 const ADMIN_SESSION_STORAGE = 'fm_admin_session_secret';
 
@@ -511,17 +512,17 @@ export default function AdminConsole() {
               />
             </div>
             <div>
-              <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">Validity</label>
-              <select
+              <PickerSheet
+                label="Validity"
                 value={daysValid}
-                onChange={(e) => setDaysValid(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#CBD5E1] text-xs font-semibold bg-white focus:outline-none focus:ring-2 focus:ring-[#0284C7]"
-              >
-                <option value="30">30 Days (1 Month)</option>
-                <option value="90">90 Days (3 Months)</option>
-                <option value="365">365 Days (1 Year)</option>
-                <option value="unlimited">Unlimited</option>
-              </select>
+                onChange={(val) => setDaysValid(val)}
+                options={[
+                  { id: '30', label: '30 Days (1 Month)' },
+                  { id: '90', label: '90 Days (3 Months)' },
+                  { id: '365', label: '365 Days (1 Year)' },
+                  { id: 'unlimited', label: 'Unlimited' },
+                ]}
+              />
             </div>
             <div>
               <label className="block text-[10px] font-bold uppercase text-[#64748B] mb-1">Scan Limit (optional)</label>

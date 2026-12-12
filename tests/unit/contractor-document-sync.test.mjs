@@ -194,3 +194,44 @@ test('pre-save draft payload, blank optional customer/date, clean sections, and 
   const mergedProj = mergeBizStates(delProj.state, exportBizBackup(projRes.state));
   assert.ok(mergedProj.projects[0].deletedAt);
 });
+
+test('delete and revert controls protect linked parties and reverse expenses, advances, payments, inventory, and purchase bills cleanly', async () => {
+  const store = await import('../../src/core/bizmitraStore.js');
+  let state = createEmptyBizState();
+  state = store.addOrUpdateParty(state, { name: 'Alpha Traders', phone: '9876543210', kind: 'both' });
+  const partyId = state.parties[0].id;
+  const pb = store.recordPurchaseBill(state, { supplierName: 'Alpha Traders', billNo: 'PB-1', paidNow: true, items: [{ name: 'Cement', qty: 10, purchaseRate: 300 }] });
+  state = pb.state;
+  assert.equal(state.items[0].stockQty, 10);
+  // Linked party cannot be deleted while purchase bill / khata exists.
+  assert.equal(store.deleteParty(state, partyId, { protectLinked: true }).deleted, false);
+  // Deleting purchase bill reverses stock and voids khata events.
+  state = store.deletePurchaseBill(state, pb.bill.id);
+  assert.ok(state.purchaseBills[0].deletedAt);
+  assert.equal(state.items[0].stockQty, 0);
+  assert.equal(store.computePartyBalances(state).totalPayable, 0);
+  // Now party can be deleted cleanly and item can be deleted.
+  const delParty = store.deleteParty(state, partyId, { protectLinked: true });
+  assert.equal(delParty.deleted, true);
+  state = store.deleteInventoryItem(delParty.state, state.items[0].id);
+  assert.ok(state.items[0].deletedAt);
+
+  // Project expense delete & advance revert + invoice payment void
+  const q = store.createQuotationFromNote(createEmptyBizState(), { partyName: 'Ramesh', rows: [{ item: 'Painting', qty: 10, rateMin: 100, amount: 1000 }] });
+  const p = store.convertQuotationToProject(q.state, q.quotation.id);
+  let pState = store.addProjectExpense(p.state, p.project.id, { description: 'Primer', amount: 200 });
+  pState = store.addProjectAdvance(pState, p.project.id, { amount: 400, mode: 'upi' });
+  const inv = store.createInvoiceFromQuotation(pState, q.quotation.id);
+  pState = inv.state;
+  assert.equal(pState.invoices[0].paidAmount, 400);
+  pState = store.deleteProjectExpense(pState, p.project.id, pState.projects[0].expenses[0].id);
+  assert.equal(store.summarizeProject(pState.projects[0]).expenseTotal, 0);
+  pState = store.revertProjectAdvance(pState, p.project.id, pState.projects[0].advances[0].id);
+  assert.equal(store.summarizeProject(pState.projects[0]).advanceTotal, 0);
+  assert.equal(pState.invoices[0].paidAmount, 0);
+
+  const paid = business.recordBusinessPayment(pState, { kind: 'invoice', id: pState.invoices[0].id }, { id: 'pay-rev', amount: 500, mode: 'cash', confirmed: true });
+  assert.equal(paid.document.paidAmount, 500);
+  const voided = business.voidBusinessPayment(paid.state, { kind: 'invoice', id: pState.invoices[0].id }, 'pay-rev');
+  assert.equal(voided.document.paidAmount, 0);
+});

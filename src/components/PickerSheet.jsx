@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Check } from 'lucide-react';
 
-export default function PickerSheet({ label, value, options, onChange, placeholder = '', ariaLabel }) {
+export default function PickerSheet({ label, value, options = [], onChange, placeholder = '', ariaLabel, hideLabel = false, triggerClassName = '' }) {
   const [open, setOpen] = useState(false);
   const [shown, setShown] = useState(false);
   const [drag, setDrag] = useState(0);
@@ -48,9 +48,9 @@ export default function PickerSheet({ label, value, options, onChange, placehold
   const listMove = event => { if (startY.current != null) move(event.touches[0].clientY); };
   return (
     <div className="min-w-0">
-      <div className="mb-1 text-[11px] font-bold text-[#334155]">{label}</div>
+      {!hideLabel && <div className="mb-1 text-[11px] font-bold text-[#334155]">{label}</div>}
       <button type="button" aria-haspopup="dialog" aria-expanded={open} aria-label={ariaLabel || label} onClick={openSheet}
-        className="flex min-h-[44px] w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3 text-left text-[13px] font-semibold text-[#0F172A] shadow-sm transition active:scale-[0.98]">
+        className={triggerClassName || "flex min-h-[44px] w-full min-w-0 items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-white px-3 text-left text-[13px] font-semibold text-[#0F172A] shadow-sm transition active:scale-[0.98]"}>
         <span className={`min-w-0 flex-1 truncate ${selected ? '' : 'text-[#94A3B8]'}`}>{selected?.label || placeholder}</span>
         <ChevronDown className="h-4 w-4 shrink-0 text-[#64748B]" />
       </button>
