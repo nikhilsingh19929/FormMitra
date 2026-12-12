@@ -31,6 +31,7 @@ const BASE_PROMPT = [
 /** Extra instructions when several photos are pages of ONE note, plus the section a previous batch ended in. */
 export function buildNotePrompt(pageCount = 1, lastSection = '', translateToEnglish = false) {
   const parts = [BASE_PROMPT];
+  parts.push('Also include header.customerName, header.customerPhone, header.customerAddress, and header.customerGstin, each copied literally from the page or "" when absent. A recipient name/address near the top belongs in these fields, not an item or invented work title. Preserve the entire top blessing, heading, address and date, including two-digit years. Copy Marathi as Marathi and Hindi as Hindi without correcting spelling. Never derive qty from dimensions. Lump-sum rows may have amount with null qty/rateMin: these are complete prices, not missing rates. Keep continued description lines with their item; attach a section amount to its priced work, not an empty heading. Read lower-page arithmetic as a cross-check only: do not create duplicate items for repeated summary amounts or crossed-out amounts. Retain unclear original text and return uncertainFields with the affected field paths; do not guess missing words or customer details.');
   if (pageCount > 1) {
     parts.push(
       `The ${pageCount} images are consecutive pages 1 to ${pageCount} of ONE document, in order. Return ONE JSON for the whole document with the rows of all pages in page order, and set row.page to the number (1 to ${pageCount}) of the image the row is written on.`,
@@ -75,7 +76,7 @@ const UNIFIED_PROMPT = [
 ].join('\n');
  
 function buildUnifiedPrompt(translateToEnglish = false) {
-  return `${UNIFIED_PROMPT}\n${translateToEnglish
+  return `${UNIFIED_PROMPT}\nAlso include note.header.customerName, customerPhone, customerAddress, and customerGstin, copied literally or empty when absent. Preserve every top blessing/header/address/date including two-digit years. Preserve original Marathi/Hindi spelling. Dimensions are measurements, never inferred quantities. Lump-sum amounts do not require qty or rate. Keep multiline work descriptions together and never duplicate bottom-page summary amounts as items. Flag unclear fields in note.uncertainFields instead of guessing.\n${translateToEnglish
     ? 'IMPORTANT: English output is selected. For note/letter/quotation/bill, you MUST populate EVERY *En field (header.invocationEn, header.titleEn, header.subtitleEn, row.sectionEn, row.itemEn) and paragraph.textEn with natural English translations (never leave them empty and never put Devanagari script in *En/textEn fields), while preserving original-language fields.'
     : 'No English translation was requested: leave *En and textEn fields empty; return original-language transcription only.'}`;
 }

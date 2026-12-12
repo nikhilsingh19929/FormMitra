@@ -5,6 +5,7 @@
  * - PDF (.pdf): Unicode Devanagari-safe PDF (`NotoSansDevanagari-Regular.ttf` via `@pdf-lib/fontkit` + `StandardFonts.Helvetica`) supporting both Word blocks and Excel tables.
  */
 
+import 'regenerator-runtime/runtime.js';
 import {
   AlignmentType,
   BorderStyle,
@@ -81,7 +82,7 @@ function sectionedMatrix(rows, lang) {
     if (g.title) out.push(['', g.title, '', '', '', '']);
     for (const r of g.rows) {
       n += 1;
-      out.push([r.sr ?? n, r.item || '', r.unit || '', r.qty ?? '', formatRateCell(r), r.amount ?? '']);
+      out.push([r.sr ?? n, [r.item, r.measure].filter(Boolean).join('\n'), r.unit || '', r.qty ?? '', formatRateCell(r), r.amount ?? '']);
     }
     if (g.title && g.subtotal != null) out.push(['', L.subtotal, '', '', '', g.subtotal]);
   }
@@ -99,7 +100,7 @@ function toFiniteNumOrEmpty(val) {
  * bold merged heading, bold shaded column row, frozen top rows, wrapped text and column widths.
  * Quantities, rates, and amounts become true numeric cells; phones and identifiers stay text.
  */
-export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, includeFormulas = false, lang = 'en' }) {
+export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, docBlocks = [], businessSummary = null, includeFormulas = false, lang = 'en' }) {
   const L = labelsFor(lang);
   // Loaded on demand so the Excel library is only downloaded when someone exports.
   const { default: ExcelJS } = await import('exceljs');
@@ -176,12 +177,12 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, i
       const rateMinVal = toFiniteNumOrEmpty(r.rateMin);
       const amtVal = toFiniteNumOrEmpty(r.amount);
       let amount = amtVal;
-      if (includeFormulas && qtyVal !== '' && rateMinVal !== '') {
+      if (includeFormulas && r.pricingMode !== 'fixed' && qtyVal !== '' && rateMinVal !== '' && (amtVal === '' || Math.abs(qtyVal * rateMinVal - amtVal) < 0.01)) {
         amount = { formula: `D${rowNum}*E${rowNum}`, result: amtVal !== '' ? amtVal : Number((qtyVal * rateMinVal).toFixed(2)) };
       }
       writeRow(rowNum, [
         srVal === '' ? n + 1 : srVal,
-        String(r.item || ''),
+        [r.item, r.measure].filter(Boolean).join('\n'),
         String(r.unit || ''),
         qtyVal,
         rateMinVal,
@@ -219,6 +220,15 @@ export async function exportTableToXlsx({ header = {}, rows = [], footer = {}, i
   }
 
   ws.views = [{ state: 'frozen', ySplit: headerRowNum }];
+  // Free text, terms and business payment/tax summaries also belong to the workbook.
+  const extras = docBlocks.filter(block => block.type !== 'table' && String(block.text || '').trim());
+  for (const block of extras) {
+    cursor += 1;
+    ws.mergeCells(cursor, 1, cursor, 7);
+    ws.getCell(cursor, 1).value = String(block.text);
+    ws.getCell(cursor, 1).alignment = { wrapText: true, vertical: 'top' };
+    ws.getRow(cursor).height = 18 * Math.max(1, String(block.text).split('\n').length, Math.ceil(String(block.text).length / 85));
+  }
   // Merged section rows break filtering / sorting, so the filter is only added for notes without sections.
   if (!hasSections) ws.autoFilter = `A${headerRowNum}:G${Math.max(lastDataRow, firstDataRow)}`;
   ws.pageSetup.printTitlesRow = `${headerRowNum}:${headerRowNum}`;
@@ -312,7 +322,7 @@ export async function exportDocumentToDocx({ header = {}, docBlocks = [], footer
  */
 export async function exportTableToDocx({ header = {}, rows = [], docBlocks = [], footer = {}, mode = 'excel', lang = 'en' }) {
   const L = labelsFor(lang);
-  if (mode === 'word' || (docBlocks?.length && !rows?.length)) {
+  if (mode === 'word' || docBlocks.some(block => block.sourceRows) || (docBlocks?.length && !rows?.length)) {
     return exportDocumentToDocx({ header, docBlocks, footer, rows, lang });
   }
   const makeRun = (text, opts = {}) =>
@@ -359,6 +369,7 @@ async function loadDevanagariFontBytes() {
  * embedding Noto Sans Devanagari + Helvetica so Hindi & English Unicode both render cleanly.
  */
 export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [], footer = {}, mode = 'excel', lang = 'en' }, providedFontBytes = null) {
+  if (docBlocks.some(block => block.sourceRows)) mode = 'word';
   const fontBytes = providedFontBytes || (await loadDevanagariFontBytes());
   const pdfDoc = await PDFDocument.create();
   if (header.title) pdfDoc.setTitle(String(header.title), { showInWindowTitleBar: true });
@@ -408,8 +419,10 @@ export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [],
     for (const blk of docBlocks) {
       if (blk.type === 'table' && blk.rows?.length) {
         for (const r of blk.rows) {
-          drawTextLine(r.join('  |  ').slice(0, 92), 46, 10);
-          y -= 16;
+          const text = r.join('  |  ');
+          for (let start = 0; start < text.length; start += 85) {
+            drawTextLine(text.slice(start, start + 85), 46, 10); y -= 16;
+          }
         }
         y -= 6;
       } else {
@@ -441,12 +454,17 @@ export async function exportTableToPdf({ header = {}, rows = [], docBlocks = [],
         y = pageH - 48;
       }
       drawTextLine(String(r.sr ?? i + 1), 40, 10);
-      drawTextLine(String(r.item || '').slice(0, 42), 70, 10);
+      const item = [r.item, r.measure].filter(Boolean).join('\n');
+      const lines = item.split('\n').flatMap(line => line.match(/.{1,40}/gu) || ['']);
+      const firstY = y;
+      for (const line of lines) { drawTextLine(line, 70, 10); y -= 15; }
+      const endY = y;
+      y = firstY;
       drawTextLine(String(r.unit || ''), 310, 10);
       drawTextLine(r.qty != null ? String(r.qty) : '', 365, 10);
       drawTextLine(formatRateCell(r), 415, 10);
       drawTextLine(r.amount != null ? String(r.amount) : '', 505, 10);
-      y -= 18;
+      y = Math.min(firstY - 18, endY - 3);
     }
   }
 

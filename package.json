@@ -33,6 +33,7 @@
     "pdfjs-dist": "^4.10.38",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
+    "regenerator-runtime": "0.13.11",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
@@ -42,6 +43,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "esbuild": "0.25.12",
     "fake-indexeddb": "6.2.4",
+    "react-test-renderer": "^19.3.1",
     "vite": "^6.1.0"
   }
 }

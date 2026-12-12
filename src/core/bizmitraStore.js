@@ -292,7 +292,7 @@ export function createQuotationFromNote(state, { title = '', partyName = '', pho
 
 export function convertQuotationToProject(state, quotationId) {
   const qt = state.quotations.find((q) => q.id === quotationId);
-  if (!qt) return { state, project: null };
+  if (!qt || qt.deletedAt) return { state, project: null };
   if (qt.projectId) {
     const existing = state.projects.find((p) => p.id === qt.projectId);
     if (existing) return { state, project: existing };
@@ -478,7 +478,7 @@ export function computePartyBalances(state) {
 
 export function createInvoiceFromQuotation(state, quotationId, { gstRate = null, taxType = null, postToKhata = true, postInventory = true } = {}) {
   const qt = state.quotations.find((q) => q.id === quotationId);
-  if (!qt) return { state, invoice: null };
+  if (!qt || qt.deletedAt) return { state, invoice: null };
   const existing = state.invoices.find(inv => inv.quotationId === qt.id || (inv.id === qt.invoiceId && !inv.quotationId));
   if (existing) return { state, invoice: existing };
   const effectiveGst = gstRate != null ? cleanNum(gstRate) : cleanNum(qt.gstRate);
@@ -1102,17 +1102,21 @@ export function mergeBizStates(localState, rawBackupOrState) {
   const base = createEmptyBizState();
   const a = normalizeBizState(localState || base);
   const b = normalizeBizState(incoming);
+  const mergeBusinessRecords = (local, remote) => mergeByIdLatest(local, remote).map(row => {
+    const deletedAt = Math.max(Number(local.find(item => item.id === row.id)?.deletedAt) || 0, Number(remote.find(item => item.id === row.id)?.deletedAt) || 0);
+    return deletedAt ? { ...row, deletedAt, updatedAt: Math.max(deletedAt, Number(row.updatedAt) || 0) } : row;
+  });
   const merged = {
     ...base,
     businessProfile: {
       ...a.businessProfile,
       ...Object.fromEntries(Object.entries(b.businessProfile || {}).filter(([, v]) => Boolean(String(v || '').trim()))),
     },
-    businessDrafts: mergeByIdLatest(a.businessDrafts, b.businessDrafts),
+    businessDrafts: mergeBusinessRecords(a.businessDrafts, b.businessDrafts),
     businessPayments: mergeAppendOnlyById(a.businessPayments, b.businessPayments),
     parties: mergeByIdLatest(a.parties, b.parties),
     items: mergeByIdLatest(a.items, b.items),
-    quotations: mergeByIdLatest(a.quotations, b.quotations),
+    quotations: mergeBusinessRecords(a.quotations, b.quotations),
     projects: mergeByIdLatest(a.projects, b.projects),
     invoices: mergeByIdLatest(a.invoices, b.invoices),
     purchaseBills: mergeByIdLatest(a.purchaseBills, b.purchaseBills),

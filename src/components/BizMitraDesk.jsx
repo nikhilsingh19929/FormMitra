@@ -19,6 +19,7 @@ import {
   Download,
   Upload,
   ScanBarcode,
+  Trash2,
 } from 'lucide-react';
 import {
   addKhataEvent,
@@ -45,10 +46,12 @@ import {
   summarizeProject,
   voidKhataEvent,
 } from '../core/bizmitraStore';
+import { deleteBusinessDocument } from '../core/businessDocuments.js';
 
 const money = (value) => `₹${roundMoney(value).toLocaleString('en-IN')}`;
 
 export default function BizMitraDesk({ state, setState, lang = 'en' }) {
+  const activeQuotations = state.quotations.filter(row => !row.deletedAt);
   const isHi = lang === 'hi';
   const ui = (en, hi) => (isHi ? hi : en);
 
@@ -310,7 +313,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
 
   const tabs = [
     { id: 'quick', label: ui('Quick Entry', 'त्वरित एंट्री'), Icon: MessageSquareText },
-    { id: 'quotes', label: `${ui('Quotations', 'कोटेशन')} (${state.quotations.length})`, Icon: FileText },
+    { id: 'quotes', label: `${ui('Quotations', 'कोटेशन')} (${activeQuotations.length})`, Icon: FileText },
     { id: 'projects', label: `${ui('Projects', 'प्रोजेक्ट')} (${state.projects.length})`, Icon: FolderKanban },
     { id: 'khata', label: `${ui('Party Khata', 'पार्टी खाता')} (${state.parties.length})`, Icon: BookOpen },
     { id: 'invoices', label: `${ui('Invoices', 'इनवॉइस')} (${state.invoices.length})`, Icon: Receipt },
@@ -637,13 +640,13 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
               </button>
             </form>
 
-            {state.quotations.length === 0 ? (
+            {activeQuotations.length === 0 ? (
               <p className="text-xs text-[#64748B] py-4 text-center">
                 {ui('No quotations yet. Create one above or save from Note → Excel.', 'अभी कोई कोटेशन नहीं है। ऊपर बनाएं या Note → Excel से सहेजें।')}
               </p>
             ) : (
               <div className="space-y-2">
-                {state.quotations.map((qt) => (
+                {activeQuotations.map((qt) => (
                   <div key={qt.id} className="rounded-2xl border border-[#E4E8EC] p-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0">
                       <div className="flex items-center gap-2">
@@ -657,6 +660,9 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      <button type="button" aria-label={ui('Delete', 'हटाएं')} onClick={() => {
+                        if (globalThis.confirm?.(`${ui('Quotations', 'कोटेशन')} · ${qt.quoteNo} · ${ui('Delete', 'हटाएं')}?`)) setState(previous => deleteBusinessDocument(previous, { kind: 'quotation', id: qt.id }).state);
+                      }} className="px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white cursor-pointer"><Trash2 className="w-3 h-3" /></button>
                       <button
                         type="button"
                         onClick={() => copyText(qt.id, buildQuotationWhatsAppSummary({ quotation: qt, businessProfile: state.businessProfile, lang }))}

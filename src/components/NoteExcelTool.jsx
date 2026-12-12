@@ -28,6 +28,7 @@ import {
 import { labelsFor, totalLine, computeTotals, fieldFor, hasUntranslated, localizeNote, noteFileName, sectionTotalMismatches } from '../utils/noteMeta';
 import { isFlagOn } from '../config/flags';
 import { recommendOutputFormat } from '../pipeline/recommendOutput';
+import { normalizeNoteDocument, updateNoteRow, editWordTableCell, applyBusinessDraftToNote, noteForBusinessDraft } from '../core/noteDocument.js';
 
 const blocksToText = (blocks = []) =>
   blocks
@@ -77,10 +78,17 @@ export default function NoteExcelTool({
   };
 
   const [docKey, setDocKey] = useState('');
-  const [header, setHeader] = useState({ title: '', date: '' });
-  const [rows, setRows] = useState([]);
-  const [docBlocks, setDocBlocks] = useState([]);
-  const [footer, setFooter] = useState({ phone: '', grandTotal: '' });
+  const [noteDocument, setNoteDocument] = useState({ header: { title: '', date: '' }, rows: [], docBlocks: [], footer: { phone: '', grandTotal: '' } });
+  const noteRef = useRef(noteDocument);
+  const { header, rows, docBlocks, footer } = noteDocument;
+  const applyNote = patch => {
+    const next = normalizeNoteDocument({ ...noteRef.current, ...patch });
+    noteRef.current = next; setNoteDocument(next); return next;
+  };
+  const setHeader = header => applyNote({ header });
+  const setRows = rows => applyNote({ rows });
+  const setDocBlocks = docBlocks => applyNote({ docBlocks });
+  const setFooter = footer => applyNote({ footer });
   const [pageReports, setPageReports] = useState([]);
   const [sectionTotals, setSectionTotals] = useState([]);
   const [pagePreviews, setPagePreviews] = useState({});
@@ -114,23 +122,19 @@ export default function NoteExcelTool({
   }, []);
 
   const applyExtractedAndEdits = (raw, currentDocKey, overrideEdits = null) => {
-    rawResultRef.current = raw;
+    rawResultRef.current = raw.rawSource || raw;
     businessSourceRef.current = { key: currentDocKey, files: supportedEntries.map(e => e.contentHash || e.id).join('|') };
     // A letter (NOC, application...) is text, not a quotation: show it in the Word view.
     if (raw.kind === 'letter' && activeMode !== 'word') updateMode('word');
     const savedEdit = overrideEdits || savedEditsByDocKey[currentDocKey] || null;
 
-    setHeader(savedEdit?.header || raw.header || { title: '', date: '' });
-    setRows(savedEdit?.rows || raw.rows || []);
-    setDocBlocks(savedEdit?.docBlocks || raw.docBlocks || []);
+    applyNote({ ...raw, ...savedEdit, kind: raw.kind, sourceDocKey: currentDocKey,
+      header: savedEdit?.header || raw.header || {}, rows: savedEdit?.rows || raw.rows || [],
+      docBlocks: savedEdit?.docBlocks || raw.docBlocks || [], footer: savedEdit?.footer || raw.footer || {},
+      business: savedEdit?.business || raw.business || {}, revision: savedEdit?.revision || 0,
+      rawSource: savedEdit?.rawSource || raw.rawSource || { kind: raw.kind, header: raw.header, rows: raw.rows, docBlocks: raw.docBlocks, footer: raw.footer } });
     setWordText(blocksToText(savedEdit?.docBlocks || raw.docBlocks || []));
     setWordEdited(Boolean(savedEdit?.docBlocks));
-    setFooter(
-      savedEdit?.footer || {
-        phone: raw.footer?.phone || '',
-        grandTotal: raw.footer?.grandTotal ?? '',
-      }
-    );
     setPageReports(raw.pageReports || []);
     setSectionTotals(raw.sectionTotals || []);
     setPagePreviews(raw.pagePreviews || (raw.croppedPreviewUrl ? { 1: raw.croppedPreviewUrl } : {}));
@@ -138,13 +142,9 @@ export default function NoteExcelTool({
   };
 
   const persistUserEdits = (nextState, currentKey = docKey) => {
-    if (!currentKey || !onUpdateEdits) return;
-    onUpdateEdits(currentKey, {
-      header: nextState.header ?? header,
-      rows: nextState.rows ?? rows,
-      docBlocks: nextState.docBlocks ?? docBlocks,
-      footer: nextState.footer ?? footer,
-    });
+    const next = applyNote({ ...nextState, revision: (noteRef.current.revision || 0) + 1 });
+    if (currentKey) onUpdateEdits?.(currentKey, next);
+    return next;
   };
 
   const computeBatchKey = async (entries) => {
@@ -161,7 +161,7 @@ export default function NoteExcelTool({
         pageIndex: entries.length,
         lang: ocrLang,
         mode: useAi ? 'ai' : 'local',
-        kind: 'doc-structured-v14', // v14: enforce English (*En) translations when downloadLang=en
+        kind: 'doc-structured-v15', // v15: recipient metadata and explicit quantities
       }),
     };
   };
@@ -193,7 +193,7 @@ export default function NoteExcelTool({
           Object.entries(precomputedByEntryId || {}).map(([k, v]) => {
             if (v?.precomputedAi && useAi) {
               const formatted = formatPrecomputedAiNote(v.precomputedAi, 1, v.croppedPreviewUrl || '');
-              if (hasUntranslated(localizeNote(formatted, 'en'))) {
+              if (downloadLang === 'en' && hasUntranslated(localizeNote(formatted, 'en'))) {
                 const { precomputedAi: _drop, ...rest } = v;
                 return [k, rest];
               }
@@ -219,7 +219,7 @@ export default function NoteExcelTool({
 
       applyExtractedAndEdits(res, combinedHash);
       // Only cache complete English translations and readable pages so incomplete reads are retried cleanly.
-      const missingEnglish = useAi && hasUntranslated(localizeNote(res, 'en'));
+      const missingEnglish = downloadLang === 'en' && useAi && hasUntranslated(localizeNote(res, 'en'));
       if (!missingEnglish && !(res.pageReports || []).some((p) => p.aiNote || p.status === 'error')) {
         await saveCachedOcrResult(cacheKey, res);
       }
@@ -243,6 +243,7 @@ export default function NoteExcelTool({
     if (!supportedEntries.length) {
       cancelActiveRun();
       setDocKey('');
+      setHeader({}); setFooter({});
       setRows([]);
       setDocBlocks([]);
       setPageReports([]);
@@ -269,12 +270,13 @@ export default function NoteExcelTool({
       const amount = next.amount === '' || next.amount == null ? null : Number(next.amount);
       const reasons = [];
       if (!String(next.item || '').trim()) reasons.push('Missing item name');
-      if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+      if ((rateMin == null || !Number.isFinite(rateMin)) && (amount == null || !Number.isFinite(amount))) reasons.push('Missing rate');
       if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
       if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > Math.max(2, Math.abs(amount) * 0.005)) {
         reasons.push(`Written ${amount}, but ${qty} x ${rateMin} = ${Math.round(qty * rateMin)}`);
       }
-      return { ...next, flag: reasons.length > 0, flagReason: reasons.join('; ') };
+      const edited = updateNoteRow({ ...noteRef.current, rows: [next] }, 0, field, value, downloadLang).rows[0];
+      return { ...edited, flag: reasons.length > 0, flagReason: reasons.join('; ') };
     });
     setRows(nextRows);
     persistUserEdits({ rows: nextRows });
@@ -326,7 +328,7 @@ export default function NoteExcelTool({
     const payload = {
       ...note,
       footer: parsedFooter,
-      mode: activeMode,
+      mode: docBlocks.some(block => block.sourceRows) ? 'word' : activeMode,
       includeFormulas,
       lang: downloadLang,
     };
@@ -345,7 +347,7 @@ export default function NoteExcelTool({
         downloadBlob(blob, noteFileName(note.header, 'pdf', activeMode === 'word' ? 'Document' : 'Table', Date.now(), downloadLang));
       }
     } catch (err) {
-      setErrorMsg(isAiServiceError(err) ? (err?.message || 'AI reader unavailable') : '');
+      setErrorMsg(err?.message || t.lowQualitySub || 'AI reader unavailable');
     } finally {
       setBusyMsg('');
     }
@@ -482,14 +484,21 @@ export default function NoteExcelTool({
           />
         )}
 
-        {errorMsg && isAiServiceError(errorMsg) && (
+        {errorMsg && (
           <div className="bg-[#FFF1F2] border border-[#FECDD3] rounded-2xl px-3 py-2 text-xs font-semibold text-[#BE123C]">
             {errorMsg}
           </div>
         )}
 
         {renderBusinessWorkspace && businessView === 'documents' && activeMode === 'excel' && renderBusinessWorkspace({
-          sourceDocKey: docKey, title: localized.header.title, rows: localized.rows, writtenTotal: parsedFooter.grandTotal,
+          ...noteForBusinessDraft(noteDocument, docKey, downloadLang),
+          onChange: draft => persistUserEdits(applyBusinessDraftToNote(noteRef.current, draft, downloadLang)),
+          onRestore: (note, key) => {
+            if (!note || !key) return;
+            cancelActiveRun(); setDocKey(key); applyExtractedAndEdits(note, key, note);
+            onUpdateEdits?.(key, note);
+            businessSourceRef.current = { key, files: supportedEntries.map(e => e.contentHash || e.id).join('|') };
+          },
           pagePreviews, previewUrl: activePreviewUrl, busy: Boolean(busyMsg),
           ready: Boolean(docKey && !busyMsg && businessSourceRef.current?.key === docKey && businessSourceRef.current?.files === supportedEntries.map(e => e.contentHash || e.id).join('|'))
         })}
@@ -558,6 +567,8 @@ export default function NoteExcelTool({
                   ['title', ui('Title', 'शीर्षक'), ui('Enter document title', 'दस्तावेज़ शीर्षक दर्ज करें')],
                   ['subtitle', ui('Sub-heading', 'उप-शीर्षक'), ui('Optional sub-heading', 'वैकल्पिक उप-शीर्षक')],
                   ['date', ui('Date', 'दिनांक'), 'DD/MM/YYYY'],
+                  ['customerName', ui('Customer name', 'ग्राहक का नाम'), ''],
+                  ['customerAddress', t.address || 'Address', ''],
                 ].map(([key, label, hint]) => (
                   <div key={key}>
                     <label className="block text-[10px] font-extrabold uppercase text-[#475569] mb-1">{label}</label>
@@ -693,6 +704,25 @@ export default function NoteExcelTool({
                     </label>
                   </div>
                 </>
+              ) : docBlocks.some(block => block.sourceRows) ? (
+                <div className="space-y-3" data-testid="shared-word-editor">
+                  {localized.docBlocks.map(block => block.sourceRows ? <div key={block.id} className="overflow-auto rounded-xl border border-[#CBD5E1]">
+                    <table className="w-full min-w-[680px] border-collapse text-xs"><thead><tr>{block.rows[0].map((text, col) => <th key={col} className="border border-[#CBD5E1] bg-[#E2E8F0] p-2 text-left">{text}</th>)}</tr></thead>
+                      <tbody>{block.rows.slice(1).map((cells, row) => <tr key={block.sourceRows[row]}>{cells.map((text, col) => <td key={col} className="border border-[#CBD5E1] align-top">
+                        <textarea aria-label={`${block.rows[0][col]}, row ${row + 1}`} value={text} rows={col === 2 ? 3 : 1}
+                          onChange={event => persistUserEdits(editWordTableCell(noteRef.current, block.id, row + 1, col, event.target.value, downloadLang))}
+                          className="w-full min-w-[55px] bg-transparent p-2 text-[#0F172A]" />
+                      </td>)}</tr>)}</tbody></table>
+                  </div> : block.id !== 'shared-word-notes' && <textarea key={block.id} aria-label={ui('Editable Text', 'टेक्स्ट बदलें')} value={block.text || ''} rows={3}
+                    onChange={event => persistUserEdits({ docBlocks: docBlocks.map(original => original.id === block.id ? { ...original, [fieldFor(original, 'text', downloadLang)]: event.target.value } : original) })}
+                    className="w-full rounded-xl border border-[#CBD5E1] p-3 text-sm" />)}
+                  <textarea aria-label={ui('Note (optional)', 'टिप्पणी')} value={localized.docBlocks.find(block => block.id === 'shared-word-notes')?.text || ''} rows={3}
+                    onChange={event => {
+                      const current = docBlocks.find(block => block.id === 'shared-word-notes') || { id: 'shared-word-notes', type: 'paragraph', text: '' };
+                      const block = { ...current, [fieldFor(current, 'text', downloadLang)]: event.target.value };
+                      persistUserEdits({ docBlocks: [...docBlocks.filter(row => row.id !== block.id), block] });
+                    }} className="w-full rounded-xl border border-[#CBD5E1] p-3 text-sm" />
+                </div>
               ) : (
                 /* Editable Word mode: one continuous text area (one line = one paragraph) */
                 <textarea
@@ -795,6 +825,7 @@ export default function NoteExcelTool({
                     <button
                       type="button"
                       onClick={() => {
+                        if (renderBusinessWorkspace) { setBusinessView('documents'); updateMode('excel'); return; }
                         onSaveAsQuotation({
                           title: localized.header.title || header.titleEn || header.title || '',
                           phone: footer.phone || '',

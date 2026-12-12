@@ -67,7 +67,7 @@ export function aiTableRows(rows = [], lang = 'en') {
     if (g.title) out.push(['', g.title, '', '', '', '']);
     for (const r of g.rows) {
       n += 1;
-      out.push([String(r.sr ?? n), r.item || '', r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
+      out.push([String(r.sr ?? n), [r.item, r.measure].filter(Boolean).join('\n'), r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
     }
     if (g.title && g.subtotal != null) out.push(['', L.subtotal, '', '', '', g.subtotal]);
   }
@@ -106,6 +106,8 @@ export function noteHeadingLines(header = {}) {
     { kind: 'invocation', text: text(header.invocation) },
     { kind: 'title', text: text(header.title) },
     { kind: 'subtitle', text: text(header.subtitle) },
+    { kind: 'customer', text: text(header.customerName) },
+    { kind: 'customer', text: text(header.customerAddress) },
   ].filter((l) => l.text);
 }
 
@@ -123,6 +125,7 @@ export function mergePageMeta(pages = []) {
       subtitle: head.subtitle || '',
       ...englishFields(head),
       date: first((p) => p?.header?.date),
+      ...Object.fromEntries(['customerName', 'customerPhone', 'customerAddress', 'customerGstin'].map(key => [key, first(p => p?.header?.[key])]).filter(([, value]) => value)),
     },
     footer: { phone: first((p) => p?.footer?.phone), grandTotal: totals.length ? Number(totals[totals.length - 1]) : null },
   };
@@ -184,12 +187,17 @@ export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
   if (en) for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
   const outRows = en
     ? rows.map((r) => {
-        const u = cleanUnit(r.unit);
+        const u = cleanUnit(pick(r, 'unit'));
         return { ...r, item: pick(r, 'item'), section: pick(r, 'section'), unit: UNIT_EN[u] || u };
       })
     : rows;
   // The AI reader's Word table is rebuilt from the rows so edits, sections and sub-totals always show.
   const outBlocks = docBlocks.map((b) => {
+    if (b.sourceRows) {
+      const L = labelsFor(lang);
+      return { ...b, rows: [b.columns.map(key => key === 'sr' ? L.sr : L[key === 'measure' ? 'size' : key === 'rateMin' ? 'rate' : key === 'rateMax' ? 'rateTo' : key]),
+        ...b.sourceRows.map((id, i) => { const row = outRows.find(r => r.id === id) || {}; return b.columns.map(key => String((key === 'sr' ? row.sr ?? i + 1 : row[key]) ?? '')); })] };
+    }
     if (String(b.id || '').endsWith('-ai-table')) {
       return { ...b, rows: aiTableRows(outRows.filter((r) => (r.pageNum || 1) === (b.pageNum || 1)), lang) };
     }

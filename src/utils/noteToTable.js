@@ -14,6 +14,7 @@ import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
 import { getAnonymousAiCredentials, notifyProAccessRequired } from './documentReader.js';
 import { getApiEndpoint } from '../config/domains.js';
+import { noteRowPricingMode } from '../core/noteDocument.js';
 
 export const TABLE_UNITS =
   /(?<![A-Za-z0-9\u0900-\u097F])(SFT|SQ\.?\s*FT|RFT|L\/S|LS|NOS?|NAG|PCS?|KG|GM|LTR|BOX|SET|नग|फुट|मीटर)(?![A-Za-z0-9\u0900-\u097F])/i;
@@ -209,7 +210,7 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
 
   const reasons = [];
   if (!item || item.length < 2) reasons.push('Missing item name');
-  if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+  if ((rateMin == null || !Number.isFinite(rateMin)) && (amount == null || !Number.isFinite(amount))) reasons.push('Missing rate');
   if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
   if (extraNumeric) reasons.push('Unassigned numeric column');
   if (isRowMathInvalid(qty, rateMin, rateMax, amount)) {
@@ -549,10 +550,10 @@ export function measureToFeet(measure) {
 }
 
 /** Why a quotation row should be double-checked by a person (empty array = row looks consistent). */
-export function rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount }) {
+export function rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount, pricingMode }) {
   const reasons = [];
   if (!String(item || '').trim()) reasons.push('Missing item name');
-  if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+  if (pricingMode !== 'description' && (rateMin == null || rateMin === '' || !Number.isFinite(Number(rateMin))) && (amount == null || amount === '' || !Number.isFinite(Number(amount)))) reasons.push('Missing rate');
   if (qty != null && rateMin != null && amount != null) {
     const lo = Math.round(qty * rateMin);
     const hi = rateMax != null ? Math.round(qty * rateMax) : lo;
@@ -660,9 +661,11 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
   const isLetter = parsed.kind === 'letter' || (paragraphs.length > 0 && !(parsed.rows || []).length);
   return {
     provider: String(reply?.provider || ''),
+    uncertainFields: Array.isArray(parsed?.uncertainFields) ? parsed.uncertainFields.filter(field => typeof field === 'string') : [],
     kind: isLetter ? 'letter' : 'table',
     paragraphs: isLetter ? paragraphs : [],
     header: splitInvocation({
+      ...Object.fromEntries(Object.entries(parsed?.header || {}).filter(([key]) => key.startsWith('customer'))),
       ...englishFields(parsed?.header),
       invocation: parsed?.header?.invocation,
       title: parsed?.header?.title,
@@ -672,12 +675,12 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
     rows: (isLetter ? [] : parsed?.rows || []).map((r, i) => {
       const measure = String(r.measure || '').trim();
       const item = String(r.item || '').trim();
-      const rateMin = r.rateMin != null && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
+      const rateMin = r.rateMin != null && r.rateMin !== '' && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
       const rateMax = rangeUpper(r.rateMin, r.rateMax);
-      const fromSize = measureToFeet(measure);
-      const qty = r.qty != null && Number.isFinite(Number(r.qty)) ? Number(r.qty) : fromSize;
-      const amount = r.amount != null && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
-      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount });
+      const qty = r.qty != null && r.qty !== '' && Number.isFinite(Number(r.qty)) ? Number(r.qty) : null;
+      const amount = r.amount != null && r.amount !== '' && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
+      const pricingMode = noteRowPricingMode(r, parsed.rows || []);
+      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount, pricingMode });
       return {
         pageIdx: Math.min(lastIdx, Math.max(0, (Number(r.page) || 1) - 1)),
         sr: Number(r.sr) || i + 1,
@@ -691,6 +694,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
         rateMin,
         rateMax,
         amount,
+        pricingMode,
         flag: reasons.length > 0,
         flagReason: reasons.join('; '),
       };
@@ -771,6 +775,7 @@ export function appendPageExtractionResult(acc, res) {
   acc.allBlocks.push(...(res.docBlocks || []));
   acc.pageMetas.push({ header: res.header, footer: res.footer });
   acc.sectionTotals.push(...(res.sectionTotals || []));
+  acc.uncertainFields = [...new Set([...(acc.uncertainFields || []), ...(res.uncertainFields || [])])];
   return acc;
 }
 
@@ -855,12 +860,12 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
     (isLetter ? [] : rowsRaw).map((r, i) => {
       const measure = String(r.measure || '').trim();
       const item = String(r.item || '').trim();
-      const rateMin = r.rateMin != null && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
+      const rateMin = r.rateMin != null && r.rateMin !== '' && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
       const rateMax = rangeUpper(r.rateMin, r.rateMax);
-      const fromSize = measureToFeet(measure);
-      const qty = r.qty != null && Number.isFinite(Number(r.qty)) ? Number(r.qty) : fromSize;
-      const amount = r.amount != null && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
-      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount });
+      const qty = r.qty != null && r.qty !== '' && Number.isFinite(Number(r.qty)) ? Number(r.qty) : null;
+      const amount = r.amount != null && r.amount !== '' && Number.isFinite(Number(r.amount)) ? Number(r.amount) : null;
+      const pricingMode = noteRowPricingMode(r, rowsRaw);
+      const reasons = rowCheckReasons({ item, measure, qty, rateMin, rateMax, amount, pricingMode });
       return {
         id: `p${pageNum}-row-${i + 1}`,
         sr: Number(r.sr) || i + 1,
@@ -874,6 +879,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
         rateMin,
         rateMax,
         amount,
+        pricingMode,
         flag: reasons.length > 0,
         flagReason: reasons.join('; '),
         pageNum,
@@ -888,6 +894,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
     : [{ id: `p${pageNum}-ai-table`, type: 'table', pageNum, rows: aiTableRows(rowsWithCrops, 'en') }];
 
   const header = splitInvocation({
+    ...Object.fromEntries(Object.entries(aiRes?.header || {}).filter(([key]) => key.startsWith('customer'))),
     ...englishFields(aiRes?.header),
     invocation: aiRes?.header?.invocation,
     title: aiRes?.header?.title,
@@ -904,6 +911,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
   const totals = validateTableTotals(rowsWithCrops, footer);
   return {
     provider: String(aiRes?.provider || ''),
+    uncertainFields: Array.isArray(aiRes?.uncertainFields) ? aiRes.uncertainFields.filter(field => typeof field === 'string') : [],
     kind: isLetter ? 'letter' : 'table',
     paragraphs: isLetter ? paragraphs : [],
     header,
@@ -1395,6 +1403,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
       if (!batchMetaPushed) {
         pageMetas.push({ header: batch.header, footer: batch.footer });
         sectionTotals.push(...batch.sectionTotals);
+        pageAcc.uncertainFields = [...new Set([...(pageAcc.uncertainFields || []), ...(batch.uncertainFields || [])])];
         batchMetaPushed = true;
       }
       pageAcc.usedAiAny = true;
@@ -1490,6 +1499,7 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
     sectionTotals,
     croppedPreviewUrl: pagePreviews[1] || '',
     usedAi: pageAcc.usedAiAny,
+    uncertainFields: pageAcc.uncertainFields || [],
     kind: docKind,
   };
   if (isFlagOn('FM_VALIDATOR_V2', options?.flags)) {
