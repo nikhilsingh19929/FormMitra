@@ -14,7 +14,7 @@ def seed_scan(page, rows, total, serial):
     data=stream.getvalue()
     file_hash=hashlib.sha256(data).hexdigest()
     doc_hash=hashlib.sha256(file_hash.encode()).hexdigest()
-    key=f'doc-structured-v14:{doc_hash}:p1:full:eng+hin:ai'
+    key=f'doc-structured-v15:{doc_hash}:p1:full:eng+hin:ai'
     result={'header':{'title':'Painting','date':''},'rows':rows,'footer':{'grandTotal':total},'docBlocks':[],
       'pageReports':[],'pagePreviews':{},'sectionTotals':[]}
     page.evaluate('''async ({key,result}) => {
@@ -59,7 +59,6 @@ def verify(page):
           {'item':'Door polish','qty':6,'unit':'pcs','rateMin':2000,'amount':12000}]
     seed_scan(page,rows,48000,1)
     page.get_by_role('textbox',name='Customer name',exact=True).fill('Sharma')
-    page.get_by_role('checkbox',name='Confirm & Save Entry',exact=True).check()
     page.get_by_role('button',name='Save as Business Quotation',exact=True).click()
     expect(page.get_by_test_id('business-document')).to_be_visible()
     assert len(state(page)['quotations'])==1 and len(state(page)['invoices'])==0
@@ -96,12 +95,10 @@ def verify(page):
     assert len(state(page)['invoices'])==1 and len(state(page)['businessPayments'])==2
     seed_scan(page,[{'item':'Labour','qty':None,'rateMin':30,'unit':'sq ft','amount':None}],None,2)
     workspace.get_by_role('button',name='Invoices',exact=True).click()
-    page.get_by_role('checkbox',name='Confirm & Save Entry',exact=True).check()
     page.get_by_role('button',name='Make Invoice',exact=True).click()
     assert page.locator('#business-0-qty').evaluate('(el)=>document.activeElement===el')
     assert len(state(page)['invoices'])==1
     page.locator('#business-0-qty').fill('10')
-    page.get_by_role('checkbox',name='Confirm & Save Entry',exact=True).check()
     page.get_by_role('button',name='Make Invoice',exact=True).click()
     expect(page.get_by_test_id('business-document')).to_contain_text('₹300')
     assert len(state(page)['invoices'])==2

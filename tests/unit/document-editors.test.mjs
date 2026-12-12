@@ -57,7 +57,7 @@ test('real React editors share quotation, Word and Excel edits, restore saved qu
   assert.equal(String(field(renderer,'Amount, row 1').props.value),'71000');
   await click(button(renderer,'Quotation'));
   assert.equal(String(field(renderer,'Amount 1').props.value),'71000');
-  await change(renderer.root.findAllByType('input').find(node=>node.props.type==='checkbox'),true);
+  assert.ok(button(renderer,'Word')); assert.ok(button(renderer,'Excel')); assert.ok(button(renderer,'WhatsApp'));
   await click(button(renderer,'Save as Business Quotation'));
   assert.equal(observed.quotations.length,1);
   assert.equal(observed.quotations[0].total,99000);
@@ -66,8 +66,11 @@ test('real React editors share quotation, Word and Excel edits, restore saved qu
   await change(field(renderer,'Amount, row 1'),'72000');
   await click(button(renderer,'Quotation'));
   assert.equal(String(field(renderer,'Amount 1').props.value),'72000');
-  for(const checkbox of renderer.root.findAllByType('input').filter(node=>node.props.type==='checkbox')) await change(checkbox,true);
   await click(button(renderer,'Save as Business Quotation'));
+  const textOf=node=>node.children.map(child=>typeof child==='string'?child:textOf(child)).join('');
+  const confirmMismatchBtn=renderer.root.findAllByType('button').find(node=>textOf(node).includes('Confirm & Save Entry'));
+  assert.ok(confirmMismatchBtn,'prompts inline when written total differs from edited row sum');
+  await click(confirmMismatchBtn);
   assert.equal(observed.quotations.length,1,'editing never duplicates a saved quotation');
   assert.equal(observed.quotations[0].total,100000);
   const previousConfirm=globalThis.confirm; globalThis.confirm=()=>true;

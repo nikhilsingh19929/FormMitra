@@ -8,7 +8,7 @@
 import { prepareDocumentAsync, prepareCamScannerPage } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
+import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, rowAmount, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
@@ -121,7 +121,7 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
 
     const reasons = [];
     if (!item || item.length < 2) reasons.push('Missing item name');
-    if (rateMin == null || !Number.isFinite(rateMin)) reasons.push('Missing rate');
+    if ((rateMin == null || !Number.isFinite(rateMin)) && (amount == null || !Number.isFinite(amount))) reasons.push('Missing rate');
     if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
     if (extraNumeric) reasons.push('Unassigned numeric column');
     if (isRowMathInvalid(qty, rateMin, rateMax, amount)) {
@@ -231,16 +231,16 @@ export function parseQuotationRow(rawText, fallbackSr = 1, positionedCells = nul
 }
 
 /**
- * Validates grand total against sum of row amounts (or rateMin when amount isn't printed).
+ * Validates grand total against sum of row amounts (or qty x rate / rateMin when amount isn't printed).
  */
 export function validateTableTotals(rows = [], footer = {}) {
   const gtRaw = footer?.grandTotal;
   const gt = gtRaw == null || gtRaw === '' ? null : Number(normalizeIndicDigits(gtRaw));
   if (gt == null || !Number.isFinite(gt)) return { grandTotalMismatch: false, computedSum: null };
 
-  const hasAmounts = rows.some((r) => r.amount != null && Number.isFinite(Number(r.amount)));
+  const hasAmounts = rows.some((r) => rowAmount(r) != null);
   const computedSum = rows.reduce((sum, r) => {
-    const val = hasAmounts ? Number(r.amount || 0) : Number(r.rateMin || 0);
+    const val = hasAmounts ? Number(rowAmount(r) || 0) : Number(r.rateMin || 0);
     return sum + (Number.isFinite(val) ? val : 0);
   }, 0);
 
@@ -281,7 +281,7 @@ export function extractHeaderAndFooterMeta(lines = []) {
   }
 
   return {
-    header: { title, date },
+    header: { invocation: '', title, subtitle: '', date },
     footer: { phone, grandTotal },
   };
 }
@@ -1185,7 +1185,13 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
       onProgress?.(`Reading pages ${from + 1}-${from + group.length} together with AI…`);
       const res = await runOptInAiTableReader(group.map((g) => g.canvas), signal, lastSection, { translateToEnglish });
       provider = res.provider || provider;
-      if (!header || !header.title) header = res.header;
+      if (!header) {
+        header = { ...res.header };
+      } else {
+        for (const [k, v] of Object.entries(res.header || {})) {
+          if (!header[k] && v) header[k] = v;
+        }
+      }
       if (!footer || (!footer.phone && res.footer.phone)) footer = { ...(footer || {}), ...res.footer, phone: res.footer.phone || footer?.phone || '' };
       if (res.footer.grandTotal != null) footer = { ...footer, grandTotal: res.footer.grandTotal };
       sectionTotals.push(...res.sectionTotals);

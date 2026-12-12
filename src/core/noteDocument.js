@@ -44,10 +44,14 @@ export function normalizeNoteDocument(note = {}) {
 export function updateNoteRow(note, index, key, nextValue, lang = 'hi') {
   const rows = note.rows.map((row, i) => {
     if (i !== index) return row;
-    const next = { ...row, [fieldFor(row, key, lang)]: nextValue };
-    if (['qty', 'rateMin'].includes(key) && next.pricingMode !== 'fixed') {
+    const targetKey = Object.hasOwn(row, key) && !['item', 'section', 'unit'].includes(key) ? key : fieldFor(row, key, lang);
+    const next = { ...row, [targetKey]: nextValue };
+    if (key === 'amount') {
+      next.amountDerived = false;
+    } else if (['qty', 'rateMin'].includes(key) && next.pricingMode !== 'fixed' && (next.amount == null || value(next.amount).trim() === '' || next.amountDerived)) {
       const qty = numeric(next.qty), rate = numeric(next.rateMin);
       next.amount = qty != null && rate != null ? Math.round(qty * rate * 100) / 100 : null;
+      next.amountDerived = next.amount != null;
     }
     return next;
   });
@@ -69,9 +73,9 @@ export function applyBusinessDraftToNote(note, draft, lang = 'hi') {
     const next = key === 'title' ? draft.title : draft.header?.[key];
     if (next !== undefined) header[fieldFor(header, key, lang)] = next;
   }
-  header.customerName = draft.partyName ?? header.customerName ?? '';
+  header[fieldFor(header, 'customerName', lang)] = draft.partyName ?? header.customerName ?? '';
   header.customerPhone = draft.phone ?? header.customerPhone ?? '';
-  header.customerAddress = draft.customerAddress ?? header.customerAddress ?? '';
+  header[fieldFor(header, 'customerAddress', lang)] = draft.customerAddress ?? header.customerAddress ?? '';
   header.customerGstin = draft.customerGstin ?? header.customerGstin ?? '';
   const rows = draft.rows.map((row, i) => {
     const original = note.rows.find(r => r.id === (row.sourceRowId || row.id)) || {};
@@ -84,18 +88,19 @@ export function applyBusinessDraftToNote(note, draft, lang = 'hi') {
     next[fieldFor(original, 'section', lang)] = row.section || '';
     return next;
   });
-  return normalizeNoteDocument({ ...note, header, rows, footer: { ...note.footer, grandTotal: draft.writtenTotal,
+  return normalizeNoteDocument({ ...note, header, rows, footer: { ...note.footer, phone: draft.phone ?? note.footer?.phone ?? '', grandTotal: draft.writtenTotal,
     ...(draft.sourceWrittenTotal != null ? { sourceWrittenTotal: draft.sourceWrittenTotal } : {}) },
     business: { ...note.business, discount: draft.discount, gstRate: draft.gstRate, taxType: draft.taxType, notes: draft.notes } });
 }
 
 export function noteSourceFingerprint(scan) {
   if (!scan.ready) return '';
-  return JSON.stringify([scan.sourceDocKey, scan.header, scan.rows, scan.writtenTotal, scan.business, scan.outputLang]);
+  return JSON.stringify([scan.sourceDocKey, scan.header, scan.rows, scan.docBlocks, scan.footer, scan.writtenTotal, scan.business, scan.outputLang]);
 }
 
 export function noteForBusinessDraft(note, sourceDocKey, lang) {
   const original = normalizeNoteDocument(note);
-  return { ...localizeNote(original, lang), kind: original.kind, business: original.business,
+  return { ...localizeNote(original, lang), kind: original.kind, footer: original.footer, phone: original.footer?.phone || original.header?.customerPhone || '', business: original.business,
+    uncertainFields: original.uncertainFields || [],
     sourceDocKey, sourceNote: original, writtenTotal: original.footer?.grandTotal, outputLang: lang };
 }

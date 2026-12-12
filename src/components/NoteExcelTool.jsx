@@ -94,8 +94,10 @@ export default function NoteExcelTool({
   const [pagePreviews, setPagePreviews] = useState({});
   const [focusedEvidence, setFocusedEvidence] = useState(null); // { pageNum, bbox }
   const [includeFormulas, setIncludeFormulas] = useState(false);
-  // Default conversion and downloads to English unless the user explicitly switches to Hindi.
-  const [downloadLang, setDownloadLang] = useState('en');
+  const [downloadLang, setDownloadLang] = useState(lang === 'hi' ? 'hi' : 'en');
+  useEffect(() => {
+    setDownloadLang(lang === 'hi' ? 'hi' : 'en');
+  }, [lang]);
   const ui = (en, hi) => (lang === 'hi' ? hi : en);
 
   const [wordText, setWordText] = useState('');
@@ -129,10 +131,11 @@ export default function NoteExcelTool({
     const savedEdit = overrideEdits || savedEditsByDocKey[currentDocKey] || null;
 
     applyNote({ ...raw, ...savedEdit, kind: raw.kind, sourceDocKey: currentDocKey,
+      uncertainFields: savedEdit?.uncertainFields || raw.uncertainFields || [],
       header: savedEdit?.header || raw.header || {}, rows: savedEdit?.rows || raw.rows || [],
       docBlocks: savedEdit?.docBlocks || raw.docBlocks || [], footer: savedEdit?.footer || raw.footer || {},
       business: savedEdit?.business || raw.business || {}, revision: savedEdit?.revision || 0,
-      rawSource: savedEdit?.rawSource || raw.rawSource || { kind: raw.kind, header: raw.header, rows: raw.rows, docBlocks: raw.docBlocks, footer: raw.footer } });
+      rawSource: savedEdit?.rawSource || raw.rawSource || { kind: raw.kind, header: raw.header, rows: raw.rows, docBlocks: raw.docBlocks, footer: raw.footer, uncertainFields: raw.uncertainFields || [] } });
     setWordText(blocksToText(savedEdit?.docBlocks || raw.docBlocks || []));
     setWordEdited(Boolean(savedEdit?.docBlocks));
     setPageReports(raw.pageReports || []);
@@ -261,22 +264,21 @@ export default function NoteExcelTool({
   }, [customerFiles, triggerKey, ocrLang, useAi, active]);
 
   const updateRowField = (idx, field, value) => {
-    const nextRows = rows.map((r, i) => {
+    const updatedNote = updateNoteRow(noteRef.current, idx, field, value, downloadLang);
+    const nextRows = updatedNote.rows.map((r, i) => {
       if (i !== idx) return r;
-      const next = { ...r, [field]: value };
-      const rateMin = next.rateMin === '' || next.rateMin == null ? null : Number(next.rateMin);
-      const rateMax = next.rateMax === '' || next.rateMax == null ? null : Number(next.rateMax);
-      const qty = next.qty === '' || next.qty == null ? null : Number(next.qty);
-      const amount = next.amount === '' || next.amount == null ? null : Number(next.amount);
+      const rateMin = r.rateMin === '' || r.rateMin == null ? null : Number(r.rateMin);
+      const rateMax = r.rateMax === '' || r.rateMax == null ? null : Number(r.rateMax);
+      const qty = r.qty === '' || r.qty == null ? null : Number(r.qty);
+      const amount = r.amount === '' || r.amount == null ? null : Number(r.amount);
       const reasons = [];
-      if (!String(next.item || '').trim()) reasons.push('Missing item name');
-      if ((rateMin == null || !Number.isFinite(rateMin)) && (amount == null || !Number.isFinite(amount))) reasons.push('Missing rate');
+      if (!String(r.item || '').trim()) reasons.push('Missing item name');
+      if (r.pricingMode !== 'description' && (rateMin == null || !Number.isFinite(rateMin)) && (amount == null || !Number.isFinite(amount))) reasons.push('Missing rate');
       if (rateMin != null && rateMax != null && rateMax < rateMin) reasons.push('Rate max < rate min');
       if (qty != null && rateMin != null && amount != null && Math.abs(qty * rateMin - amount) > Math.max(2, Math.abs(amount) * 0.005)) {
         reasons.push(`Written ${amount}, but ${qty} x ${rateMin} = ${Math.round(qty * rateMin)}`);
       }
-      const edited = updateNoteRow({ ...noteRef.current, rows: [next] }, 0, field, value, downloadLang).rows[0];
-      return { ...edited, flag: reasons.length > 0, flagReason: reasons.join('; ') };
+      return { ...r, flag: reasons.length > 0, flagReason: reasons.join('; ') };
     });
     setRows(nextRows);
     persistUserEdits({ rows: nextRows });
@@ -492,6 +494,7 @@ export default function NoteExcelTool({
 
         {renderBusinessWorkspace && businessView === 'documents' && activeMode === 'excel' && renderBusinessWorkspace({
           ...noteForBusinessDraft(noteDocument, docKey, downloadLang),
+          onOutputLangChange: setDownloadLang,
           onChange: draft => persistUserEdits(applyBusinessDraftToNote(noteRef.current, draft, downloadLang)),
           onRestore: (note, key) => {
             if (!note || !key) return;
@@ -651,7 +654,7 @@ export default function NoteExcelTool({
                                   aria-label={`${label}, row ${idx + 1}`}
                                   value={r[fieldFor(r, key, downloadLang)] ?? ''}
                                   title={String(r[key] ?? '')}
-                                  onChange={(e) => updateRowField(idx, fieldFor(r, key, downloadLang), e.target.value)}
+                                  onChange={(e) => updateRowField(idx, key, e.target.value)}
                                   className="w-full bg-transparent px-1 py-1.5 font-bold text-[#0F172A] focus:bg-[#F5F3FF]"
                                 />
                               </td>

@@ -1,9 +1,8 @@
-import { LABELS } from '../utils/noteMeta.js';
+import { LABELS, localizeNote, sectionedMatrixForNote } from '../utils/noteMeta.js';
 import { businessCopy } from './businessCopy.js';
 import { BUSINESS_TYPES, docFormatLabel, docFormatOptions } from './businessTypes.js';
-import { createQuotationFromNote, createInvoiceFromQuotation, recordInvoicePayment, addKhataEvent, computeInvoiceTax, roundMoney } from './bizmitraStore.js';
+import { createQuotationFromNote, createInvoiceFromQuotation, recordInvoicePayment, addKhataEvent, voidKhataEvent, computeInvoiceTax, roundMoney } from './bizmitraStore.js';
 import { applyBusinessDraftToNote, normalizeNoteDocument, noteRowPricingMode } from './noteDocument.js';
-import { localizeNote } from '../utils/noteMeta.js';
 
 const text = value => String(value ?? '').trim();
 export function businessNumber(value) {
@@ -16,10 +15,12 @@ const error = (code, row = null, field = '') => ({ code, row, field });
 
 export function createBusinessDraft(scan = {}, profile = {}, kind = 'quotation') {
   const header = { ...(scan.header || scan.sourceNote?.header || {}) };
+  const titleHint = `${text(scan.title ?? header.title)} ${text(header.subtitle)}`.toLowerCase();
+  const inferredDocType = text(scan.docType) || (scan.sourceDocKey && /(quotation|कोटेशन)/i.test(titleHint) ? 'quotation' : '');
   return {
-    id: businessId(), kind, sourceDocKey: text(scan.sourceDocKey),
+    id: businessId(), kind, docType: inferredDocType, sourceDocKey: text(scan.sourceDocKey),
     title: text(scan.title ?? header.title), partyName: text(header.customerName || scan.partyName),
-    phone: text(header.customerPhone || scan.phone), customerAddress: text(header.customerAddress), customerGstin: text(header.customerGstin),
+    phone: text(header.customerPhone || scan.phone || scan.footer?.phone), customerAddress: text(header.customerAddress), customerGstin: text(header.customerGstin),
     header, sourceNote: sourceSnapshot(scan.sourceNote || scan), outputLang: scan.outputLang || 'en', uncertainFields: scan.sourceNote?.uncertainFields || scan.uncertainFields || [],
     notes: scan.business?.notes ?? (scan.sourceDocKey ? '' : text(profile.terms)), discount: scan.business?.discount ?? '', gstRate: scan.business?.gstRate ?? '', taxType: scan.business?.taxType || 'none',
     writtenTotal: scan.writtenTotal ?? '', totalConfirmed: false, reviewed: false,
@@ -59,7 +60,10 @@ export function checkBusinessDraft(draft) {
       if (upper != null && upper !== rate) errors.push(error('rate_range', index, 'rate'));
       if (qty != null && rate != null && qty >= 0 && rate >= 0) {
         calculated = roundMoney(qty * rate);
-        if (amount != null && Math.abs(calculated - amount) > 0.01) errors.push(error('row_mismatch', index, 'amount'));
+        if (amount != null && Math.abs(calculated - amount) > 0.01) {
+          if (draft.totalConfirmed) calculated = roundMoney(amount);
+          else errors.push(error('row_mismatch', index, 'amount'));
+        }
       }
     }
     items.push({ id: row.sourceRowId || row.id || `line-${index + 1}`, sr: row.sr ?? index + 1, item: String(row.item ?? ''), section: String(row.section ?? ''),
@@ -102,7 +106,7 @@ export function saveBusinessDocument(state, draft) {
     if (draft.kind === 'invoice') return convertBusinessQuotation(state, id);
     return { state, document: existing, errors: [] };
   }
-  if (existing?.invoiceId || (existing && state.invoices.some(row => row.quotationId === existing.id))) return { state, document: null, errors: [error('use_invoice')] };
+  if (existing?.invoiceId || (existing && state.invoices.some(row => !row.deletedAt && row.quotationId === existing.id))) return { state, document: null, errors: [error('use_invoice')] };
   if (existing && getBusinessPayments(state, { kind: 'quotation', id }).reduce((sum, row) => sum + row.amount, 0) > checked.total) return { state, document: null, errors: [error('payment')] };
   const created = createQuotationFromNote(state, {
     title: text(draft.title), partyName: text(draft.partyName), phone: text(draft.phone),
@@ -128,18 +132,37 @@ export function saveBusinessDocument(state, draft) {
 export function businessDraftFromDocument(document) {
   const source = document.sourceNote || { header: document.header, rows: document.items.map(row => ({ ...row, rateMin: row.rate })), footer: { grandTotal: document.writtenTotal } };
   return { ...createBusinessDraft({ ...localizeNote(source, document.outputLang || 'hi'), sourceNote: source, sourceDocKey: document.sourceDocKey, outputLang: document.outputLang,
-    writtenTotal: document.writtenTotal }, {}), id: document.id.replace(/^quote-/, ''), editing: true, title: document.title,
+    writtenTotal: document.writtenTotal }, {}), id: document.id.replace(/^quote-/, ''), editing: true, docType: document.docType || '', title: document.title,
     partyName: document.partyName, phone: document.phone, customerAddress: document.customerAddress || '', customerGstin: document.customerGstin || '',
     notes: document.notes || '', discount: document.discount || '', gstRate: document.gstRate || '', taxType: document.taxType || 'none', header: localizeNote({ header: document.header || source.header }, document.outputLang || 'en').header,
     sourceWrittenTotal: document.sourceWrittenTotal ?? source.footer?.sourceWrittenTotal,
     rows: document.items.map((row, i) => ({ ...row, sourceRowId: row.id, sr: row.sr ?? i + 1, rate: row.rate ?? '', qty: row.qty ?? '', amount: row.amount ?? '' })), reviewed: false };
 }
 
-export function deleteBusinessDocument(state, ref) {
+export function deleteBusinessDocument(state, ref, { protectLinked = false, confirmPaid = false } = {}) {
   const document = findBusinessDocument(state, ref);
-  if (!document || ref.kind !== 'quotation') return { state, errors: [error('document')] };
+  if (!document || !['quotation', 'invoice'].includes(ref?.kind)) return { state, errors: [error('document')] };
   const deletedAt = Date.now();
-  return { state: { ...state, quotations: state.quotations.map(row => row.id === ref.id ? { ...row, deletedAt, updatedAt: deletedAt } : row) }, errors: [] };
+  if (ref.kind === 'quotation') {
+    const activeInvoice = state.invoices.find(inv => !inv.deletedAt && (inv.quotationId === document.id || inv.id === document.invoiceId));
+    if (protectLinked && activeInvoice) return { state, errors: [error('linked_invoice')] };
+    return { state: { ...state, quotations: state.quotations.map(row => row.id === ref.id ? { ...row, deletedAt, updatedAt: deletedAt } : row) }, errors: [] };
+  }
+  const payments = getBusinessPayments(state, ref);
+  if (protectLinked && !confirmPaid && (Number(document.paidAmount || 0) > 0 || payments.length > 0)) {
+    return { state, errors: [error('linked_payment')] };
+  }
+  let nextState = {
+    ...state,
+    invoices: state.invoices.map(row => row.id === ref.id ? { ...row, deletedAt, updatedAt: deletedAt } : row),
+    quotations: state.quotations.map(row => row.invoiceId === ref.id ? { ...row, invoiceId: '', updatedAt: deletedAt } : row),
+  };
+  for (const ev of state.khataEvents || []) {
+    if (ev.kind === 'debit' && ev.refType === 'invoice' && ev.refId === ref.id) {
+      nextState = voidKhataEvent(nextState, ev.id, `Deleted invoice ${document.invoiceNo || ref.id}`);
+    }
+  }
+  return { state: nextState, errors: [] };
 }
 
 export function deleteBusinessDraft(state, id) {
@@ -150,7 +173,7 @@ export function deleteBusinessDraft(state, id) {
 export function convertBusinessQuotation(state, quotationId) {
   const quote = state.quotations.find(row => row.id === quotationId);
   if (!quote || quote.deletedAt) return { state, document: null, errors: [error('document')] };
-  const existing = state.invoices.find(row => row.quotationId === quotationId);
+  const existing = state.invoices.find(row => !row.deletedAt && row.quotationId === quotationId);
   if (existing) return { state, document: existing, errors: [] };
   const created = createInvoiceFromQuotation(state, quotationId, { postInventory: false });
   // Concurrent offline conversions share invoice/debit identities when synced.
@@ -215,7 +238,7 @@ export function recordBusinessPayment(state, ref, payment) {
   if (!payment.confirmed || !payment.id || amount == null || roundMoney(amount) <= 0 || roundMoney(amount) > summary.balance) {
     return { state, document, errors: [error('payment')] };
   }
-  if (ref.kind === 'quotation' && state.invoices.some(row => row.quotationId === document.id)) return { state, document, errors: [error('use_invoice')] };
+  if (ref.kind === 'quotation' && state.invoices.some(row => !row.deletedAt && row.quotationId === document.id)) return { state, document, errors: [error('use_invoice')] };
   const received = roundMoney(amount);
   const mode = ['cash', 'upi', 'bank'].includes(payment.mode) ? payment.mode : 'cash';
   let next = ref.kind === 'invoice'
@@ -231,55 +254,96 @@ export function recordBusinessPayment(state, ref, payment) {
   return { state: next, document: findBusinessDocument(next, ref), payment: entry, errors: [] };
 }
 
-export function businessDocumentPayload(state, ref, { paymentId = '', lang = 'en' } = {}) {
-  const doc = findBusinessDocument(state, ref);
-  if (!doc) throw new Error('Document not found');
+function buildBusinessPayload(state, doc, kind, { paymentId = '', lang = 'en' } = {}) {
   const c = key => businessCopy(key, lang), L = LABELS[lang] || LABELS.en;
-  const seller = doc.sellerSnapshot || state.businessProfile;
-  const summary = businessDocumentSummary(state, ref), payments = getBusinessPayments(state, ref);
+  const seller = doc.sellerSnapshot || state.businessProfile || {};
+  const isDraft = !doc.id || (!doc.quoteNo && !doc.invoiceNo);
+  const summary = isDraft
+    ? { total: doc.total || 0, paid: 0, balance: doc.total || 0 }
+    : businessDocumentSummary(state, { kind, id: doc.id });
+  const payments = isDraft ? [] : getBusinessPayments(state, { kind, id: doc.id });
   const payment = paymentId ? payments.find(row => row.id === paymentId) : null;
   if (paymentId && !payment) throw new Error('Payment not found');
-  const money = value => `INR ${Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  const number = ref.kind === 'invoice' ? doc.invoiceNo : doc.quoteNo;
-  const documentLabel = docFormatLabel(doc.docType, ref.kind, lang)
-    || docFormatOptions(ref.kind, seller.businessCategory, lang)[0].label;
+  const money = val => `INR ${Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const number = kind === 'invoice' ? (doc.invoiceNo || '') : (doc.quoteNo || '');
+  const categoryForDefault = doc.sourceDocKey && seller.businessCategory === 'pharmacy' ? '' : seller.businessCategory;
+  const documentLabel = docFormatLabel(doc.docType, kind, lang)
+    || docFormatOptions(kind, categoryForDefault, lang)[0].label;
   const label = payment ? c('Payment Received') : documentLabel;
-  const categorySuggestion = BUSINESS_TYPES.find(row => [row.en, row.hi].includes(seller.workType));
-  const sellerScope = categorySuggestion && categorySuggestion.id !== seller.businessCategory ? '' : seller.workType;
+  // Never print a preset category label (like "Medical / Pharmacy") on customer documents.
+  const isPresetLabel = BUSINESS_TYPES.some(row => [row.en, row.hi].includes(text(seller.workType)));
+  const sellerScope = isPresetLabel ? '' : text(seller.workType);
   const localizedSource = localizeNote(doc.sourceNote || { header: doc.header || {} }, lang);
   const sourceHeader = localizedSource.header;
-  const invocation = Object.hasOwn(doc.header || {}, 'invocation') ? sourceHeader.invocation : seller.invocation;
-  const rows = doc.items.map(row => ({ ...row, rateMin: row.rate ?? null, rateMax: null }));
+  const hasExplicitInvocation = Object.hasOwn(doc.header || {}, 'invocation');
+  const invocation = hasExplicitInvocation ? sourceHeader.invocation : seller.invocation;
+  const rows = (doc.items || []).map(row => ({ ...row, rateMin: row.rate ?? row.rateMin ?? null, rateMax: row.rateMax ?? null }));
+  const sellerLine = [seller.name, sellerScope, seller.phone, seller.gstin && `GSTIN: ${seller.gstin}`].filter(Boolean).join(' | ');
+  const customerLine = doc.partyName || doc.phone ? `${c('Customer name')}: ${[doc.partyName, doc.phone].filter(Boolean).join(' ')}` : '';
+  const addressLine = [doc.customerAddress, doc.customerGstin && `GSTIN: ${doc.customerGstin}`].filter(Boolean).join(' | ');
   const blocks = [
-    { type: 'paragraph', text: [seller.name, sellerScope, seller.phone, seller.gstin && `GSTIN: ${seller.gstin}`].filter(Boolean).join(' | ') },
-    { type: 'paragraph', text: `${c('Customer name')}: ${doc.partyName || c('Customer name')} ${doc.phone || ''}` },
-    { type: 'paragraph', text: [doc.customerAddress, doc.customerGstin && `GSTIN: ${doc.customerGstin}`].filter(Boolean).join(' | ') },
-    { type: 'heading', text: doc.title || '' },
+    ...(sellerLine ? [{ type: 'paragraph', text: sellerLine }] : []),
+    ...(customerLine ? [{ type: 'paragraph', text: customerLine }] : []),
+    ...(addressLine ? [{ type: 'paragraph', text: addressLine }] : []),
+    ...(doc.title && doc.title.trim() !== text(doc.customerAddress) ? [{ type: 'heading', text: doc.title }] : []),
   ];
   if (payment) {
     blocks.push({ type: 'paragraph', text: `${c('Paid')}: ${money(payment.amount)} | ${payment.mode}` },
       { type: 'paragraph', text: `${L.sr}: ${payment.id}` },
       { type: 'paragraph', text: new Date(payment.createdAt || payment.timestamp).toLocaleDateString(lang === 'hi' ? 'hi-IN' : 'en-IN') });
   } else {
-    blocks.push({ type: 'table', rows: [[L.sr, L.item, L.qty, L.unit, L.rate, L.amount],
-      ...doc.items.map((row,index) => [String(row.sr ?? index+1), [row.section, row.item, row.measure].filter(Boolean).join('\n'), String(row.qty ?? ''), row.unit || '', row.rate == null ? '' : money(row.rate), row.amount == null ? '' : money(row.amount)])] });
+    const matrix = sectionedMatrixForNote(rows, lang, { formatRate: r => r.rateMin == null ? '' : money(r.rateMin), formatAmount: r => r.amount == null ? '' : money(r.amount) });
+    blocks.push({ type: 'table', rows: matrix });
     if (doc.discount) blocks.push({ type: 'paragraph', text: `${`${L.subtotal} − ${L.amount}`}: ${money(doc.discount)}` });
-    for (const [key, label] of [['cgst', 'CGST'], ['sgst', 'SGST'], ['igst', 'IGST']]) {
-      if (doc[key]) blocks.push({ type: 'paragraph', text: `${label}: ${money(doc[key])}` });
+    for (const [key, taxLabel] of [['cgst', 'CGST'], ['sgst', 'SGST'], ['igst', 'IGST']]) {
+      if (doc[key]) blocks.push({ type: 'paragraph', text: `${taxLabel}: ${money(doc[key])}` });
     }
-    if (ref.kind === 'quotation' && doc.taxTotal) blocks.push({ type: 'paragraph', text: `${'GST'}: ${money(doc.taxTotal)}` });
+    if (kind === 'quotation' && doc.taxTotal) blocks.push({ type: 'paragraph', text: `GST: ${money(doc.taxTotal)}` });
   }
-  blocks.push({ type: 'heading', text: `${c('Total')}: ${money(summary.total)}` },
-    { type: 'paragraph', text: `${c('Paid')}: ${money(summary.paid)}` },
-    { type: 'heading', text: `${c('Due')}: ${money(summary.balance)}` });
+  blocks.push({ type: 'heading', text: `${c('Total')}: ${money(summary.total)}` });
+  if (kind === 'invoice' || summary.paid > 0) {
+    blocks.push(
+      { type: 'paragraph', text: `${c('Paid')}: ${money(summary.paid)}` },
+      { type: 'heading', text: `${c('Due')}: ${money(summary.balance)}` }
+    );
+  }
   if (!payment && doc.notes) blocks.push({ type: 'paragraph', text: doc.notes });
-  if (!payment) blocks.push(...localizedSource.docBlocks.filter(block => block.type !== 'table'));
+  if (!payment) blocks.push(...(localizedSource.docBlocks || []).filter(block => block.type !== 'table'));
   if (seller.upiId && summary.balance > 0) blocks.push({ type: 'paragraph', text: `UPI: ${seller.upiId}` });
+  const addrNorm = text(doc.customerAddress).toLowerCase();
+  const subtitleParts = [sourceHeader.title, sourceHeader.subtitle]
+    .filter(part => text(part) && (!addrNorm || text(part).toLowerCase() !== addrNorm));
   const header = { ...sourceHeader, ...(text(invocation) ? { invocation: text(invocation) } : {}),
-    title: `${label} ${number}`, subtitle: [sourceHeader.title, sourceHeader.subtitle].filter(Boolean).join('\n'), date: sourceHeader.date || new Date(doc.createdAt).toLocaleDateString('en-IN'),
-    customerName: doc.partyName || '', customerPhone: doc.phone || '', customerAddress: doc.customerAddress || '' };
+    title: [label, number].filter(Boolean).join(' '),
+    subtitle: subtitleParts.join('\n'),
+    date: sourceHeader.date || '',
+    customerName: doc.partyName || '', customerPhone: doc.phone || '', customerAddress: doc.customerAddress || '', customerGstin: doc.customerGstin || '' };
   return { header, rows: payment ? [] : rows, docBlocks: blocks, mode: 'word', lang,
     writtenTotal: doc.writtenTotal, documentTotal: summary.total,
     spreadsheetFooter: { grandTotal: summary.total },
-    footer: payment ? {} : { grandTotal: summary.total, phone: doc.phone || '' }, businessSummary: { ...summary, discount: doc.discount || 0, cgst: doc.cgst || 0, sgst: doc.sgst || 0, igst: doc.igst || 0, taxTotal: doc.taxTotal || 0 } };
+    footer: payment ? {} : { grandTotal: summary.total, phone: doc.phone || '' },
+    businessSummary: { ...summary, kind, discount: doc.discount || 0, cgst: doc.cgst || 0, sgst: doc.sgst || 0, igst: doc.igst || 0, taxTotal: doc.taxTotal || 0 } };
+}
+
+export function businessDocumentPayload(state, ref, { paymentId = '', lang = 'en' } = {}) {
+  const doc = findBusinessDocument(state, ref);
+  if (!doc) throw new Error('Document not found');
+  return buildBusinessPayload(state, doc, ref.kind, { paymentId, lang });
+}
+
+export function businessDraftPayload(state, draft, { lang = 'en' } = {}) {
+  const checked = checkBusinessDraft({ ...draft, reviewed: true });
+  const sourceNote = sourceSnapshot(applyBusinessDraftToNote(draft.sourceNote || {}, draft, lang));
+  const doc = {
+    title: text(draft.title), partyName: text(draft.partyName), phone: text(draft.phone),
+    customerAddress: text(draft.customerAddress), customerGstin: text(draft.customerGstin),
+    docType: text(draft.docType), notes: String(draft.notes ?? ''),
+    items: checked.items, subtotal: checked.subtotal, lineSubtotal: checked.lineSubtotal,
+    discount: checked.discount, cgst: checked.cgst || 0, sgst: checked.sgst || 0, igst: checked.igst || 0,
+    taxTotal: checked.taxTotal, total: checked.total,
+    sellerSnapshot: { ...state.businessProfile },
+    header: { ...sourceNote.header }, sourceNote, outputLang: lang,
+    writtenTotal: draft.writtenTotal, sourceDocKey: draft.sourceDocKey,
+  };
+  return buildBusinessPayload(state, doc, draft.kind || 'quotation', { lang });
 }

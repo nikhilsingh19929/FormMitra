@@ -203,31 +203,33 @@ export function ensurePartyByName(state, name, phone = '', kind = 'customer') {
 export function normalizeQuoteItems(rows = []) {
   return (rows || [])
     .map((r, idx) => {
-      const qty = r.qty != null && r.qty !== '' ? cleanNum(r.qty) : null;
-      const rate = r.rateMin != null && r.rateMin !== '' ? cleanNum(r.rateMin) : cleanNum(r.rate);
-      const rawAmt = r.amount != null && r.amount !== '' ? cleanNum(r.amount) : null;
-      const computedAmt = rawAmt != null && rawAmt > 0
+      const qty = r.qty != null && r.qty !== '' && Number.isFinite(Number(r.qty)) ? cleanNum(r.qty) : null;
+      const rateRaw = r.rateMin != null && r.rateMin !== '' ? r.rateMin : r.rate;
+      const rate = rateRaw != null && rateRaw !== '' && Number.isFinite(Number(rateRaw)) ? cleanNum(rateRaw) : null;
+      const rawAmt = r.amount != null && r.amount !== '' && Number.isFinite(Number(r.amount)) ? cleanNum(r.amount) : null;
+      const computedAmt = rawAmt != null
         ? rawAmt
-        : qty != null && rate > 0
+        : qty != null && rate != null
           ? roundMoney(qty * rate)
-          : rate > 0
+          : rate != null && rate > 0
             ? rate
-            : 0;
+            : null;
       return {
         id: r.id || `qi-${idx + 1}`,
         ...(r.itemId ? { itemId: String(r.itemId) } : {}),
         ...(r.sku ? { sku: String(r.sku) } : {}),
         ...(r.barcode ? { barcode: String(r.barcode) } : {}),
+        ...(r.pricingMode ? { pricingMode: String(r.pricingMode) } : {}),
         section: String(r.section || '').trim(),
         item: String(r.item || r.description || '').trim(),
         measure: String(r.measure || '').trim(),
         unit: String(r.unit || '').trim(),
-        qty: qty ?? 1,
-        rate: roundMoney(rate),
-        amount: roundMoney(computedAmt),
+        qty,
+        rate: rate != null ? roundMoney(rate) : null,
+        amount: computedAmt != null ? roundMoney(computedAmt) : null,
       };
     })
-    .filter((r) => r.item || r.amount > 0);
+    .filter((r) => r.item || (r.amount != null && r.amount > 0));
 }
 
 export function computeInvoiceTax({ subtotal = 0, gstRate = 0, taxType = 'none' } = {}) {
@@ -290,11 +292,25 @@ export function createQuotationFromNote(state, { title = '', partyName = '', pho
   };
 }
 
+export function deleteProject(state, projectId) {
+  const project = (state.projects || []).find(p => p.id === projectId && !p.deletedAt);
+  if (!project) return { state, deleted: false };
+  const deletedAt = Date.now();
+  return {
+    deleted: true,
+    state: {
+      ...state,
+      projects: state.projects.map(p => p.id === projectId ? { ...p, deletedAt, updatedAt: deletedAt } : p),
+      quotations: state.quotations.map(q => q.projectId === projectId ? { ...q, projectId: '', updatedAt: deletedAt } : q),
+      invoices: state.invoices.map(inv => inv.projectId === projectId ? { ...inv, projectId: '', updatedAt: deletedAt } : inv),
+    },
+  };
+}
 export function convertQuotationToProject(state, quotationId) {
   const qt = state.quotations.find((q) => q.id === quotationId);
   if (!qt || qt.deletedAt) return { state, project: null };
   if (qt.projectId) {
-    const existing = state.projects.find((p) => p.id === qt.projectId);
+    const existing = state.projects.find((p) => p.id === qt.projectId && !p.deletedAt);
     if (existing) return { state, project: existing };
   }
   const now = Date.now();
@@ -479,7 +495,7 @@ export function computePartyBalances(state) {
 export function createInvoiceFromQuotation(state, quotationId, { gstRate = null, taxType = null, postToKhata = true, postInventory = true } = {}) {
   const qt = state.quotations.find((q) => q.id === quotationId);
   if (!qt || qt.deletedAt) return { state, invoice: null };
-  const existing = state.invoices.find(inv => inv.quotationId === qt.id || (inv.id === qt.invoiceId && !inv.quotationId));
+  const existing = state.invoices.find(inv => !inv.deletedAt && (inv.quotationId === qt.id || (inv.id === qt.invoiceId && !inv.quotationId)));
   if (existing) return { state, invoice: existing };
   const effectiveGst = gstRate != null ? cleanNum(gstRate) : cleanNum(qt.gstRate);
   const effectiveTax = taxType || qt.taxType || 'none';
@@ -488,7 +504,7 @@ export function createInvoiceFromQuotation(state, quotationId, { gstRate = null,
   const seq = nextDocumentSequence(state.invoices, 'invoiceNo', prefix, state.nextInvoiceSeq);
   const invoiceNo = `${prefix}-${String(seq).padStart(4, '0')}`;
   const now = Date.now();
-  const linkedProject = qt.projectId ? state.projects.find((p) => p.id === qt.projectId) : null;
+  const linkedProject = qt.projectId ? state.projects.find((p) => p.id === qt.projectId && !p.deletedAt) : null;
   const projectAdvance = linkedProject ? summarizeProject(linkedProject).advanceTotal : 0;
   const initialPaid = roundMoney(Math.min(tax.total, Math.max(0, projectAdvance)));
   const initialStatus = initialPaid >= tax.total ? 'paid' : initialPaid > 0 ? 'partial' : 'unpaid';
@@ -496,7 +512,7 @@ export function createInvoiceFromQuotation(state, quotationId, { gstRate = null,
     id: makeId('inv'),
     invoiceNo,
     partyId: qt.partyId || '',
-    partyName: qt.partyName || 'Walk-in Customer',
+    partyName: qt.partyName || '',
     phone: qt.phone || '',
     quotationId: qt.id,
     projectId: qt.projectId || '',
@@ -993,10 +1009,11 @@ export function summarizeInventoryAndProfit(state) {
     const marginPct = sell > 0 ? Math.round(((sell - cost) / sell) * 100) : 0;
     return { id: it.id, name: it.name, stockQty: it.stockQty, unit: it.unit, marginPerUnit, marginPct };
   });
-  const totalBilledRevenue = roundMoney((state.invoices || []).reduce((s, inv) => s + cleanNum(inv.total), 0));
-  const totalCollected = roundMoney((state.invoices || []).reduce((s, inv) => s + cleanNum(inv.paidAmount), 0));
+  const activeInvoices = (state.invoices || []).filter(inv => !inv.deletedAt);
+  const totalBilledRevenue = roundMoney(activeInvoices.reduce((s, inv) => s + cleanNum(inv.total), 0));
+  const totalCollected = roundMoney(activeInvoices.reduce((s, inv) => s + cleanNum(inv.paidAmount), 0));
   const totalPurchaseSpend = roundMoney((state.purchaseBills || []).reduce((s, pb) => s + cleanNum(pb.total), 0));
-  const projectSummaries = (state.projects || []).map((p) => summarizeProject(p));
+  const projectSummaries = (state.projects || []).filter(p => !p.deletedAt).map((p) => summarizeProject(p));
   const totalProjectQuoted = roundMoney(projectSummaries.reduce((s, p) => s + p.quotedTotal, 0));
   const totalProjectCost = roundMoney(projectSummaries.reduce((s, p) => s + p.expenseTotal, 0));
 
@@ -1070,7 +1087,7 @@ function invoiceCollections(state, invoice) {
 function updateProjectCollections(state) {
   const voided = new Set(state.khataEvents.filter(event => event.kind === 'void').map(event => event.voidOfId));
   const projects = state.projects.map(project => {
-    const invoices = state.invoices.filter(invoice => invoice.projectId === project.id);
+    const invoices = state.invoices.filter(invoice => !invoice.deletedAt && invoice.projectId === project.id);
     if (!invoices.length) return project;
     const ids = new Set(invoices.map(invoice => invoice.id));
     const explicitPayments = state.khataEvents.reduce((sum, event) =>
@@ -1117,8 +1134,8 @@ export function mergeBizStates(localState, rawBackupOrState) {
     parties: mergeByIdLatest(a.parties, b.parties),
     items: mergeByIdLatest(a.items, b.items),
     quotations: mergeBusinessRecords(a.quotations, b.quotations),
-    projects: mergeByIdLatest(a.projects, b.projects),
-    invoices: mergeByIdLatest(a.invoices, b.invoices),
+    projects: mergeBusinessRecords(a.projects, b.projects),
+    invoices: mergeBusinessRecords(a.invoices, b.invoices),
     purchaseBills: mergeByIdLatest(a.purchaseBills, b.purchaseBills),
     khataEvents: mergeAppendOnlyById(a.khataEvents, b.khataEvents),
     stockMovements: mergeAppendOnlyById(a.stockMovements, b.stockMovements),

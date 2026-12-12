@@ -3,6 +3,15 @@
  */
 
 const text = (v) => String(v ?? '').trim();
+const normCompare = (v) => text(v).toLowerCase().replace(/[‘’′`´]/g, "'").replace(/[“”″]/g, '"').replace(/\s+/g, ' ');
+
+export function itemWithMeasure(item, measure) {
+  const cleanItem = text(item);
+  const cleanMeasure = text(measure);
+  if (!cleanMeasure) return cleanItem;
+  if (normCompare(cleanItem).includes(normCompare(cleanMeasure))) return cleanItem;
+  return [cleanItem, cleanMeasure].filter(Boolean).join('\n');
+}
 
 /** Labels the app itself creates. Anything written on the note is never translated. */
 export const LABELS = {
@@ -45,8 +54,17 @@ export function rowAmount(r = {}) {
  */
 export function groupRowsBySection(rows = [], lang = 'hi') {
   const groups = [];
-  for (const r of rows) {
+  const list = rows || [];
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
     const title = text(lang === 'en' ? r.sectionEn || r.section : r.section);
+    const itemText = text(lang === 'en' ? r.itemEn || r.item : r.item);
+    const isEmptyHeadingRow = (r.pricingMode === 'description' || (r.qty == null && r.rateMin == null && r.amount == null))
+      && !title && itemText && list.slice(i + 1).some((next) => {
+        const nextTitle = text(lang === 'en' ? next.sectionEn || next.section : next.section);
+        return nextTitle && normCompare(nextTitle) === normCompare(itemText);
+      });
+    if (isEmptyHeadingRow) continue;
     const last = groups[groups.length - 1];
     if (last && last.title === title) last.rows.push(r);
     else groups.push({ title, rows: [r] });
@@ -60,6 +78,11 @@ export function groupRowsBySection(rows = [], lang = 'hi') {
 
 /** Rows of the Word table the AI reader builds: heading row, then each section's title, rows and sub-total. */
 export function aiTableRows(rows = [], lang = 'en') {
+  return sectionedMatrixForNote(rows, lang);
+}
+
+/** Unified sectioned table builder used by Word, PDF, and Business documents. */
+export function sectionedMatrixForNote(rows = [], lang = 'en', { formatRate = null, formatAmount = null } = {}) {
   const L = labelsFor(lang);
   const out = [[L.sr, L.item, L.unit, L.qty, L.rate, L.amount]];
   let n = 0;
@@ -67,9 +90,16 @@ export function aiTableRows(rows = [], lang = 'en') {
     if (g.title) out.push(['', g.title, '', '', '', '']);
     for (const r of g.rows) {
       n += 1;
-      out.push([String(r.sr ?? n), [r.item, r.measure].filter(Boolean).join('\n'), r.unit || '', r.qty ?? '', [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO '), r.amount ?? '']);
+      const rateCell = formatRate
+        ? formatRate(r)
+        : [r.rateMin, rangeUpper(r.rateMin, r.rateMax)].filter((v) => v != null && v !== '').join(' TO ');
+      const amtCell = formatAmount ? formatAmount(r) : (r.amount ?? '');
+      out.push([String(r.sr ?? n), itemWithMeasure(r.item, r.measure), r.unit || '', r.qty ?? '', rateCell, amtCell]);
     }
-    if (g.title && g.subtotal != null) out.push(['', L.subtotal, '', '', '', g.subtotal]);
+    if (g.title && g.subtotal != null) {
+      const subCell = formatAmount ? formatAmount({ amount: g.subtotal }) : g.subtotal;
+      out.push(['', L.subtotal, '', '', '', subCell]);
+    }
   }
   return out;
 }
@@ -102,13 +132,17 @@ export function totalLine(rows, footer, lang) {
 
 /** Heading lines in the order written on the note. */
 export function noteHeadingLines(header = {}) {
-  return [
+  const addr = normCompare(header.customerAddress);
+  const lines = [
     { kind: 'invocation', text: text(header.invocation) },
     { kind: 'title', text: text(header.title) },
     { kind: 'subtitle', text: text(header.subtitle) },
     { kind: 'customer', text: text(header.customerName) },
     { kind: 'customer', text: text(header.customerAddress) },
-  ].filter((l) => l.text);
+    { kind: 'customer', text: text(header.customerGstin) ? `GSTIN: ${text(header.customerGstin)}` : '' },
+  ];
+  return lines.filter((l, idx) => l.text && !(l.kind === 'subtitle' && addr && normCompare(l.text) === addr)
+    && lines.findIndex((other) => normCompare(other.text) === normCompare(l.text)) === idx);
 }
 
 /** Combines per-page `{ header, footer }`: first non-empty title, date and phone; last grand total. */
@@ -141,7 +175,8 @@ export function rangeUpper(rateMin, rateMax) {
 /** "Date: 08/04/2026    Phone: 9619229020", leaving out whatever is missing. */
 export function noteDetailsLine(header = {}, footer = {}, lang = 'en') {
   const L = labelsFor(lang);
-  return [header.date ? `${L.date}: ${header.date}` : '', footer.phone ? `${L.phone}: ${footer.phone}` : ''].filter(Boolean).join('    ');
+  const phone = text(footer.phone || header.customerPhone);
+  return [header.date ? `${L.date}: ${header.date}` : '', phone ? `${L.phone}: ${phone}` : ''].filter(Boolean).join('    ');
 }
 
 /** Download name from the note's title and date; falls back to a timestamp when both are empty. */
@@ -157,6 +192,7 @@ export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now(),
 }
 
 const HEADING_KEYS = ['invocation', 'title', 'subtitle'];
+const CUSTOMER_KEYS = ['customerName', 'customerAddress'];
 const UNIT_EN = { 'नग': 'NOS', 'नग.': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR' };
 
 /** Keeps unit strictly a unit code (never a bare quantity number like "4"). */
@@ -168,7 +204,7 @@ export function cleanUnit(val) {
 
 /** The AI's English versions (`titleEn`, ...), only where it gave one. */
 export function englishFields(source = {}) {
-  return Object.fromEntries(HEADING_KEYS.map((k) => [`${k}En`, text(source[`${k}En`])]).filter(([, v]) => v));
+  return Object.fromEntries([...HEADING_KEYS, ...CUSTOMER_KEYS].map((k) => [`${k}En`, text(source[`${k}En`])]).filter(([, v]) => v));
 }
 
 /** The key to show and edit for a field in the chosen language. */
@@ -184,7 +220,7 @@ export function localizeNote({ header = {}, rows = [], docBlocks = [] }, lang) {
   const en = lang === 'en';
   const pick = (record, key) => (en ? text(record[fieldFor(record, key, lang)]) || text(record[key]) : text(record[key]));
   const outHeader = { ...header };
-  if (en) for (const key of HEADING_KEYS) outHeader[key] = pick(header, key);
+  if (en) for (const key of [...HEADING_KEYS, ...CUSTOMER_KEYS]) outHeader[key] = pick(header, key);
   const outRows = en
     ? rows.map((r) => {
         const u = cleanUnit(pick(r, 'unit'));

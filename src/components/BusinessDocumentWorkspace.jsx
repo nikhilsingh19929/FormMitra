@@ -6,7 +6,7 @@ import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFo
 import PickerSheet from './PickerSheet.jsx';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
   saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, findBusinessDocument,
-  getBusinessPayments, businessDocumentSummary, businessDocumentPayload, businessDraftFromDocument, deleteBusinessDocument, deleteBusinessDraft } from '../core/businessDocuments.js';
+  getBusinessPayments, businessDocumentSummary, businessDocumentPayload, businessDraftPayload, businessDraftFromDocument, deleteBusinessDocument, deleteBusinessDraft } from '../core/businessDocuments.js';
 import { noteSourceFingerprint, noteForBusinessDraft } from '../core/noteDocument.js';
 
 const input = 'w-full min-w-0 px-3 py-2 rounded-xl bg-[#F8FAFC] border border-[#CBD5E1] text-sm font-semibold text-[#0F172A]';
@@ -23,6 +23,13 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const [preview, setPreview] = useState('');
   const [profileOpen, setProfileOpen] = useState(false);
   const [invocationCustom, setInvocationCustom] = useState(false);
+  const [confirmMismatchSave, setConfirmMismatchSave] = useState(false);
+  const [localOutputLang, setLocalOutputLang] = useState(lang === 'hi' ? 'hi' : 'en');
+  const activeOutputLang = scan.outputLang || localOutputLang;
+  const setOutputLang = nextLang => {
+    setLocalOutputLang(nextLang);
+    scan.onOutputLangChange?.(nextLang);
+  };
   const sourceRef = useRef('');
   const sourceKeyRef = useRef('');
   const fingerprint = noteSourceFingerprint(scan);
@@ -46,10 +53,14 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         setErrors([]); return;
       }
     }
-    if (saved) setKind(saved.payload.kind);
-    setDraft(previous => ({ ...createBusinessDraft(scan, state.businessProfile, saved?.payload.kind || kind),
-      ...(saved ? { id: saved.id, editing: saved.payload.editing } : !first && previous?.sourceDocKey === scan.sourceDocKey ? { id: previous.id, editing: previous.editing } : {}) }));
-    setSelected(null); setErrors([]);
+    if (saved) { setKind(saved.payload.kind); setDocType(saved.payload.docType || ''); }
+    setDraft(previous => {
+      const next = { ...createBusinessDraft(scan, state.businessProfile, saved?.payload.kind || kind),
+        ...(saved ? { id: saved.id, editing: saved.payload.editing, docType: saved.payload.docType || '' } : !first && previous?.sourceDocKey === scan.sourceDocKey ? { id: previous.id, editing: previous.editing, docType: previous.docType ?? docType } : {}) };
+      if (!saved && (!previous || previous.sourceDocKey !== scan.sourceDocKey)) setDocType(next.docType || '');
+      return next;
+    });
+    setSelected(null); setErrors([]); setConfirmMismatchSave(false);
   }, [fingerprint]);
   useEffect(() => {
     if (!scan.sourceDocKey && sourceRef.current && !scan.busy) {
@@ -63,18 +74,23 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
   const profile = state.businessProfile;
   const bizType = businessTypeById(profile.businessCategory);
   const hi = lang === 'hi';
+  const categoryForFormats = scan.sourceDocKey && profile.businessCategory === 'pharmacy' ? '' : profile.businessCategory;
   const docOptions = [['quotation', L.sheet], ['invoice', c('Invoices')]].flatMap(([family, group]) =>
-    docFormatOptions(family, profile.businessCategory, lang).map(option => ({ id: `${family}:${option.id}`, label: option.label, group })));
+    docFormatOptions(family, categoryForFormats, lang).map(option => ({ id: `${family}:${option.id}`, label: option.label, group })));
   const typeOptions = [{ id: '', label: hi ? 'कोई नहीं' : 'None' },
     ...BUSINESS_TYPES.map(row => ({ id: row.id, label: hi ? row.hi : row.en }))];
-  const invocation = draft?.header?.invocation ?? scan.header?.invocation ?? (selected ? '' : profile.invocation) ?? '';
+  const invocation = Object.hasOwn(draft?.header || {}, 'invocation')
+    ? (draft.header.invocation || '')
+    : Object.hasOwn(scan.header || {}, 'invocation')
+      ? (scan.header.invocation || '')
+      : (selected || scan.sourceDocKey ? '' : (profile.invocation || ''));
   const invocationMode = invocationCustom || (invocation && !INVOCATIONS.includes(invocation))
     ? '__custom' : invocation;
   const invocationOptions = [{ id: '', label: hi ? 'कोई नहीं' : 'None' },
     ...INVOCATIONS.map(text => ({ id: text, label: text })),
     { id: '__custom', label: hi ? 'अपना लिखें…' : 'Write your own…' }];
   const selectedRef = selected?.quotationId
-    ? (() => { const invoice = state.invoices.find(row => row.quotationId === selected.quotationId);
+    ? (() => { const invoice = state.invoices.find(row => !row.deletedAt && row.quotationId === selected.quotationId);
       return invoice ? { kind: 'invoice', id: invoice.id } : { kind: 'quotation', id: selected.quotationId }; })()
     : selected;
   const document = selectedRef ? findBusinessDocument(state, selectedRef) : null;
@@ -90,7 +106,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         sourceRef.current = noteSourceFingerprint({ ...scan, ...noteForBusinessDraft(sourceNote, next.sourceDocKey, scan.outputLang) });
       }
     }
-    setDraft(next); setErrors([]);
+    setDraft(next); setErrors([]); setConfirmMismatchSave(false);
   };
   const setProfile = (key, value) => setState(previous => ({ ...previous,
     businessProfile: { ...previous.businessProfile, [key]: value.slice(0, key === 'terms' ? 1500 : 160) } }));
@@ -106,16 +122,29 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       return next;
     }) });
   };
-  const save = () => {
+  const save = (forceTotalConfirmed = false) => {
     if (scan.busy || (scan.sourceDocKey && !scan.ready)) return;
-    const result = saveBusinessDocument(state, { ...draft, kind, docType });
+    const candidate = {
+      ...draft,
+      kind,
+      docType,
+      reviewed: true,
+      ...(forceTotalConfirmed ? { totalConfirmed: true, sourceWrittenTotal: draft.writtenTotal, writtenTotal: checked?.total ?? draft.writtenTotal } : {}),
+    };
+    const result = saveBusinessDocument(state, candidate);
+    if (!result.document && result.errors.some(issue => issue.code === 'total_mismatch') && result.errors.every(issue => issue.code === 'total_mismatch')) {
+      setConfirmMismatchSave(true);
+      setErrors([]);
+      return;
+    }
+    setConfirmMismatchSave(false);
     setErrors(result.errors);
     if (!result.document) {
       const issue = result.errors.find(row => row.row != null);
       if (issue) globalThis.document.getElementById(`business-${issue.row}-${issue.field}`)?.focus();
       return;
     }
-    setState(previous => saveBusinessDocument(previous, { ...draft, kind, docType }).state);
+    setState(previous => saveBusinessDocument(previous, candidate).state);
     setSelected(result.document.quotationId ? { kind: 'invoice', id: result.document.id } : { quotationId: result.document.id }); setDraft(null); setAmount('');
   };
   const addPayment = event => {
@@ -132,13 +161,20 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     anchor.href = url; anchor.download = filename; anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1500);
   };
+  const activePayload = (paymentId = '') => document
+    ? businessDocumentPayload(state, selectedRef, { paymentId, lang: activeOutputLang })
+    : businessDraftPayload(state, { ...draft, kind, docType }, { lang: activeOutputLang });
+  const activeFileBase = () => {
+    const raw = document ? (document.invoiceNo || document.quoteNo) : (draft?.title || (kind === 'invoice' ? 'Invoice' : 'Quotation'));
+    return String(raw || 'Document').replace(/[^\w.\-]/g, '_');
+  };
   const exportPdf = async (share = false, paymentId = '') => {
     setWorking(true); setErrors([]);
     try {
       const { exportTableToPdf } = await import('../utils/tableExport.js');
-      const payload = businessDocumentPayload(state, selectedRef, { paymentId, lang: document.outputLang || lang });
+      const payload = activePayload(paymentId);
       const { blob } = await exportTableToPdf(payload);
-      const filename = `${paymentId || document.invoiceNo || document.quoteNo}.pdf`.replace(/[^\w.\-]/g, '_');
+      const filename = `${paymentId || activeFileBase()}.pdf`.replace(/[^\w.\-]/g, '_');
       const file = new File([blob], filename, { type: 'application/pdf' });
       if (share && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
       else download(blob, filename);
@@ -146,35 +182,57 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       if (error.name !== 'AbortError') setErrors([{ code: 'export' }]);
     } finally { setWorking(false); }
   };
-  const exportEditable = async kind => {
+  const exportEditable = async exportKind => {
     setWorking(true); setErrors([]);
     try {
       const exporters = await import('../utils/tableExport.js');
-      const payload = businessDocumentPayload(state, selectedRef, { lang: document.outputLang || lang });
-      const { blob } = await (kind === 'docx' ? exporters.exportTableToDocx : exporters.exportTableToXlsx)(payload);
-      download(blob, `${document.invoiceNo || document.quoteNo}.${kind}`);
+      const payload = activePayload();
+      const { blob } = await (exportKind === 'docx' ? exporters.exportTableToDocx : exporters.exportTableToXlsx)(payload);
+      download(blob, `${activeFileBase()}.${exportKind}`);
     } catch { setErrors([{ code: 'export' }]); } finally { setWorking(false); }
   };
   const removeQuote = id => {
-    if (!globalThis.confirm?.(`${c('Quotations')} · ${state.quotations.find(row => row.id === id)?.quoteNo || ''} · ${t.remove || 'Remove'}?`)) return;
-    setState(previous => deleteBusinessDocument(previous, { kind: 'quotation', id }).state);
+    const quote = state.quotations.find(row => row.id === id);
+    if (!quote) return;
+    const linkedInvoice = state.invoices.find(inv => !inv.deletedAt && (inv.quotationId === id || inv.id === quote.invoiceId));
+    if (linkedInvoice) {
+      setErrors([{ code: 'linked_invoice' }]);
+      return;
+    }
+    const linkedPayments = getBusinessPayments(state, { kind: 'quotation', id });
+    const promptText = linkedPayments.length
+      ? `${c('Quotations')} · ${quote.quoteNo || ''} · ${linkedPayments.length} ${c('Payment Received')} · ${t.remove || 'Remove'}?`
+      : `${c('Quotations')} · ${quote.quoteNo || ''} · ${t.remove || 'Remove'}?`;
+    if (!globalThis.confirm?.(promptText)) return;
+    setState(previous => deleteBusinessDocument(previous, { kind: 'quotation', id }, { protectLinked: true }).state);
     if (selected?.quotationId === id) { setSelected(null); setDraft(null); }
   };
+  const removeInvoice = id => {
+    const inv = state.invoices.find(row => row.id === id && !row.deletedAt);
+    if (!inv) return;
+    const paid = Number(inv.paidAmount || 0);
+    const promptText = paid > 0
+      ? `${c('Invoices')} · ${inv.invoiceNo || ''} · ${c('Paid')}: ${cash(paid)} · ${t.remove || 'Remove'}?`
+      : `${c('Invoices')} · ${inv.invoiceNo || ''} · ${t.remove || 'Remove'}?`;
+    if (!globalThis.confirm?.(promptText)) return;
+    setState(previous => deleteBusinessDocument(previous, { kind: 'invoice', id }, { protectLinked: true, confirmPaid: true }).state);
+    if (selectedRef?.kind === 'invoice' && selectedRef.id === id) { setSelected(null); setDraft(null); }
+  };
   const whatsApp = () => {
-    const payload = businessDocumentPayload(state, selectedRef, { lang: document.outputLang || lang });
+    const payload = activePayload();
     const body = [payload.header.invocation, payload.header.title, ...payload.docBlocks.map(block => block.type === 'table'
       ? block.rows.map(row => row.join(' | ')).join('\n') : block.text)].filter(Boolean).join('\n');
     window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
   };
-  const history = [...state.invoices.map(row => ({ kind: 'invoice', row })),
-    ...state.quotations.filter(row => !row.deletedAt && !state.invoices.some(invoice => invoice.quotationId === row.id)).map(row => ({ kind: 'quotation', row }))]
+  const history = [...state.invoices.filter(row => !row.deletedAt).map(row => ({ kind: 'invoice', row })),
+    ...state.quotations.filter(row => !row.deletedAt && !state.invoices.some(invoice => !invoice.deletedAt && invoice.quotationId === row.id)).map(row => ({ kind: 'quotation', row }))]
     .sort((a, b) => b.row.createdAt - a.row.createdAt);
 
   return <section id="business-operations" className="space-y-3 scroll-mt-20" data-testid="business-document-workspace">
     <div className="space-y-2" data-testid="business-output-picker">
       <div className="grid grid-cols-2 gap-2">
         <PickerSheet label={hi ? 'दस्तावेज़ का प्रकार' : 'Document type'} value={`${kind}:${docType}`} options={docOptions}
-          onChange={id => { const [family, name] = id.split(':'); setKind(family); setDocType(name); if (draft) update({ kind: family }); }} />
+          onChange={id => { const [family, name] = id.split(':'); setKind(family); setDocType(name); if (draft) update({ kind: family, docType: name }); }} />
         <PickerSheet label={hi ? 'व्यवसाय का प्रकार' : 'Business type'} value={profile.businessCategory || ''} options={typeOptions}
           placeholder={hi ? 'चुनें' : 'Select'}
           onChange={id => { setDocType(''); setState(previous => ({ ...previous, businessProfile: applyBusinessType(previous.businessProfile, id, lang) })); }} />
@@ -200,7 +258,11 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     </details>
 
     {errors.length > 0 && <div role="alert" className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] p-3 text-xs font-semibold text-[#92400E]">
-      {errors.some(issue => issue.code === 'payment') ? `${c('Amount ₹')} · ${c('Due')}: ${cash(summary?.balance)}` : errors.some(issue => issue.code === 'review') ? c('Confirm & Save Entry') : t.lowQualitySub}
+      {errors.some(issue => issue.code === 'payment')
+        ? `${c('Amount ₹')} · ${c('Due')}: ${cash(summary?.balance)}`
+        : errors.some(issue => issue.code === 'linked_invoice')
+          ? (hi ? 'इस कोटेशन से जुड़ा इनवॉइस मौजूद है — पहले इनवॉइस हटाएं।' : 'This quotation has a linked invoice. Delete the invoice first.')
+          : t.lowQualitySub}
       <div className="flex flex-wrap gap-2 mt-1">{errors.filter(issue => issue.row != null).map((issue, i) => <button type="button" key={i}
         onClick={() => globalThis.document.getElementById(`business-${issue.row}-${issue.field}`)?.focus()} className="underline">
         {issue.row + 1} · {issue.field === 'qty' ? L.qty : issue.field === 'rate' ? L.rate : issue.field === 'item' ? L.item : L.amount}
@@ -208,7 +270,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     </div>}
 
     {draft && !document && <div className="rounded-2xl border border-[#E4E8EC] bg-white p-3 space-y-3" data-testid="business-draft">
-      {draft.uncertainFields?.length > 0 && <p role="alert" className="text-xs font-bold text-[#92400E]">{t.lowQualitySub}</p>}
+      {draft.uncertainFields?.length > 0 && <p role="alert" className="text-xs font-bold text-[#92400E]">{t.lowQualitySub} ({draft.uncertainFields.join(', ')})</p>}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         <label className="text-xs font-bold">{c('Work / Quote title')}<input className={input} value={draft.title} onChange={e => update({ title: e.target.value })} /></label>
         <label className="text-xs font-bold">{c('Customer name')}<input className={input} aria-label={c('Customer name')} value={draft.partyName} onChange={e => update({ partyName: e.target.value })} /></label>
@@ -250,12 +312,32 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         </div>
       </details>
       <div className="flex justify-between gap-3 text-lg font-bold"><span>{c('Grand Total')}</span><span>{cash(checked.total)}</span></div>
-      {businessNumber(draft.writtenTotal) != null && Math.abs(businessNumber(draft.writtenTotal)-checked.total)>0.01 && <div className="rounded-xl bg-[#FFFBEB] p-3 text-xs text-[#92400E]">
-        {`Grand total (${draft.writtenTotal}) does not match row sum (${checked.total}). Check flagged rows below.`}
-        <label className="flex gap-2 mt-2 font-bold"><input type="checkbox" checked={draft.totalConfirmed} onChange={e => update({ totalConfirmed:e.target.checked, ...(e.target.checked ? { sourceWrittenTotal: draft.writtenTotal, writtenTotal: checked.total } : {}) })} />{c('Grand Total')} {cash(checked.total)}</label>
+      {(confirmMismatchSave || (businessNumber(draft.writtenTotal) != null && Math.abs(businessNumber(draft.writtenTotal) - checked.total) > 0.01 && !draft.totalConfirmed)) && <div className="rounded-xl bg-[#FFFBEB] p-3 text-xs text-[#92400E] space-y-2">
+        <div>{hi ? `लिखा कुल योग (${draft.writtenTotal}) पंक्तियों के योग (${checked.total}) से अलग है।` : `Grand total (${draft.writtenTotal}) does not match row sum (${checked.total}).`}</div>
+        {confirmMismatchSave && <div className="flex flex-wrap gap-2">
+          <button type="button" className={primary} onClick={() => save(true)}>{c('Grand Total')} {cash(checked.total)} · {c('Confirm & Save Entry')}</button>
+          <button type="button" className={button} onClick={() => setConfirmMismatchSave(false)}>{t.cancelJob || (hi ? 'रद्द करें' : 'Cancel')}</button>
+        </div>}
       </div>}
-      <label className="flex gap-2 text-xs font-bold"><input type="checkbox" checked={draft.reviewed} onChange={e => setDraft(previous => ({ ...previous, reviewed:e.target.checked }))} />{c('Confirm & Save Entry')}</label>
-      <button className={`${primary} w-full`} type="button" disabled={Boolean(scan.busy || (scan.sourceDocKey && !scan.ready))} onClick={save}>{kind === 'quotation' ? c('Save as Business Quotation') : c('Make Invoice')}</button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex gap-1.5">
+          {[{ id: 'en', label: 'English' }, { id: 'hi', label: 'हिंदी' }].map(opt => (
+            <button key={opt.id} type="button" aria-pressed={activeOutputLang === opt.id}
+              onClick={() => setOutputLang(opt.id)}
+              className={`${button} ${activeOutputLang === opt.id ? 'border-[#007AFF] text-[#007AFF]' : ''}`}>
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button className={button} type="button" disabled={working || !draft.rows.length} onClick={() => exportEditable('xlsx')}><Download className="w-4 h-4 inline mr-1" />Excel</button>
+          <button className={button} type="button" disabled={working || !draft.rows.length} onClick={() => exportEditable('docx')}><Download className="w-4 h-4 inline mr-1" />Word</button>
+          <button className={button} type="button" disabled={working || !draft.rows.length} onClick={() => exportPdf()}><Download className="w-4 h-4 inline mr-1" />PDF</button>
+          <button className={button} type="button" disabled={working || !draft.rows.length} aria-label={t.shareWhatsApp || 'Share PDF'} onClick={() => exportPdf(true)}><Share2 className="w-4 h-4 inline mr-1" />PDF</button>
+          <button className={button} type="button" disabled={!draft.rows.length} onClick={whatsApp}>WhatsApp</button>
+        </div>
+      </div>
+      <button className={`${primary} w-full`} type="button" disabled={Boolean(scan.busy || (scan.sourceDocKey && !scan.ready))} onClick={() => save(false)}>{kind === 'quotation' ? c('Save as Business Quotation') : c('Make Invoice')}</button>
     </div>}
 
     {document && <div className="rounded-2xl border border-[#E4E8EC] bg-white p-3 space-y-3" data-testid="business-document">
@@ -268,8 +350,8 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
         <button className={button} type="button" disabled={working} onClick={() => exportPdf()}><Download className="w-4 h-4 inline mr-1" />PDF</button>
         <button className={button} type="button" disabled={working} aria-label={t.shareWhatsApp} onClick={() => exportPdf(true)}><Share2 className="w-4 h-4" />PDF</button>
         <button className={button} type="button" onClick={whatsApp}>WhatsApp</button>
-        {selectedRef.kind === 'quotation' && !document.invoiceId && <button className={button} type="button" onClick={() => { const next = businessDraftFromDocument(document); setDraft(next); setKind('quotation'); setSelected(null); scan.onRestore?.(next.sourceNote, next.sourceDocKey); }}>{c('Details')}</button>}
-        {selectedRef.kind === 'quotation' && <button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => removeQuote(document.id)}><Trash2 className="w-4 h-4" /></button>}
+        {selectedRef.kind === 'quotation' && !document.invoiceId && <button className={button} type="button" onClick={() => { const next = businessDraftFromDocument(document); setDraft(next); setKind('quotation'); setDocType(next.docType || ''); setSelected(null); scan.onRestore?.(next.sourceNote, next.sourceDocKey); }}>{c('Details')}</button>}
+        <button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => selectedRef.kind === 'invoice' ? removeInvoice(document.id) : removeQuote(document.id)}><Trash2 className="w-4 h-4" /></button>
         {selectedRef.kind === 'quotation' && <button className={primary} type="button" onClick={() => { setState(previous => convertBusinessQuotation(previous,document.id).state); setSelected({quotationId:document.id}); }}>{c('Make Invoice')}</button>}
       </div>
       {summary.balance > 0 && <form onSubmit={addPayment} className="rounded-2xl bg-[#F8FAFC] border border-[#E2E8F0] p-3 space-y-2">
@@ -287,7 +369,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       <div className="mt-2 space-y-2">{(state.businessDrafts || []).filter(row => !row.deletedAt).map(row => <div key={row.id} className="flex gap-2"><button type="button" className={`${button} w-full text-left`} onClick={() => {setDraft({...row.payload,reviewed:false});setKind(row.payload.kind);setSelected(null);setErrors([]);scan.onRestore?.(row.payload.sourceNote,row.payload.sourceDocKey);}}>{c('Work Quotation')} · {row.payload.partyName || row.payload.title}</button><button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => {if(globalThis.confirm?.(`${c('Work Quotation')} · ${t.remove || 'Remove'}?`)){setState(previous => deleteBusinessDraft(previous,row.id));if(draft?.id === row.id)setDraft(null);}}}><Trash2 className="w-4 h-4" /></button></div>)}
         {history.map(({kind:docKind,row}) => <div key={row.id} className="flex gap-2"><button type="button" className={`${button} w-full text-left flex justify-between gap-2`} onClick={() => {setSelected(docKind === 'quotation' ? {quotationId:row.id} : {kind:docKind,id:row.id});setDraft(null);setErrors([]);setAmount('');scan.onRestore?.(row.sourceNote,row.sourceDocKey);}}>
           <span>{row.invoiceNo || row.quoteNo} · {row.partyName || row.title}</span><span>{cash(row.total)}</span>
-        </button>{docKind === 'quotation' && <button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => removeQuote(row.id)}><Trash2 className="w-4 h-4" /></button>}</div>)}
+        </button><button className={button} type="button" aria-label={t.remove || 'Remove'} onClick={() => docKind === 'invoice' ? removeInvoice(row.id) : removeQuote(row.id)}><Trash2 className="w-4 h-4" /></button></div>)}
       </div>
     </details>}
   </section>;

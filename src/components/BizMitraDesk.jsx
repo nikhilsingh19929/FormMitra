@@ -33,6 +33,7 @@ import {
   convertQuotationToProject,
   createInvoiceFromQuotation,
   createQuotationFromNote,
+  deleteProject,
   ensurePartyByName,
   exportBizBackup,
   findItemByBarcodeOrSku,
@@ -46,12 +47,14 @@ import {
   summarizeProject,
   voidKhataEvent,
 } from '../core/bizmitraStore';
-import { deleteBusinessDocument } from '../core/businessDocuments.js';
+import { businessDocumentPayload, deleteBusinessDocument } from '../core/businessDocuments.js';
 
 const money = (value) => `₹${roundMoney(value).toLocaleString('en-IN')}`;
 
 export default function BizMitraDesk({ state, setState, lang = 'en' }) {
   const activeQuotations = state.quotations.filter(row => !row.deletedAt);
+  const activeProjects = state.projects.filter(row => !row.deletedAt);
+  const activeInvoices = state.invoices.filter(row => !row.deletedAt);
   const isHi = lang === 'hi';
   const ui = (en, hi) => (isHi ? hi : en);
 
@@ -117,7 +120,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
 
   const balances = useMemo(() => computePartyBalances(state), [state]);
   const analytics = useMemo(() => summarizeInventoryAndProfit(state), [state]);
-  const activeProject = state.projects.find((p) => p.id === selectedProjectId) || state.projects[0] || null;
+  const activeProject = activeProjects.find((p) => p.id === selectedProjectId) || activeProjects[0] || null;
   const barcodeHit = useMemo(() => (skuSearch.trim() ? findItemByBarcodeOrSku(state, skuSearch) : null), [state, skuSearch]);
 
   const copyText = async (id, text) => {
@@ -298,25 +301,72 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
   };
 
   const handlePrintInvoice = (inv) => {
-    const win = window.open('', '_blank', 'noopener,noreferrer');
-    if (!win) return;
     const biz = state.businessProfile || {};
     const rowsHtml = (inv.items || [])
       .map(
         (it, i) =>
-          `<tr><td>${i + 1}</td><td>${it.item || ''}</td><td>${it.measure || '-'}</td><td>${it.qty || 1} ${it.unit || ''}</td><td>${money(it.rate)}</td><td>${money(it.amount)}</td></tr>`
+          `<tr><td>${i + 1}</td><td>${it.item || ''}</td><td>${it.measure || '-'}</td><td>${[it.qty ?? '', it.unit || ''].filter(x => x !== '').join(' ')}</td><td>${it.rate == null ? '' : money(it.rate)}</td><td>${it.amount == null ? '' : money(it.amount)}</td></tr>`
       )
       .join('');
-    win.document.write(`<!doctype html><html><head><title>${inv.invoiceNo}</title><style>body{font-family:system-ui,sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.totals{margin-top:16px;text-align:right;font-size:14px}</style></head><body><h2>${biz.name || 'Tax / Work Invoice'}</h2><p>${biz.phone ? `Phone: ${biz.phone}` : ''} ${biz.gstin ? `| GSTIN: ${biz.gstin}` : ''}</p><hr/><p><strong>Invoice:</strong> ${inv.invoiceNo} &nbsp; <strong>Party:</strong> ${inv.partyName} ${inv.phone ? `(${inv.phone})` : ''}</p><table><thead><tr><th>#</th><th>Item</th><th>Size</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table><div class="totals"><div>Subtotal: ${money(inv.subtotal)}</div>${inv.cgst > 0 ? `<div>CGST (${inv.gstRate / 2}%): ${money(inv.cgst)}</div><div>SGST (${inv.gstRate / 2}%): ${money(inv.sgst)}</div>` : ''}${inv.igst > 0 ? `<div>IGST (${inv.gstRate}%): ${money(inv.igst)}</div>` : ''}<h3>Total: ${money(inv.total)}</h3>${biz.upiId ? `<p>UPI: ${biz.upiId}</p>` : ''}</div><script>window.onload=()=>window.print()</script></body></html>`);
-    win.document.close();
+    const html = `<!doctype html><html><head><title>${inv.invoiceNo}</title><style>body{font-family:system-ui,sans-serif;padding:24px;color:#0f172a}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #cbd5e1;padding:8px;text-align:left;font-size:13px}th{background:#f1f5f9}.totals{margin-top:16px;text-align:right;font-size:14px}</style></head><body><h2>${biz.name || 'Tax / Work Invoice'}</h2><p>${biz.phone ? `Phone: ${biz.phone}` : ''} ${biz.gstin ? `| GSTIN: ${biz.gstin}` : ''}</p><hr/><p><strong>Invoice:</strong> ${inv.invoiceNo}${inv.partyName ? ` &nbsp; <strong>Party:</strong> ${inv.partyName}` : ''}${inv.phone ? ` (${inv.phone})` : ''}</p><table><thead><tr><th>#</th><th>Item</th><th>Size</th><th>Qty</th><th>Rate</th><th>Amount</th></tr></thead><tbody>${rowsHtml}</tbody></table><div class="totals"><div>Subtotal: ${money(inv.subtotal)}</div>${inv.cgst > 0 ? `<div>CGST (${inv.gstRate / 2}%): ${money(inv.cgst)}</div><div>SGST (${inv.gstRate / 2}%): ${money(inv.sgst)}</div>` : ''}${inv.igst > 0 ? `<div>IGST (${inv.gstRate}%): ${money(inv.igst)}</div>` : ''}<h3>Total: ${money(inv.total)}</h3>${biz.upiId ? `<p>UPI: ${biz.upiId}</p>` : ''}</div></body></html>`;
+    const frame = document.createElement('iframe');
+    frame.style.position = 'fixed';
+    frame.style.right = '0';
+    frame.style.bottom = '0';
+    frame.style.width = '0';
+    frame.style.height = '0';
+    frame.style.border = '0';
+    frame.srcdoc = html;
+    frame.onload = () => {
+      try {
+        frame.contentWindow?.focus();
+        frame.contentWindow?.print();
+      } finally {
+        setTimeout(() => frame.remove(), 2000);
+      }
+    };
+    document.body.appendChild(frame);
+  };
+
+  const handleInvoicePdf = async (inv, share = false) => {
+    try {
+      const { exportTableToPdf } = await import('../utils/tableExport.js');
+      const payload = businessDocumentPayload(state, { kind: 'invoice', id: inv.id }, { lang: inv.outputLang || lang });
+      const { blob } = await exportTableToPdf(payload);
+      const filename = `${inv.invoiceNo || 'Invoice'}.pdf`.replace(/[^\w.\-]/g, '_');
+      const file = new File([blob], filename, { type: 'application/pdf' });
+      if (share && navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return;
+      }
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch {
+      // Ignore user cancel
+    }
+  };
+
+  const handleInvoiceWhatsApp = (inv) => {
+    try {
+      const payload = businessDocumentPayload(state, { kind: 'invoice', id: inv.id }, { lang: inv.outputLang || lang });
+      const body = [payload.header.invocation, payload.header.title, ...payload.docBlocks.map(block => block.type === 'table'
+        ? block.rows.map(row => row.join(' | ')).join('\n') : block.text)].filter(Boolean).join('\n');
+      window.open(`https://wa.me/?text=${encodeURIComponent(body)}`, '_blank', 'noopener,noreferrer');
+    } catch {
+      // Fallback
+    }
   };
 
   const tabs = [
     { id: 'quick', label: ui('Quick Entry', 'त्वरित एंट्री'), Icon: MessageSquareText },
     { id: 'quotes', label: `${ui('Quotations', 'कोटेशन')} (${activeQuotations.length})`, Icon: FileText },
-    { id: 'projects', label: `${ui('Projects', 'प्रोजेक्ट')} (${state.projects.length})`, Icon: FolderKanban },
+    { id: 'projects', label: `${ui('Projects', 'प्रोजेक्ट')} (${activeProjects.length})`, Icon: FolderKanban },
     { id: 'khata', label: `${ui('Party Khata', 'पार्टी खाता')} (${state.parties.length})`, Icon: BookOpen },
-    { id: 'invoices', label: `${ui('Invoices', 'इनवॉइस')} (${state.invoices.length})`, Icon: Receipt },
+    { id: 'invoices', label: `${ui('Invoices', 'इनवॉइस')} (${activeInvoices.length})`, Icon: Receipt },
     { id: 'inventory', label: `${ui('Inventory', 'स्टॉक')} (${(state.items || []).length})`, Icon: Package },
     { id: 'purchases', label: `${ui('Purchases', 'खरीद')} (${(state.purchaseBills || []).length})`, Icon: ShoppingBag },
     { id: 'analytics', label: ui('Analytics', 'रिपोर्ट'), Icon: BarChart3 },
@@ -415,7 +465,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
           </div>
           <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#0062CC' }}><span className="h-2 w-2 rounded-full" style={{ background: '#007AFF' }} />{ui('Active Projects', 'सक्रिय प्रोजेक्ट')}</div>
-            <div className="mt-1 text-[24px] font-bold leading-tight text-black">{state.projects.filter((p) => p.status === 'active').length}</div>
+            <div className="mt-1 text-[24px] font-bold leading-tight text-black">{activeProjects.filter((p) => p.status === 'active').length}</div>
           </div>
           <div className="rounded-2xl bg-[#F2F2F7] px-3.5 py-3">
             <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: '#D70015' }}><span className="h-2 w-2 rounded-full" style={{ background: '#FF3B30' }} />{ui('Low Stock', 'कम स्टॉक')}</div>
@@ -711,27 +761,44 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
 
         {tab === 'projects' && (
           <div className="space-y-3">
-            {state.projects.length === 0 ? (
+            {activeProjects.length === 0 ? (
               <p className="text-xs text-[#64748B] py-4 text-center">
                 {ui('Convert any quotation into a project to track materials, labour, advances, and profit.', 'लागत और मुनाफा ट्रैक करने के लिए किसी कोटेशन को प्रोजेक्ट में बदलें।')}
               </p>
             ) : (
               <>
-                <div className="flex gap-1.5 overflow-x-auto pb-1">
-                  {state.projects.map((p) => (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex gap-1.5 overflow-x-auto pb-1">
+                    {activeProjects.map((p) => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => setSelectedProjectId(p.id)}
+                        className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
+                          activeProject?.id === p.id
+                            ? 'bg-[#17212B] text-white'
+                            : 'bg-[#F1F5F9] text-[#334155]'
+                        }`}
+                      >
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                  {activeProject && (
                     <button
-                      key={p.id}
                       type="button"
-                      onClick={() => setSelectedProjectId(p.id)}
-                      className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
-                        activeProject?.id === p.id
-                          ? 'bg-[#17212B] text-white'
-                          : 'bg-[#F1F5F9] text-[#334155]'
-                      }`}
+                      aria-label={ui('Delete', 'हटाएं')}
+                      onClick={() => {
+                        if (globalThis.confirm?.(`${ui('Projects', 'प्रोजेक्ट')} · ${activeProject.name} · ${ui('Delete', 'हटाएं')}?`)) {
+                          setState(previous => deleteProject(previous, activeProject.id).state);
+                          setSelectedProjectId('');
+                        }
+                      }}
+                      className="shrink-0 px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white cursor-pointer"
                     >
-                      {p.name}
+                      <Trash2 className="w-3.5 h-3.5" />
                     </button>
-                  ))}
+                  )}
                 </div>
 
                 {activeProject && (() => {
@@ -958,19 +1025,19 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
 
         {tab === 'invoices' && (
           <div className="space-y-2">
-            {state.invoices.length === 0 ? (
+            {activeInvoices.length === 0 ? (
               <p className="text-xs text-[#64748B] py-4 text-center">
                 {ui('Create an invoice from any quotation in the Quotations tab.', 'इनवॉइस बनाने के लिए कोटेशन टैब से "Make Invoice" चुनें।')}
               </p>
             ) : (
-              state.invoices.map((inv) => {
+              activeInvoices.map((inv) => {
                 const due = roundMoney(Math.max(0, inv.total - inv.paidAmount));
                 return (
                   <div key={inv.id} className="rounded-2xl border border-[#E4E8EC] p-3 flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-extrabold text-[#2F5BFF]">{inv.invoiceNo}</span>
-                        <span className="text-xs sm:text-sm font-extrabold text-[#17212B]">{inv.partyName}</span>
+                        <span className="text-xs sm:text-sm font-extrabold text-[#17212B]">{inv.partyName || inv.title || ui('Customer', 'ग्राहक')}</span>
                         <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                           inv.status === 'paid' ? 'bg-[#EAF5F0] text-[#145D43]' : 'bg-[#FFFBEB] text-[#92400E]'
                         }`}>
@@ -981,7 +1048,7 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                         {ui('Total', 'कुल')}: <strong>{money(inv.total)}</strong> · {ui('Paid', 'प्राप्त')}: {money(inv.paidAmount)} · {ui('Due', 'बकाया')}: {money(due)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       {due > 0 && (
                         <button
                           type="button"
@@ -993,11 +1060,39 @@ export default function BizMitraDesk({ state, setState, lang = 'en' }) {
                       )}
                       <button
                         type="button"
+                        onClick={() => handleInvoicePdf(inv, false)}
+                        className="px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInvoiceWhatsApp(inv)}
+                        className="px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>WhatsApp</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handlePrintInvoice(inv)}
                         className="px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                       >
                         <Printer className="w-3.5 h-3.5" />
                         <span>{ui('Print', 'प्रिंट')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={ui('Delete', 'हटाएं')}
+                        onClick={() => {
+                          if (globalThis.confirm?.(`${ui('Invoices', 'इनवॉइस')} · ${inv.invoiceNo} · ${ui('Delete', 'हटाएं')}?`)) {
+                            setState(previous => deleteBusinessDocument(previous, { kind: 'invoice', id: inv.id }, { protectLinked: true, confirmPaid: true }).state);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl border border-[#CBD5E1] bg-white cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>

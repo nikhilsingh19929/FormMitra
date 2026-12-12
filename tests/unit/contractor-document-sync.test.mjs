@@ -157,3 +157,40 @@ test('English business exports use English prose while retaining its original so
   assert.equal(payload.docBlocks.find(block=>block.id==='terms').text,'Original English prose');
   assert.equal(saved.document.sourceNote.docBlocks.find(block=>block.id==='terms').text,'मूळ मजकूर');
 });
+
+test('pre-save draft payload, blank optional customer/date, clean sections, and invoice/project deletion work cleanly',async()=>{
+  const state = createEmptyBizState();
+  state.businessProfile = { ...state.businessProfile, businessCategory: 'pharmacy', workType: 'Medical / Pharmacy' };
+  const note = example();
+  note.header = { ...note.header, customerName: '', date: '', title: 'साईट फार्चून 502', customerAddress: 'साईट फार्चून 502' };
+  note.rows[0].item = `Children wardrobe cupboard 7\'-0"x6\'-0"`;
+  note.rows.splice(2, 0, { id: 'sec-hd', item: 'Flooring tiles dining area and -', qty: null, rateMin: null, amount: null });
+  const draft = business.createBusinessDraft({ ...note, sourceNote: note, writtenTotal: 99000 }, state.businessProfile);
+  const draftPay = business.businessDraftPayload(state, draft, { lang: 'en' });
+  const flatText = JSON.stringify(draftPay);
+  assert.ok(!flatText.includes('Medical / Pharmacy'));
+  assert.ok(!flatText.includes('Customer name: Customer name'));
+  assert.equal(draftPay.header.date, '');
+  assert.equal(draftPay.header.subtitle, 'Original header line');
+  assert.ok(!flatText.includes('Paid: INR 0.00'));
+  assert.match(draftPay.header.title, /^Quotation/);
+
+  const saved = business.saveBusinessDocument(state, { ...draft, reviewed: true });
+  const inv = business.convertBusinessQuotation(saved.state, saved.document.id);
+  const blocked = business.deleteBusinessDocument(inv.state, { kind: 'quotation', id: saved.document.id }, { protectLinked: true });
+  assert.ok(blocked.errors.some(e => e.code === 'linked_invoice'));
+
+  const deletedInv = business.deleteBusinessDocument(inv.state, { kind: 'invoice', id: inv.document.id }, { protectLinked: true });
+  assert.deepEqual(deletedInv.errors, []);
+  assert.equal(business.findBusinessDocument(deletedInv.state, { kind: 'invoice', id: inv.document.id }), null);
+  assert.equal(deletedInv.state.quotations[0].invoiceId, '');
+
+  const { convertQuotationToProject, deleteProject } = await import('../../src/core/bizmitraStore.js');
+  const projRes = convertQuotationToProject(deletedInv.state, saved.document.id);
+  assert.ok(projRes.project);
+  const delProj = deleteProject(projRes.state, projRes.project.id);
+  assert.equal(delProj.deleted, true);
+  assert.ok(delProj.state.projects[0].deletedAt);
+  const mergedProj = mergeBizStates(delProj.state, exportBizBackup(projRes.state));
+  assert.ok(mergedProj.projects[0].deletedAt);
+});
