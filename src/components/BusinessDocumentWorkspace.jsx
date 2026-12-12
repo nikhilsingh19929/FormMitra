@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Share2, Plus, Trash2, Eye, Settings2, RotateCcw } from 'lucide-react';
-import { LABELS } from '../utils/noteMeta.js';
+import { LABELS, devanagariToLatin } from '../utils/noteMeta.js';
 import { businessCopy } from '../core/businessCopy.js';
-import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFormatOptions, pick } from '../core/businessTypes.js';
+import { BUSINESS_TYPES, INVOCATIONS, businessTypeById, applyBusinessType, docFormatLabel, docFormatOptions, pick } from '../core/businessTypes.js';
 import PickerSheet from './PickerSheet.jsx';
 import { businessId, businessNumber, createBusinessDraft, checkBusinessDraft, upsertBusinessDraft,
   saveBusinessDocument, convertBusinessQuotation, recordBusinessPayment, voidBusinessPayment, findBusinessDocument,
@@ -177,8 +177,19 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
     ? businessDocumentPayload(state, selectedRef, { paymentId, lang: activeOutputLang })
     : businessDraftPayload(state, { ...draft, kind, docType }, { lang: activeOutputLang });
   const activeFileBase = () => {
-    const raw = document ? (document.invoiceNo || document.quoteNo) : (draft?.title || (kind === 'invoice' ? 'Invoice' : 'Quotation'));
-    return String(raw || 'Document').replace(/[^\w.\-]/g, '_');
+    const activeKind = document ? (selectedRef?.kind || kind) : kind;
+    const activeDocType = document ? document.docType : docType;
+    const label = docFormatLabel(activeDocType, activeKind, activeOutputLang) || (activeKind === 'invoice' ? c('Invoices') : L.sheet);
+    const docNo = document ? (document.invoiceNo || document.quoteNo) : '';
+    const party = document ? document.partyName : draft?.partyName;
+    const title = document ? document.title : draft?.title;
+    const date = document ? (document.header?.date || document.sourceNote?.header?.date) : draft?.header?.date;
+    const parts = [docNo || label, party, title, date]
+      .map(value => String(value || '').trim())
+      .filter((value, index, arr) => value && arr.findIndex(other => other.toLowerCase() === value.toLowerCase()) === index);
+    const raw = parts.join(' - ') || (activeKind === 'invoice' ? 'Invoice' : 'Quotation');
+    const cleanName = activeOutputLang === 'en' ? devanagariToLatin(raw) : raw;
+    return cleanName.replace(/[^\p{L}\p{M}\p{N}._-]+/gu, '_').replace(/^_+|_+$/g, '').slice(0, 90) || 'Document';
   };
   const exportPdf = async (share = false, paymentId = '') => {
     setWorking(true); setErrors([]);
@@ -186,7 +197,7 @@ export default function BusinessDocumentWorkspace({ state, setState, scan = {}, 
       const { exportTableToPdf } = await import('../utils/tableExport.js');
       const payload = activePayload(paymentId);
       const { blob } = await exportTableToPdf(payload);
-      const filename = `${paymentId || activeFileBase()}.pdf`.replace(/[^\w.\-]/g, '_');
+      const filename = `${paymentId ? `Receipt_${activeFileBase()}` : activeFileBase()}.pdf`;
       const file = new File([blob], filename, { type: 'application/pdf' });
       if (share && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file] });
       else download(blob, filename);

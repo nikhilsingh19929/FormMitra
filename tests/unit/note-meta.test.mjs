@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { localizeNote, hasUntranslated, computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper, cleanUnit } from '../../src/utils/noteMeta.js';
+import { localizeNote, hasUntranslated, computeTotals, mergePageMeta, splitInvocation, totalLine, noteDetailsLine, noteFileName, rangeUpper, cleanUnit, devanagariToLatin, ensureHeaderEnglish, splitItemMeasure, cleanDate } from '../../src/utils/noteMeta.js';
 
 test('page headers and footers merge: first title/date/phone, last grand total', () => {
   const merged = mergePageMeta([
@@ -61,4 +61,10 @@ test('English download uses the English text and file name; Hindi stays as writt
   assert.equal(headingEn.docBlocks[0].text, 'No Objection Certificate');
   assert.equal(hasUntranslated(localizeNote({ header: { customerName: 'आशा अमीन', customerAddress: 'साईट महालक्ष्मी' }, rows: [] }, 'en')), true);
   assert.equal(hasUntranslated(localizeNote({ header: { customerName: 'आशा अमीन', customerNameEn: 'Asha Amin', customerAddress: 'साईट महालक्ष्मी', customerAddressEn: 'Site Mahalaxmi' }, rows: [] }, 'en')), false);
+  assert.equal(cleanDate('11-12-26.'), '11-12-26');
+  assert.equal(noteFileName({ customerName: 'आशा यशवन्त अमीन', customerNameEn: 'Asha Yashwant Amin', date: '11-12-26' }, 'pdf', 'Table', 5, 'en'), 'Asha-Yashwant-Amin-11-12-26.pdf');
+  const enHeader = ensureHeaderEnglish({ invocation: 'श्री गणेशाय नमः', customerName: 'आशा यशवन्त अमीन', customerAddress: 'साईट फार्चून 502 वेस्ट' });
+  assert.equal(/[ऀ-ॿ]/.test(`${enHeader.invocationEn} ${enHeader.customerNameEn} ${enHeader.customerAddressEn}`), false);
+  assert.match(devanagariToLatin('आशा यशवन्त अमीन'), /Asha/i);
+  assert.deepEqual(splitItemMeasure(`Children wardrobe cupboard 7'-0"x6'-0"`, ''), { item: 'Children wardrobe cupboard', measure: `7'-0"x6'-0"` });
 });

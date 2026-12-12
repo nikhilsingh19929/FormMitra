@@ -8,7 +8,7 @@
 import { prepareDocumentAsync, prepareCamScannerPage } from './docPrep.js';
 import { enhanceDocumentCanvas } from './docEnhancer.js';
 import { getWarmOcrWorker } from './aadhaarOcr.js';
-import { cleanDate, cleanUnit, englishFields, mergePageMeta, rangeUpper, rowAmount, splitInvocation, aiTableRows, stitchSections } from './noteMeta.js';
+import { cleanDate, cleanUnit, ensureHeaderEnglish, englishFields, mergePageMeta, rangeUpper, rowAmount, splitInvocation, splitItemMeasure, aiTableRows, stitchSections } from './noteMeta.js';
 import { normalizeIndicDigits, reconstructEditableWordBlocks } from './docLayout.js';
 import { isFlagOn } from '../config/flags.js';
 import { validateExtractionV2 } from '../validation/validate.js';
@@ -673,8 +673,11 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
       date: cleanDate(normalizeIndicDigits(parsed?.header?.date || '')),
     }),
     rows: (isLetter ? [] : parsed?.rows || []).map((r, i) => {
-      const measure = String(r.measure || '').trim();
-      const item = String(r.item || '').trim();
+      const splitOrig = splitItemMeasure(r.item, r.measure);
+      const splitEn = splitItemMeasure(r.itemEn, splitOrig.measure);
+      const measure = splitOrig.measure || splitEn.measure;
+      const item = splitOrig.item;
+      const cleanItemEn = measure && r.itemEn ? splitItemMeasure(r.itemEn, '').item : String(r.itemEn || '').trim();
       const rateMin = r.rateMin != null && r.rateMin !== '' && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
       const rateMax = rangeUpper(r.rateMin, r.rateMax);
       const qty = r.qty != null && r.qty !== '' && Number.isFinite(Number(r.qty)) ? Number(r.qty) : null;
@@ -685,7 +688,7 @@ async function runOptInAiTableReader(canvases, signal, lastSection = '', readerO
         pageIdx: Math.min(lastIdx, Math.max(0, (Number(r.page) || 1) - 1)),
         sr: Number(r.sr) || i + 1,
         item,
-        ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
+        ...(cleanItemEn ? { itemEn: cleanItemEn } : {}),
         section: String(r.section || '').trim(),
         ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
         measure,
@@ -858,8 +861,11 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
 
   const rowsWithCrops = stitchSections(
     (isLetter ? [] : rowsRaw).map((r, i) => {
-      const measure = String(r.measure || '').trim();
-      const item = String(r.item || '').trim();
+      const splitOrig = splitItemMeasure(r.item, r.measure);
+      const splitEn = splitItemMeasure(r.itemEn, splitOrig.measure);
+      const measure = splitOrig.measure || splitEn.measure;
+      const item = splitOrig.item;
+      const cleanItemEn = measure && r.itemEn ? splitItemMeasure(r.itemEn, '').item : String(r.itemEn || '').trim();
       const rateMin = r.rateMin != null && r.rateMin !== '' && Number.isFinite(Number(r.rateMin)) ? Number(r.rateMin) : null;
       const rateMax = rangeUpper(r.rateMin, r.rateMax);
       const qty = r.qty != null && r.qty !== '' && Number.isFinite(Number(r.qty)) ? Number(r.qty) : null;
@@ -870,7 +876,7 @@ export function formatPrecomputedAiNote(aiRes, pageNum = 1, croppedPreviewUrl = 
         id: `p${pageNum}-row-${i + 1}`,
         sr: Number(r.sr) || i + 1,
         item,
-        ...(String(r.itemEn || '').trim() ? { itemEn: String(r.itemEn).trim() } : {}),
+        ...(cleanItemEn ? { itemEn: cleanItemEn } : {}),
         section: String(r.section || '').trim(),
         ...(String(r.sectionEn || '').trim() ? { sectionEn: String(r.sectionEn).trim() } : {}),
         measure,
@@ -1140,11 +1146,11 @@ export async function extractNoteOrBillTable(sourceCanvas, options = {}) {
  */
 async function prepareNotePageForAi(sourceCanvas, pageNum, onProgress) {
   onProgress?.(`Page ${pageNum}: CamScanner crop & deshadowing…`);
-  const prep = await prepareCamScannerPage(sourceCanvas, 'document-page', { maxDim: 1600 });
+  const prep = await prepareCamScannerPage(sourceCanvas, 'document-page', { maxDim: 2048 });
   const clean = prep.canvas || sourceCanvas;
   return {
     canvas: clean,
-    previewUrl: clean.toDataURL('image/jpeg', 0.86),
+    previewUrl: clean.toDataURL('image/jpeg', 0.88),
     release: prep.release,
   };
 }
@@ -1160,7 +1166,7 @@ async function readImagePagesTogether(entries, { signal, onProgress, loadImageFn
   try {
     for (let i = 0; i < entries.length; i++) {
       if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-      const src = await loadImageFn(entries[i].file, 1600);
+      const src = await loadImageFn(entries[i].file, 2048);
       const cam = await prepareNotePageForAi(src, i + 1, onProgress);
       prepared.push({
         canvas: cam.canvas,
@@ -1492,10 +1498,13 @@ export async function extractStructuredDocumentFromFiles(fileEntries = [], optio
 
   const renumberedRows = stitchSections(allRows).map((r, i) => ({ ...r, sr: r.sr ?? i + 1 }));
   const meta = mergePageMeta(pageMetas);
+  const header = pageAcc.usedAiAny && translateToEnglish !== false
+    ? ensureHeaderEnglish(meta.header)
+    : meta.header;
   const totals = validateTableTotals(renumberedRows, meta.footer);
   const docKind = renumberedRows.length === 0 && allBlocks.some((b) => b.type === 'paragraph') ? 'letter' : 'table';
   const out = {
-    header: meta.header,
+    header,
     rows: renumberedRows,
     docBlocks: allBlocks,
     footer: meta.footer,

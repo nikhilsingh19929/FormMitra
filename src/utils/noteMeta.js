@@ -5,6 +5,104 @@
 const text = (v) => String(v ?? '').trim();
 const normCompare = (v) => text(v).toLowerCase().replace(/[‘’′`´]/g, "'").replace(/[“”″]/g, '"').replace(/\s+/g, ' ');
 
+const DEV_DIGITS = '०१२३४५६७८९';
+const DEV_INDEP = {
+  अ: 'a', आ: 'aa', इ: 'i', ई: 'ee', उ: 'u', ऊ: 'oo', ऋ: 'ri', ए: 'e', ऐ: 'ai', ओ: 'o', औ: 'au', अं: 'am', अः: 'ah',
+  ऑ: 'o', ऑं: 'on',
+};
+const DEV_CONS = {
+  क: 'k', ख: 'kh', ग: 'g', घ: 'gh', ङ: 'ng',
+  च: 'ch', छ: 'chh', ज: 'j', झ: 'jh', ञ: 'ny',
+  ट: 't', ठ: 'th', ड: 'd', ढ: 'dh', ण: 'n',
+  त: 't', थ: 'th', द: 'd', ध: 'dh', न: 'n',
+  प: 'p', फ: 'ph', ब: 'b', भ: 'bh', म: 'm',
+  य: 'y', र: 'r', ल: 'l', व: 'v', श: 'sh', ष: 'sh', स: 's', ह: 'h',
+  ळ: 'l', क़: 'q', ख़: 'kh', ग़: 'gh', ज़: 'z', ड़: 'r', ढ: 'dh', फ़: 'f', य़: 'y',
+};
+const DEV_MATRA = {
+  'ा': 'a', 'ि': 'i', 'ी': 'ee', 'ु': 'u', 'ू': 'oo', 'ृ': 'ri', 'े': 'e', 'ै': 'ai', 'ो': 'o', 'ौ': 'au', 'ॉ': 'o', 'ॅ': 'e',
+};
+const DEV_WORDS = {
+  'श्री': 'Shree', 'गणेशाय': 'Ganeshaya', 'नमः': 'Namah', 'नम:': 'Namah', 'साईट': 'Site', 'साइट': 'Site',
+  'वेस्ट': 'West', 'ईस्ट': 'East', 'नॉर्थ': 'North', 'साउथ': 'South', 'रोड': 'Road', 'नगर': 'Nagar',
+  'फ्लोर': 'Floor', 'टेम्पो': 'Tempo', 'एन्ड': 'and', 'एंड': 'and', 'विथ': 'with', 'टोटल': 'Total',
+  'टाईल्स': 'Tiles', 'टायल्स': 'Tiles', 'नग': 'NOS', 'नगं': 'NOS', 'नगों': 'NOS', 'फुट': 'FT', 'मीटर': 'MTR',
+};
+
+/** Transliterates Devanagari names/addresses into readable Latin text when an English field was omitted. */
+export function devanagariToLatin(input = '') {
+  const src = String(input ?? '');
+  if (!/[ऀ-ॿ]/.test(src)) return src;
+  return src.replace(/[\u0900-\u097F]+/g, (word) => {
+    if (DEV_WORDS[word]) return DEV_WORDS[word];
+    const chars = Array.from(word);
+    let out = '';
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = chars[i + 1];
+      const pair = next === '़' ? ch + next : '';
+      if (pair && DEV_CONS[pair]) {
+        i += 1;
+        const after = chars[i + 1];
+        out += DEV_CONS[pair];
+        if (after === '्') i += 1;
+        else if (DEV_MATRA[after]) { out += DEV_MATRA[after]; i += 1; }
+        else if (i < chars.length - 1 && !['ं', 'ँ', 'ः', '।', '॥'].includes(after)) out += 'a';
+        continue;
+      }
+      const dIdx = DEV_DIGITS.indexOf(ch);
+      if (dIdx >= 0) { out += String(dIdx); continue; }
+      if (DEV_INDEP[ch]) { out += DEV_INDEP[ch]; continue; }
+      if (DEV_CONS[ch]) {
+        out += DEV_CONS[ch];
+        if (next === '्') i += 1;
+        else if (DEV_MATRA[next]) { out += DEV_MATRA[next]; i += 1; }
+        else if (i < chars.length - 1 && !['ं', 'ँ', 'ः', '।', '॥'].includes(next)) out += 'a';
+        continue;
+      }
+      if (ch === 'ं' || ch === 'ँ') out += 'n';
+      else if (ch === 'ः') out += 'h';
+    }
+    if (!out) return '';
+    return /^[a-z]/.test(out) ? out[0].toUpperCase() + out.slice(1) : out;
+  }).replace(/[।॥]+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const DIM_EXPR = /(?<=^|[\s,(])(\d+(?:\.\d+)?\s*(?:'(?:\s*-?\s*\d+(?:\.\d+)?\s*")?|"|ft|rft|sft|mtr|cm|mm)\s*[x×*]\s*\d+(?:\.\d+)?\s*(?:'(?:\s*-?\s*\d+(?:\.\d+)?\s*")?|"|ft|rft|sft|mtr|cm|mm)?)(?=$|[\s),.\-–])/i;
+
+/** Extracts embedded dimensions like 7'-0"x6'-0" into `measure` when `measure` is empty. */
+export function splitItemMeasure(item = '', measure = '') {
+  const cleanItem = text(item);
+  const cleanMeasure = text(measure);
+  if (cleanMeasure || !cleanItem) return { item: cleanItem, measure: cleanMeasure };
+  const m = cleanItem.match(DIM_EXPR);
+  if (!m) return { item: cleanItem, measure: '' };
+  const extracted = m[1].replace(/\s+/g, ' ').trim();
+  const stripped = (cleanItem.slice(0, m.index) + ' ' + cleanItem.slice(m.index + m[0].length))
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s*[-–—]\s*$/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { item: stripped || cleanItem, measure: extracted };
+}
+
+/** Ensures English `*En` header keys contain no untranslated Devanagari script. */
+export function ensureHeaderEnglish(header = {}) {
+  const next = { ...header };
+  for (const key of ['invocation', 'title', 'subtitle', 'customerName', 'customerAddress']) {
+    const enKey = `${key}En`;
+    const curEn = text(next[enKey]);
+    const orig = text(next[key]);
+    if (curEn && !/[ऀ-ॿ]/.test(curEn)) continue;
+    const candidate = curEn || orig;
+    if (/[ऀ-ॿ]/.test(candidate)) {
+      const latin = devanagariToLatin(candidate);
+      if (latin) next[enKey] = latin;
+    }
+  }
+  return next;
+}
+
 export function itemWithMeasure(item, measure) {
   const cleanItem = text(item);
   const cleanMeasure = text(measure);
@@ -185,13 +283,17 @@ export function noteDetailsLine(header = {}, footer = {}, lang = 'en') {
   return [header.date ? `${L.date}: ${header.date}` : '', phone ? `${L.phone}: ${phone}` : ''].filter(Boolean).join('    ');
 }
 
-/** Download name from the note's title and date; falls back to a timestamp when both are empty. */
+/** Download name from the note's title, customer, and date; falls back to a timestamp when empty. */
 export function noteFileName(header = {}, ext, kind = 'Table', now = Date.now(), lang = '') {
   const clean = (v) => text(v).replace(/[^\p{L}\p{M}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
   const rawTitle = lang === 'en' ? (text(header.titleEn) || text(header.title)) : text(header.title);
-  // If English download was requested and no English/ASCII title exists, never emit a Devanagari filename.
+  const rawCustomer = lang === 'en' ? (text(header.customerNameEn) || text(header.customerName)) : text(header.customerName);
   const safeTitle = lang === 'en' && /[ऀ-ॿ]/.test(rawTitle) && !/[A-Za-z]/.test(rawTitle) ? '' : rawTitle;
-  const title = Array.from(clean(safeTitle)).slice(0, 60).join('').replace(/-+$/, '');
+  const safeCustomer = lang === 'en' && /[ऀ-ॿ]/.test(rawCustomer) && !/[A-Za-z]/.test(rawCustomer)
+    ? devanagariToLatin(rawCustomer)
+    : rawCustomer;
+  const primary = safeTitle || safeCustomer;
+  const title = Array.from(clean(primary)).slice(0, 60).join('').replace(/-+$/, '');
   const base = [title, clean(header.date)].filter(Boolean).join('-');
   if (!base) return `FormMitra-${kind}-${now}.${ext}`;
   return `${title ? base : `FormMitra-${kind}-${base}`}.${ext}`;
@@ -264,7 +366,7 @@ export function hasUntranslated({ header = {}, rows = [], docBlocks = [] }) {
 
 /** Keeps a date only if it really looks like one; the AI sometimes puts other words in the date field. */
 export function cleanDate(value) {
-  const v = text(value);
+  const v = text(value).replace(/[.\s]+$/, '');
   return /\d{1,2}\s*[\/.-]\s*\d{1,2}\s*[\/.-]\s*\d{2,4}/.test(v) ? v : '';
 }
 

@@ -1824,7 +1824,7 @@ export default function App() {
             }
             const batchHash = batchTargets.map((d) => d.entry.contentHash || d.entry.id).join('|');
             if (shouldAutoRoute && !anyQrFound) {
-              const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 4 });
+              const unifiedBatchKey = buildUnifiedCacheKey({ contentHash: batchHash, mode: 'auto', schemaVersion: 5 });
               const cachedBatch = !forceFresh ? await getCachedOcrResult(unifiedBatchKey).catch(() => null) : null;
               if (cachedBatch) unifiedCacheRef.current.set(unifiedBatchKey, cachedBatch);
               let unifiedBatch = cachedBatch || null;
@@ -1835,8 +1835,8 @@ export default function App() {
                   unifiedBatch = await readUnifiedVisionDocument(camCanvases, {
                     endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                     token: '',
-                    maxDim: 1500,
-                    quality: 0.84,
+                    maxDim: 2048,
+                    quality: 0.88,
                     timeoutMs: 48_000,
                     retryTransient: true,
                     forceFresh,
@@ -1985,7 +1985,7 @@ export default function App() {
 
             const classCacheKey = entry.contentHash || entry.id;
             const unifiedPersistKey = entry.contentHash
-              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 4 })
+              ? buildUnifiedCacheKey({ contentHash: classCacheKey, mode: 'auto', schemaVersion: 5 })
               : null;
             const persistedUnified = unifiedPersistKey && !forceFresh
               ? await getCachedOcrResult(unifiedPersistKey).catch(() => null)
@@ -2022,8 +2022,8 @@ export default function App() {
               const out = await readUnifiedVisionDocument(pg, {
                 endpoint: getApiEndpoint('/api/read-document', { overrideUrl: import.meta.env.VITE_DOCUMENT_READER_URL, isExtension }),
                 token: '',
-                maxDim: 1500,
-                quality: 0.84,
+                maxDim: 2048,
+                quality: 0.88,
                 timeoutMs: 48_000,
                 retryTransient: true,
                 forceFresh,
@@ -2102,7 +2102,7 @@ export default function App() {
             } else {
               // Fast CamScanner prep (<250ms) + direct 1-call unified AI (eliminates slow pre-AI Tesseract loop).
               const camPreps = await Promise.all(
-                rawCanvases.canvases.slice(0, 4).map((c) => prepareCamScannerPage(c, 'document-page', { maxDim: 1500 }))
+                rawCanvases.canvases.slice(0, 4).map((c) => prepareCamScannerPage(c, 'document-page', { maxDim: 2048 }))
               );
               const camCanvases = camPreps.map((p) => p.canvas);
               const camPreviewUrl = camCanvases[0] ? canvasToCompactUrl(camCanvases[0], 960) : origUrl;

@@ -7,17 +7,19 @@
  * auth, timeout or bad-output errors, cooling down keys that just failed.
  */
 
+import { ensureHeaderEnglish } from '../src/utils/noteMeta.js';
+
 const BASE_PROMPT = [
   'This image is a handwritten or printed document, often in Hindi: either a quotation / estimate / bill (a list of items with sizes, rates, amounts) or a letter-type document (NOC, application, affidavit, certificate, notice, any running text). It is NEVER an identity card: do not look for PAN, Aadhaar or ID fields.',
   'FIRST decide "kind". kind = "table" only when the page is mainly a list of items with rates or amounts. Otherwise kind = "letter". Never force a letter into rows.',
   'For kind "letter": copy ALL the text faithfully, line by line in reading order, one paragraph or line per entry of "paragraphs" (keep Hindi in Devanagari, do not translate, summarise or correct it, keep names, numbers, dates and addresses exactly), set "rows" to [] and put the heading in header.title. For kind "table": paragraphs is [].',
   'Transcribe it into strict JSON:',
-  '{"kind":"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null}}',
+  '{"kind":"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":"","customerName":"","customerNameEn":"","customerPhone":"","customerAddress":"","customerAddressEn":"","customerGstin":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null},"uncertainFields":[]}',
   'Rules: keep Hindi item names in Unicode Devanagari; convert Devanagari digits to 0-9; row numbers may be circled.',
   'Sections: notes are often split into groups under an underlined, circled, or numbered sub-heading such as a room, floor, or work category (for example "मास्टर बेडरूम", "किचन", "12) इलेक्ट्रिक वर्क -"). Read EVERY such sub-heading, copy it in row.section on every row that sits under it (and its English meaning in row.sectionEn). Use "" only when the note has no groups. A sub-heading is never an empty item row, and a subtotal written under a group is never a row either; the row numbering may restart in each group.',
   'Measurements: copy sizes exactly into row.measure. Copy qty only when it is explicitly written on the page; otherwise use null. Do not calculate dimensions, quantities, rates, or totals. The local application validates and calculates these values. The number after the following x is the rate. amount = the LAST number at the right end of the row; if several numbers are written there, the struck-through ones are old and the clean one is current.',
   'sectionTotals: the subtotal written under or beside a group (for example 96250 under "मास्टर बेडरूम"), one entry per group that has one, with the group name copied exactly as in row.section. These are not rows. Use [] when none are written.',
-  'Corrections: ignore struck-through (crossed-out) numbers or words and use the corrected value written beside them. Read every line down to the bottom of the page, including lines after the last group.',
+  'Corrections: ignore ANY struck-through (crossed-out, slashed, or overwritten) number or word — even a single pen slash across a number like "4000/-" with "3000/-" written below means 4000 is CANCELLED and 3000 is the real amount. Cross-check EVERY row amount against any bottom-of-page addition (e.g. "71000 + 25000 = 96000 + 3000 = 99000"): if the bottom sum adds 71000, 25000, and 3000, NEVER emit 4000 and NEVER omit 25000.',
   'Headings: copy them exactly as written, in their own language, each in its own field, "" when absent; never make one up.',
   'header.invocation = any religious blessing or salutation at the top, for any god, goddess, saint or faith (for example "श्री गणेशाय नमः", "जय माता दी"). header.title = the main heading of the work. header.subtitle = a second heading line under it, such as the kind of quotation.',
   'Read each handwritten word carefully and use the rest of the page as context for unclear letters. header.date is only a date written in digits; never put other words there.',
@@ -71,7 +73,7 @@ const UNIFIED_PROMPT = [
   '- Schema for "note": {"kind":"letter"|"table","paragraphs":[{"page":1,"text":"","textEn":""}],"header":{"invocation":"","invocationEn":"","title":"","titleEn":"","subtitle":"","subtitleEn":"","date":"","customerName":"","customerNameEn":"","customerPhone":"","customerAddress":"","customerAddressEn":"","customerGstin":""},"rows":[{"page":1,"sr":1,"section":"","sectionEn":"","item":"","itemEn":"","measure":"","unit":"","qty":null,"rateMin":null,"rateMax":null,"amount":null}],"sectionTotals":[{"section":"","total":null}],"footer":{"phone":"","grandTotal":null},"uncertainFields":[]}.',
   '- Keep Hindi original fields in Unicode Devanagari and digits 0-9.',
   '- Sections & Subtotals: group items under their underlined/circled/numbered category heading (e.g. "12) इलेक्ट्रिक वर्क -") in row.section / row.sectionEn; never emit a category subheading or subtotal as an empty item row. Put group subtotals in sectionTotals.',
-  '- Units & Numbers: unit is ONLY a unit word (SFT, RFT, L/S, NOS, नग) when written, e.g. "4 नग" -> qty: 4, unit: "नग", else "". NEVER put a quantity number into unit. Ignore struck-through numbers and keep the final corrected total in footer.grandTotal.',
+  '- Units & Numbers: unit is ONLY a unit word (SFT, RFT, L/S, NOS, नग) when written, e.g. "4 नग" -> qty: 4, unit: "नग", else "". Put sizes like "7\'-0\\"x6\'-0\\"" ONLY in row.measure (never duplicated inside row.item or row.itemEn). NEVER put a quantity number into unit. Ignore any struck-through/slashed number (e.g. slashed "4000/-" above clean "3000/-" -> use 3000) and verify extracted row amounts add up to the bottom addition (e.g. 71000 + 25000 + 3000 = 99000 -> footer.grandTotal=99000).',
   'If unreadable or conflicting, use kind "unknown" (and explain in document.issues if ID conflict). Return JSON only.',
 ].join('\n');
  
@@ -698,6 +700,9 @@ export async function handleReadNote({ method, origin, ip, body }, env = process
       await releaseAiReservation(access, env, fetchImpl);
       return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
     }
+    if (body?.translateToEnglish === true && result.data?.header) {
+      result.data = { ...result.data, header: ensureHeaderEnglish(result.data.header) };
+    }
     return { status: 200, headers, json: { ok: true, provider: result.provider, data: result.data, remaining: access.remaining } };
   } catch (error) {
     await releaseAiReservation(access, env, fetchImpl);
@@ -734,6 +739,12 @@ export async function handleReadDocument({ method, origin, ip, body }, env = pro
     if (!result.ok) {
       await releaseAiReservation(access, env, fetchImpl);
       return { status: result.status, headers, json: { error: result.error, attempts: result.attempts || [] } };
+    }
+    if (body?.mode === 'auto' && body?.translateToEnglish === true && result.data?.note?.header) {
+      result.data = {
+        ...result.data,
+        note: { ...result.data.note, header: ensureHeaderEnglish(result.data.note.header) },
+      };
     }
     return { status: 200, headers, json: { ...result.data, provider: result.provider, remaining: access.remaining } };
   } catch (error) {

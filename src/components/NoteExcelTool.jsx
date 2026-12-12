@@ -196,7 +196,7 @@ export default function NoteExcelTool({
     if (!forceFresh) {
       const cached = await getCachedOcrResult(cacheKey);
       if (jobIdRef.current !== myJobId || controller.signal.aborted) return;
-      if (cached && !(useAi && hasUntranslated(localizeNote(cached, 'en')))) {
+      if (cached && !(useAi && (hasUntranslated(localizeNote(cached, 'en')) || !cached._v16))) {
         applyExtractedAndEdits(cached, combinedHash);
         return;
       }
@@ -240,7 +240,7 @@ export default function NoteExcelTool({
       // Only cache complete English translations and readable pages so incomplete reads are retried cleanly.
       const missingEnglish = downloadLang === 'en' && useAi && hasUntranslated(localizeNote(res, 'en'));
       if (!missingEnglish && !(res.pageReports || []).some((p) => p.aiNote || p.status === 'error')) {
-        await saveCachedOcrResult(cacheKey, res);
+        await saveCachedOcrResult(cacheKey, { ...res, _v16: true });
       }
     } catch (err) {
       if (err?.name === 'AbortError' || jobIdRef.current !== myJobId) return;
